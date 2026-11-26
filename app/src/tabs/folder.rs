@@ -38,6 +38,7 @@ impl Tabs {
             sidebar.update(cx, |s, cx| s.select(&path, cx));
         }
         self.folder = Some(folder);
+        self.tell_folder(cx);
         self.sidebar = Some((sidebar, subscription));
         self.sidebar_shown = true;
         self.store_soon(cx);

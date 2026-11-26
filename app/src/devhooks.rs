@@ -6,11 +6,14 @@
 //!   default 500 ms, then `NEVIS_SETTLE`, default 300 ms, as GTK nevis), then quit.
 //! - `NEVIS_CONTROL=/path/cmds`: every 300 ms, if that file exists, its lines are run in order
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
-//!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
+//!   and in debug and timing (`--features bench`) builds input as if from the user:
+//!   `keys:ctrl-z shift-left …` (GPUI keystrokes),
 //!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
 //!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
 //!   negative), `action:<namespace::Name>` (any action, as a key bound to it would).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
+//! - `NEVIS_BENCH_RENDERED=1`: timing runs (`NEVIS_BENCH`) open Markdown rendered, as other
+//!   runs do; without it they open the source.
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
 //! Pictures need headless gamescope (`app/bench/shot.sh`, or `gamescope --backend headless
@@ -23,6 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{App, AppContext, AsyncApp};
+
+/// Whether a Markdown note may open rendered: always, but in timing runs unless
+/// `NEVIS_BENCH_RENDERED=1` (as GTK nevis).
+pub fn opens_rendered() -> bool {
+    std::env::var_os("NEVIS_BENCH").is_none() || std::env::var_os("NEVIS_BENCH_RENDERED").is_some_and(|v| v == "1")
+}
 
 /// Called after each paint: the first one starts `NEVIS_SNAPSHOT`'s wait.
 pub fn painted(cx: &mut App) {
@@ -74,7 +83,7 @@ pub fn start(cx: &mut App) {
                             let file = PathBuf::from(file);
                             cx.background_spawn(async move { snap(&file) }).await
                         }
-                        (command, args) if cfg!(debug_assertions) => {
+                        (command, args) if cfg!(debug_assertions) || cfg!(feature = "bench") => {
                             cx.update(|cx| input(command, args, cx))
                         }
                         _ => Err("not a command (quit, snap:<file.png>)".to_owned()),

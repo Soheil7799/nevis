@@ -50,6 +50,7 @@ use nevis_core::style::{self, Block, Kind, Mark};
 use nevis_core::tables;
 
 mod find;
+mod reading;
 mod spelling;
 
 actions!(
@@ -219,11 +220,13 @@ struct Shaped {
     drawn: bool,
     /// Pictures drawn in a row under its text, as big as they are drawn.
     pictures: Vec<(Arc<gpui::RenderImage>, gpui::Size<Pixels>)>,
+    /// Room under it all: under the rendered note's last line, the notes linking to it.
+    under: Pixels,
 }
 
 impl Shaped {
     fn height(&self) -> Pixels {
-        self.line.size(self.line_height).height + self.extra
+        self.line.size(self.line_height).height + self.extra + self.under
     }
 }
 
@@ -244,6 +247,19 @@ pub enum Event {
     Link { target: String, heading: Option<String>, new_tab: bool },
     /// A #tag was clicked: search the folder for it.
     Tag(String),
+    /// Open this file (a note linking here, under the rendered one): in a tab of its own when
+    /// `new_tab`.
+    Open { path: PathBuf, new_tab: bool },
+    /// The rendered half of a side-by-side view, double-clicked here (a byte of its text, the
+    /// source's too): the source to edit there.
+    EditAt(usize),
+    /// The rendered half of a side-by-side view: this checkbox (its "[ ]"'s bytes) clicked, to
+    /// tick in the source.
+    Tick(Range<usize>),
+    /// The rendered half of a side-by-side view: Ctrl+S there saves the source.
+    Save,
+    /// The view scrolled (a rendered half beside it follows).
+    Scrolled,
     /// The tab may close now (its unsaved changes were saved or let go).
     Close,
 }
@@ -318,6 +334,7 @@ pub struct Editor {
     /// checkbox was last drawn, with its "[ ]".
     drawings: RefCell<Drawings>,
     pictures: RefCell<HashMap<PathBuf, Picture>>,
+    picture_wait: Option<Task<()>>,
     formulas: RefCell<HashMap<(String, u32), Rc<Formula>>>,
     dollar_width: Cell<Option<Pixels>>,
     tasks: blocks::Tasks,
@@ -325,6 +342,8 @@ pub struct Editor {
     pub syntax: Highlights,
     /// Line numbers show beside the text.
     line_numbers: bool,
+    /// The rendered view (`reading.rs`) and what it keeps.
+    reading: reading::Reading,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
     _theme_changed: Subscription,
 }
@@ -388,11 +407,13 @@ impl Editor {
             spell: spelling::SpellState::new(),
             drawings: RefCell::default(),
             pictures: RefCell::default(),
+            picture_wait: None,
             formulas: RefCell::default(),
             dollar_width: Cell::new(None),
             tasks: Vec::new(),
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
             line_numbers: nevis_core::settings::get().line_numbers,
+            reading: reading::Reading::default(),
             _watch: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
@@ -404,6 +425,7 @@ impl Editor {
             path,
         };
         editor.watch(window, cx);
+        editor.reading.on = editor.opens_rendered(text);
         editor.with_dev_selection()
     }
 
@@ -650,7 +672,7 @@ impl Editor {
     /// The selection becomes the primary selection (middle-click pastes it), as in GTK.
     fn own_primary(&self, cx: &mut Context<Self>) {
         if !self.sel.is_empty() {
-            cx.write_to_primary(ClipboardItem::new_string(self.selected_text()));
+            cx.write_to_primary(ClipboardItem::new_string(self.copied_text()));
         }
     }
 
@@ -774,7 +796,7 @@ impl Editor {
         // there: its number would sit on the next one's.
         let line_height = if block.is_some() {
             px(0.)
-        } else if view.fence && !self.line_numbers {
+        } else if view.fence && !self.numbered() {
             px(1.)
         } else {
             px((self.font_size * scale * LINE_HEIGHT).round())
@@ -809,6 +831,11 @@ impl Editor {
             None if !pictures.is_empty() => (None, tallest + blocks::ABOVE + blocks::BELOW),
             None => (None, px(0.)),
         };
+        let under = if self.reading.on && ix + 1 == self.rope.len_lines() {
+            self.backlinks_drawing(width, window).map_or(px(0.), |b| b.height)
+        } else {
+            px(0.)
+        };
         Shaped {
             view,
             line,
@@ -817,6 +844,7 @@ impl Editor {
             drawn,
             drawing,
             pictures,
+            under,
         }
     }
 
@@ -830,18 +858,17 @@ impl Editor {
     fn drawing(&self, block: Block, range: &Range<usize>, width: Pixels, window: &Window) -> Option<Rc<Drawing>> {
         let end = range.end.min(self.rope.len_chars());
         let source = self.rope.slice(range.start.min(end)..end).to_string();
+        let finder = blocks::Finder { find: &|target| self.find(target), picture: &|path| self.picture(path) };
+        let make = |source: &str| blocks::make(block, source, &finder, width, px(self.font_size), 0, &self.theme, window).map(Rc::new);
+        // Pictures load in the background: not kept until they have.
         if block == Block::Image {
-            let (path, asked) = blocks::picture_source(&source, self.folder())?;
-            let image = self.picture(&path)?;
-            let s = image.size(0);
-            let pixels = gpui::Size { width: s.width.0 as f32, height: s.height.0 as f32 };
-            return Some(Rc::new(Drawing::Picture(image, blocks::picture_size(pixels, asked))));
+            return make(&source);
         }
         let key = (block, source);
         if let Some(found) = self.drawings.borrow().get(&key) {
             return found.clone();
         }
-        let made = blocks::make(block, &key.1, self.folder(), width, px(self.font_size), &self.theme, window).map(Rc::new);
+        let made = make(&key.1);
         let mut drawings = self.drawings.borrow_mut();
         // Old versions of edited blocks pile up: start afresh now and then.
         if drawings.len() > 1024 {
@@ -872,7 +899,7 @@ impl Editor {
             .filter_map(|range| {
                 let end = range.end.min(self.rope.len_chars());
                 let source = self.rope.slice(range.start.min(end)..end).to_string();
-                let (path, asked) = blocks::picture_source(&source, self.folder())?;
+                let (path, asked) = blocks::picture_source(&source, &|target| self.find(target))?;
                 let image = self.picture(&path)?;
                 let s = image.size(0);
                 let pixels = gpui::Size { width: s.width.0 as f32, height: s.height.0 as f32 };
@@ -904,9 +931,28 @@ impl Editor {
         changed
     }
 
+    /// While pictures load, looks again every 50 ms: GPUI's word that one has loaded doesn't
+    /// always come (a picture asked for after the first frames, found through the vault, was
+    /// drawn only at the next key).
+    fn wait_for_pictures(&mut self, cx: &mut Context<Self>) {
+        let loading = self.pictures.get_mut().values().any(|p| matches!(p, Picture::Loading));
+        if loading && self.picture_wait.is_none() {
+            self.picture_wait = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                // Fails only when the editor is gone.
+                this.update(cx, |editor, cx| {
+                    editor.picture_wait = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+    }
+
     /// Drawings made again (new colours, fonts or width); pictures stay loaded.
     fn forget_drawings(&mut self) {
         self.drawings.get_mut().clear();
+        self.reading.forget_drawing();
         self.formulas.get_mut().clear();
         self.dollar_width.set(None);
     }
@@ -953,6 +999,9 @@ impl Editor {
 
     /// The first and last lines of the selection (or the caret's line): those being edited.
     fn editing_lines(&self) -> std::ops::RangeInclusive<usize> {
+        if self.reading.on {
+            return blocks::NOWHERE;
+        }
         self.rope.byte_to_line(self.sel.start)..=self.rope.byte_to_line(self.sel.end)
     }
 
@@ -972,7 +1021,7 @@ impl Editor {
                 return;
             }
             let text = self.rope.to_string();
-            let (live, version) = (self.live, self.version);
+            let (live, version) = (self.hides(), self.version);
             if text.len() <= STYLED_AT_ONCE {
                 self.styled = Some(Styling::parse(text, editing, live, version));
                 self.heights.fill(None);
@@ -1045,7 +1094,7 @@ impl Editor {
         } else {
             self.theme.mono.clone()
         };
-        let numbers_width = if self.line_numbers {
+        let numbers_width = if self.numbered() {
             gutter::width(self.rope.len_lines(), &numbers_family, px(self.font_size), window)
         } else {
             px(0.)
@@ -1186,13 +1235,18 @@ impl Editor {
         self.tasks = tasks;
         let behind = self.panels(bounds, width);
         if self.poll_pictures(window, cx) {
+            // Embedded notes with pictures in them are drawn again with them.
+            self.drawings.get_mut().retain(|(block, _), _| *block != Block::Embed);
             self.heights.fill(None);
             cx.notify();
         }
+        self.wait_for_pictures(cx);
+        self.look_up(cx);
+        self.under_note(width, &mut over, window, cx);
         if let Some(last) = self.shown.last() {
             self.highlight_to(last.line, cx);
         }
-        let numbers = if self.line_numbers {
+        let numbers = if self.numbered() {
             self.shown
                 .iter()
                 // A drawn block's lines have no height: no numbers for them.
@@ -1246,9 +1300,7 @@ impl Editor {
                 ));
             }
         }
-        let cursor = self
-            .sel
-            .is_empty()
+        let cursor = (self.sel.is_empty() && !self.reading.on)
             .then(|| self.caret_point(caret))
             .flatten()
             .map(|(at, h)| {
@@ -1464,6 +1516,9 @@ impl Editor {
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.mirror {
+            return cx.emit(Event::Save);
+        }
         self.write(false, window, cx);
     }
 
@@ -1516,6 +1571,10 @@ impl Editor {
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        // The rendered half of a side-by-side view: the source is saved under a new name.
+        if self.reading.mirror {
+            return;
+        }
         let target = file::target(&self.path);
         let dir = target
             .parent()
@@ -1614,7 +1673,7 @@ impl Editor {
         let at = self.index_at(p);
         let line = self.rope.byte_to_line(at);
         // Past a line's end isn't on it.
-        if at == self.line_bounds(at).1 || !(ctrl || (self.live && !self.editing_lines().contains(&line))) {
+        if at == self.line_bounds(at).1 || !(ctrl || (self.hides() && !self.editing_lines().contains(&line))) {
             return None;
         }
         styled
@@ -1672,6 +1731,7 @@ impl Editor {
         self.reload(&text, disk, window, cx);
         self.markdown = is_markdown(&path);
         self.path = path;
+        self.reading_reset(&text);
         self.note = disk.is_none().then_some("new file");
         self.sel = 0..0;
         (self.top_line, self.top_offset) = (0, px(0.));
@@ -1820,11 +1880,17 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_scroll(-1., cx) {
+            return;
+        }
         let to = self.vertical(-1);
         self.move_to(to, cx);
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_scroll(1., cx) {
+            return;
+        }
         let to = self.vertical(1);
         self.move_to(to, cx);
     }
@@ -1921,6 +1987,9 @@ impl Editor {
     fn page(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
         let row = px(self.font_size * LINE_HEIGHT);
         let page = (self.view_height - row).max(row);
+        if !select && self.read_scroll(if down { page / row } else { -page / row }, cx) {
+            return;
+        }
         match self.caret_point(self.cursor()) {
             Some((at, h)) => {
                 let x = *self.goal_x.get_or_insert(at.x);
@@ -1987,6 +2056,9 @@ impl Editor {
 
     /// A writing aid's change, as one undo step (a lone line break typed may join the typing).
     fn aid(&mut self, change: aids::Change, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.on {
+            return;
+        }
         let single = change.range.is_empty() && change.text == "\n";
         self.apply(change.range, &change.text, single);
         let len = self.rope.len_bytes();
@@ -2047,7 +2119,7 @@ impl Editor {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
+        if self.marked.is_some() || self.reading.on {
             return;
         }
         let Some(e) = self.history.undo() else {
@@ -2061,7 +2133,7 @@ impl Editor {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
+        if self.marked.is_some() || self.reading.on {
             return;
         }
         let Some(e) = self.history.redo() else {
@@ -2078,7 +2150,7 @@ impl Editor {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.sel.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text()));
+            cx.write_to_clipboard(ClipboardItem::new_string(self.copied_text()));
         }
     }
 
@@ -2108,6 +2180,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reading.on {
+            return;
+        }
         self.apply(range, text, single);
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
@@ -2128,12 +2203,18 @@ impl Editor {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.reading.on && self.read_click(e, cx) {
+            return;
+        }
         if e.click_count == 1
             && !e.modifiers.shift
             && !e.modifiers.alt
             && !e.modifiers.control
             && let Some(task) = blocks::task_at(&self.tasks, e.position)
         {
+            if self.reading.mirror {
+                return cx.emit(Event::Tick(task));
+            }
             return self.toggle_task(task, window, cx);
         }
         if e.click_count == 1
@@ -2170,7 +2251,8 @@ impl Editor {
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
             let hand = blocks::task_at(&self.tasks, e.position).is_some()
-                || self.followable_at(e.position, e.modifiers.control).is_some();
+                || self.followable_at(e.position, e.modifiers.control).is_some()
+                || self.read_target_at(e.position).is_some();
             if hand != self.hand {
                 self.hand = hand;
                 cx.notify();
@@ -2194,6 +2276,9 @@ impl Editor {
     /// Middle-click: the primary selection pasted where clicked, as in GTK.
     fn middle_click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.reading.on {
+            return;
+        }
         let Some(text) = cx.read_from_primary().and_then(|item| item.text()) else {
             return;
         };
@@ -2557,11 +2642,14 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let focus = self.editor.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.editor.clone()),
-            cx,
-        );
+        // The rendered view takes no typing.
+        if !self.editor.read(cx).reading.on {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.editor.clone()),
+                cx,
+            );
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for item in &painted.behind {
                 item.paint(window, cx);
@@ -2600,6 +2688,7 @@ impl Element for EditorElement {
         self.editor
             .update(cx, |editor, cx| {
                 crate::bench::painted(editor, window, cx);
+                editor.switch_painted();
                 crate::devhooks::painted(cx);
             });
     }
@@ -2610,8 +2699,8 @@ impl Render for Editor {
         self.refresh_find(cx);
         let note = div()
             .id("editor")
-            .role(gpui::Role::MultilineTextInput)
-            .aria_label("Note")
+            .role(if self.reading.on { gpui::Role::Document } else { gpui::Role::MultilineTextInput })
+            .aria_label(if self.reading.on { "Note, rendered" } else { "Note" })
             .key_context("Editor")
             .track_focus(&self.focus)
             .cursor(if self.hand { CursorStyle::PointingHand } else { CursorStyle::IBeam })

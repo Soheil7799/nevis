@@ -23,6 +23,7 @@ mod history;
 mod lines;
 mod markdown;
 mod quick_open;
+mod rendered;
 mod sidebar;
 mod syntax;
 mod tabs;
