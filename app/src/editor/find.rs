@@ -133,7 +133,7 @@ pub fn replace_all(text: &str, matches: &[Range<usize>], with: &str) -> Option<(
     Some((span, out))
 }
 
-/// What a search was run for: the text's revision, the query and the options.
+/// What a search was run for: the text's version, the query and the options.
 type Key = (u64, String, Options);
 
 pub struct FindState {
@@ -183,7 +183,7 @@ impl FindState {
 
 impl Editor {
     fn find_key(&self, cx: &App) -> Key {
-        (self.revision, self.find.query.read(cx).text.clone(), self.find.options)
+        (self.version, self.find.query.read(cx).text.clone(), self.find.options)
     }
 
     /// Starts a search for the current query unless one for it is done or under way.

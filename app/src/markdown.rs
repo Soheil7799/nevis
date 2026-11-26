@@ -1,32 +1,200 @@
-//! One paragraph as Live Preview draws it: `# heading` large, `**bold**` bold, and the markup
-//! characters hidden unless the caret is on the paragraph (`raw`), where they show dimmed.
-//!
-//! shortcut: only ATX headings and `**bold**`; nevis's `style::spans` (the GTK app's full
-//! Markdown styling) replaces this in ticket 04 once it moves to `nevis-core`.
+//! Live Preview of a Markdown note, worked out by `nevis_core::style` (the parser GTK nevis
+//! uses): each kind's character ranges in the whole note, the markup hidden away from the lines
+//! being edited (`style::hidden`) and the code fences shrunk (`style::fences`); and one
+//! paragraph as drawn, cut from them, with its offset mapping.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Look {
-    Plain,
-    Bold,
-    /// Markup shown on the caret's paragraph.
-    Markup,
+use nevis_core::style::{self, KINDS, Kind, Spans};
+
+/// A set of kinds: bit `1 << kind as usize`.
+pub type Kinds = u32;
+
+pub fn has(kinds: Kinds, kind: Kind) -> bool {
+    kinds & (1 << kind as usize) != 0
+}
+
+/// A note's styling, as parsed from one version of its text and moved along by later edits.
+pub struct Styling {
+    /// Character ranges by kind, in `Kind` order, sorted and apart (as `Spans::of`).
+    kinds: Vec<Vec<Range<usize>>>,
+    /// What Live Preview hides, and the hidden fence lines (with their ends): character
+    /// ranges, sorted and apart.
+    hidden: Vec<Range<usize>>,
+    fences: Vec<Range<usize>>,
+    /// The lines being edited when `hidden` was worked out.
+    pub editing: RangeInclusive<usize>,
+    live: bool,
+    /// The text parsed and its spans, to work `hidden` out again for other lines (only while
+    /// the editor's text is still `version`).
+    text: String,
+    spans: Spans,
+    pub version: u64,
+}
+
+impl Styling {
+    /// Parses `text`, the editor's `version`: markup hidden (when `live`) except on the lines
+    /// `editing`.
+    pub fn parse(text: String, editing: RangeInclusive<usize>, live: bool, version: u64) -> Self {
+        let spans = style::spans(&text);
+        let mut styled = Styling {
+            kinds: style::ALL
+                .iter()
+                .map(|&kind| spans.of(kind).to_vec())
+                .collect(),
+            hidden: Vec::new(),
+            fences: Vec::new(),
+            editing: editing.clone(),
+            live,
+            text,
+            spans,
+            version,
+        };
+        styled.rehide(editing);
+        styled
+    }
+
+    /// What is hidden while the lines `editing` are edited (the text must still be the one
+    /// parsed).
+    pub fn rehide(&mut self, editing: RangeInclusive<usize>) {
+        self.editing = editing.clone();
+        if !self.live {
+            return;
+        }
+        self.hidden = merged(style::hidden(&self.text, &self.spans, editing.clone()));
+        self.fences = merged(style::fences(&self.text, &self.spans, editing));
+    }
+
+    /// Moves every range along an edit: `removed` characters at `at` replaced by `added`.
+    /// Until the next parse, typed text takes the look of what it was typed into.
+    pub fn edited(&mut self, at: usize, removed: usize, added: usize) {
+        let moved = |p: usize, end: bool| {
+            if p < at || (end && p == at) {
+                p
+            } else if p >= at + removed {
+                p + added - removed
+            } else if end {
+                at
+            } else {
+                at + added
+            }
+        };
+        for ranges in self
+            .kinds
+            .iter_mut()
+            .chain([&mut self.hidden, &mut self.fences])
+        {
+            for r in ranges.iter_mut() {
+                *r = moved(r.start, false)..moved(r.end, true);
+            }
+            ranges.retain(|r| r.start < r.end);
+        }
+    }
+
+    /// The span of one of `kinds` holding character `offset`.
+    pub fn span_at(&self, kinds: &[Kind], offset: usize) -> Option<Range<usize>> {
+        kinds.iter().find_map(|&kind| {
+            let ranges = &self.kinds[kind as usize];
+            let after = ranges.partition_point(|r| r.end <= offset);
+            ranges.get(after).filter(|r| r.start <= offset).cloned()
+        })
+    }
+
+    /// Paragraph `line` (without its '\n'), starting at character `first` of the note, as drawn.
+    pub fn view(&self, line: &str, first: usize) -> View {
+        let n = line.chars().count();
+        let end = first + n;
+        let mut kinds = vec![0 as Kinds; n];
+        for (k, ranges) in self.kinds.iter().enumerate() {
+            for r in overlapping(ranges, first..end) {
+                for m in &mut kinds[r.start.max(first) - first..r.end.min(end) - first] {
+                    *m |= 1 << k;
+                }
+            }
+        }
+        let mut cut = vec![false; n];
+        for r in overlapping(&self.hidden, first..end) {
+            cut[r.start.max(first) - first..r.end.min(end) - first].fill(true);
+        }
+        let fence = n > 0
+            && overlapping(&self.fences, first..end).any(|r| r.start <= first && r.end >= end);
+        let mut view = View {
+            text: String::with_capacity(line.len()),
+            runs: Vec::new(),
+            heading: 0,
+            fence,
+            hidden: Vec::new(),
+        };
+        let headings = [Kind::H1, Kind::H2, Kind::H3, Kind::H4, Kind::H5, Kind::H6];
+        for (i, ((byte, c), &kinds)) in line.char_indices().zip(&kinds).enumerate() {
+            if view.heading == 0
+                && let Some(level) = headings.iter().position(|&h| has(kinds, h))
+            {
+                view.heading = level as u8 + 1;
+            }
+            if cut[i] {
+                match view.hidden.last_mut() {
+                    Some(h) if h.end == byte => h.end += c.len_utf8(),
+                    _ => view.hidden.push(byte..byte + c.len_utf8()),
+                }
+                continue;
+            }
+            view.text.push(c);
+            match view.runs.last_mut() {
+                Some((len, k)) if *k == kinds => *len += c.len_utf8(),
+                _ => view.runs.push((c.len_utf8(), kinds)),
+            }
+        }
+        view
+    }
+}
+
+/// The ranges of `sorted` (sorted and apart) that overlap `span`.
+fn overlapping(sorted: &[Range<usize>], span: Range<usize>) -> impl Iterator<Item = &Range<usize>> {
+    sorted[sorted.partition_point(|r| r.end <= span.start)..]
+        .iter()
+        .take_while(move |r| r.start < span.end)
+}
+
+/// `ranges` sorted, with overlapping or touching ones joined.
+fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// A paragraph's text as drawn, with its source offsets.
 #[derive(Debug, PartialEq)]
 pub struct View {
     pub text: String,
-    /// (byte length, look), covering `text`.
-    pub runs: Vec<(usize, Look)>,
+    /// (byte length, kinds), covering `text`.
+    pub runs: Vec<(usize, Kinds)>,
     /// 0 for a paragraph, 1..=6 for a heading.
     pub heading: u8,
+    /// A code fence's line, hidden whole: drawn with (nearly) no height.
+    pub fence: bool,
     /// Source byte ranges left out of `text`, sorted.
     hidden: Vec<Range<usize>>,
 }
 
 impl View {
+    /// A paragraph as written, unstyled.
+    pub fn plain(line: &str) -> Self {
+        View {
+            text: line.to_owned(),
+            runs: vec![(line.len(), 0)],
+            heading: 0,
+            fence: false,
+            hidden: Vec::new(),
+        }
+    }
+
     /// The drawn offset of source byte `src` (inside hidden markup: where it was cut).
     pub fn to_view(&self, src: usize) -> usize {
         let mut cut = 0;
@@ -51,90 +219,51 @@ impl View {
         }
         src
     }
+
+    /// The drawn byte ranges of the runs with `kind`, each stretch joined.
+    pub fn stretches(&self, kind: Kind) -> Vec<Range<usize>> {
+        let mut out: Vec<Range<usize>> = Vec::new();
+        let mut at = 0;
+        for &(len, kinds) in &self.runs {
+            if has(kinds, kind) {
+                match out.last_mut() {
+                    Some(r) if r.end == at => r.end += len,
+                    _ => out.push(at..at + len),
+                }
+            }
+            at += len;
+        }
+        out
+    }
 }
 
-fn heading_marker(line: &str) -> Option<(u8, usize)> {
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    let rest = &line[hashes..];
-    ((1..=6).contains(&hashes) && (rest.starts_with(' ') || rest.is_empty()))
-        .then(|| (hashes as u8, (hashes + 1).min(line.len())))
-}
-
-/// The `**…**` pairs in `line`: (opening marker start, closing marker start).
-fn bold_pairs(line: &str, from: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut at = from;
-    while let Some(open) = line[at..].find("**").map(|i| at + i) {
-        let Some(close) = line[open + 2..].find("**").map(|i| open + 2 + i) else {
-            break;
-        };
-        if close > open + 2 {
-            out.push((open, close));
-        }
-        at = close + 2;
-    }
-    out
-}
-
-pub fn view(line: &str, raw: bool) -> View {
-    let mut marks: Vec<(Range<usize>, Look)> = Vec::new();
-    let mut heading = 0;
-    let mut body = 0;
-    if let Some((level, len)) = heading_marker(line) {
-        heading = level;
-        body = len;
-        marks.push((0..len, Look::Markup));
-    }
-    for (open, close) in bold_pairs(line, body) {
-        marks.push((open..open + 2, Look::Markup));
-        marks.push((open + 2..close, Look::Bold));
-        marks.push((close..close + 2, Look::Markup));
-    }
-    let mut text = String::with_capacity(line.len());
-    let mut runs = Vec::new();
-    let mut hidden = Vec::new();
-    let mut at = 0;
-    let mut push = |text: &mut String, range: Range<usize>, look: Look| {
-        if !range.is_empty() {
-            text.push_str(&line[range.clone()]);
-            runs.push((range.len(), look));
-        }
-    };
-    for (range, look) in marks {
-        push(&mut text, at..range.start, Look::Plain);
-        if look == Look::Markup && !raw {
-            hidden.push(range.clone());
-        } else {
-            push(&mut text, range.clone(), look);
-        }
-        at = range.end;
-    }
-    push(&mut text, at..line.len(), Look::Plain);
-    View {
-        text,
-        runs,
-        heading,
-        hidden,
-    }
-}
+const _: () = assert!(KINDS <= Kinds::BITS as usize);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `text`'s paragraph `line` as drawn, with the lines `editing` being edited.
+    fn view_of(text: &str, line: usize, editing: RangeInclusive<usize>) -> View {
+        let styled = Styling::parse(text.to_owned(), editing, true, 0);
+        let first: usize = text
+            .split('\n')
+            .take(line)
+            .map(|l| l.chars().count() + 1)
+            .sum();
+        styled.view(text.split('\n').nth(line).unwrap(), first)
+    }
+
+    const NOTE: &str =
+        "# Hi **سلام** there\nplain *it* and `code` and [link](https://x.org) #tag ==mark==\n";
+
     #[test]
-    fn hides_markup_off_the_caret_line() {
-        let v = view("# Hi **سلام** there", false);
+    fn hides_markup_off_the_lines_being_edited() {
+        let v = view_of(NOTE, 0, 1..=1);
         assert_eq!(v.text, "Hi سلام there");
         assert_eq!(v.heading, 1);
-        assert_eq!(
-            v.runs,
-            [
-                (3, Look::Plain),
-                ("سلام".len(), Look::Bold),
-                (6, Look::Plain)
-            ]
-        );
+        let bold = v.stretches(Kind::Strong);
+        assert_eq!(&v.text[bold[0].clone()], "سلام");
         // Round trips outside the markup; a cut maps after the hidden markup.
         for src in [2, 5, 7 + "سلام".len()] {
             let back = v.to_source(v.to_view(src));
@@ -143,17 +272,119 @@ mod tests {
         assert_eq!(v.to_source(0), 2);
         assert_eq!(v.to_view(2), 0);
         assert_eq!(v.to_view(v.to_source(3)), 3);
+
+        let v = view_of(NOTE, 1, 0..=0);
+        assert_eq!(v.text, "plain it and code and link #tag mark");
+        let text = |kind| {
+            v.stretches(kind)
+                .iter()
+                .map(|r| v.text[r.clone()].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(Kind::Emphasis), ["it"]);
+        assert_eq!(text(Kind::Code), ["code"]);
+        assert_eq!(text(Kind::LinkText), ["link"]);
+        assert_eq!(text(Kind::Tag), ["#tag"]);
+        assert_eq!(text(Kind::Highlight), ["mark"]);
     }
 
     #[test]
-    fn caret_line_shows_markup() {
-        let line = "a **b** c";
-        let v = view(line, true);
-        assert_eq!(v.text, line);
+    fn the_lines_being_edited_show_their_markup() {
+        let v = view_of(NOTE, 0, 0..=0);
+        assert_eq!(v.text, "# Hi **سلام** there");
         assert_eq!(v.to_view(5), 5);
         assert_eq!(v.to_source(5), 5);
-        assert_eq!(view("**", false).text, "**");
-        assert_eq!(view("#no heading", false).heading, 0);
-        assert_eq!(view("####### seven", false).heading, 0);
+        // A selection over both lines shows both.
+        let line = NOTE.split('\n').nth(1).unwrap();
+        assert_eq!(view_of(NOTE, 1, 0..=1).text, line);
+        assert_eq!(view_of("**\n", 0, 5..=5).text, "**");
+        assert_eq!(view_of("#no heading\n", 0, 5..=5).heading, 0);
+        assert_eq!(view_of("####### seven\n", 0, 5..=5).heading, 0);
+    }
+
+    #[test]
+    fn a_code_block_being_edited_shows_whole() {
+        let note = "```rust\nlet a = 1;\n```\nafter\n";
+        assert!(view_of(note, 0, 4..=4).fence);
+        assert_eq!(view_of(note, 0, 4..=4).text, "");
+        // The caret inside the block: its fences show, as written.
+        let v = view_of(note, 0, 1..=1);
+        assert!(!v.fence);
+        assert_eq!(v.text, "```rust");
+    }
+
+    #[test]
+    fn edits_move_the_styling_along() {
+        let note = "a **b** c\n";
+        let mut styled = Styling::parse(note.to_owned(), 5..=5, true, 0);
+        // "xy" typed into the bold word: bold, the markup still hidden around it.
+        styled.edited(4, 0, 2);
+        let v = styled.view("a **bxy** c", 0);
+        assert_eq!(v.text, "a bxy c");
+        assert_eq!(&v.text[v.stretches(Kind::Strong)[0].clone()], "bxy");
+        // The whole bold word deleted: nothing left of it.
+        styled.edited(2, 7, 0);
+        assert_eq!(styled.view("a  c", 0).text, "a  c");
+        assert_eq!(styled.span_at(&[Kind::Strong], 2), None);
+    }
+
+    #[test]
+    fn front_matter_stays_as_written() {
+        let note = "---\ntitle: **x**\n---\nbody **b**\n";
+        let v = view_of(note, 1, 9..=9);
+        assert_eq!(v.text, "title: **x**");
+        assert!(
+            v.runs
+                .iter()
+                .all(|&(_, kinds)| has(kinds, Kind::Frontmatter))
+        );
+        assert_eq!(view_of(note, 3, 9..=9).text, "body b");
+    }
+
+    #[test]
+    fn plain_text_is_one_run() {
+        let v = View::plain("**not** styled");
+        assert_eq!(v.text, "**not** styled");
+        assert_eq!(v.runs, [(14, 0)]);
+        assert_eq!(v.to_source(3), 3);
+    }
+
+    #[test]
+    fn caret_and_clicks_through_hidden_markup_in_a_persian_paragraph() {
+        use gpui::{TextAlign, WrappedLineLayout, point, px};
+        let note = "سلام **دنیا** و [پیوند](https://x.org) آخر\n";
+        let line = note.trim_end();
+        let v = view_of(note, 0, 5..=5);
+        assert_eq!(v.text, "سلام دنیا و پیوند آخر");
+        let layout = WrappedLineLayout {
+            unwrapped_layout: std::sync::Arc::new(crate::bidi::tests::shape(&v.text)),
+            wrap_boundaries: Default::default(),
+            wrap_width: None,
+        };
+        let lines = crate::lines::Lines::new(&v.text, [&layout], px(1000.), px(20.));
+        assert_eq!(lines.paras[0].align, TextAlign::Right);
+        let boundaries: Vec<usize> = line
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([line.len()])
+            .collect();
+        // In logical order the caret runs right to left, standing still over hidden markup.
+        let xs: Vec<_> = boundaries
+            .iter()
+            .map(|&src| lines.caret(v.to_view(src)).x)
+            .collect();
+        assert!(xs.windows(2).all(|w| w[0] >= w[1]), "{xs:?}");
+        assert!(xs[0] > xs[xs.len() - 1]);
+        // A click where the caret is lands on a source offset drawn at the same place.
+        for &src in &boundaries {
+            let at = lines.caret(v.to_view(src));
+            let back = v.to_source(lines.index_at(point(at.x, px(5.))));
+            assert!(back <= line.len() && line.is_char_boundary(back));
+            let x = lines.caret(v.to_view(back)).x;
+            assert!((x - at.x).abs() < px(0.5), "{src} came back as {back}");
+        }
+        // Past hidden markup a click lands after it: the bold word's start, not its "**".
+        let start = "سلام ".len();
+        assert_eq!(v.to_source(v.to_view(start)), start + 2);
     }
 }

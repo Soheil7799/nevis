@@ -547,7 +547,9 @@ fn paint_line(
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
+        let all_decoration_runs = decoration_runs;
         let mut decoration_runs = decoration_runs.iter();
+        let mut run_start = 0;
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
         let mut color = black();
@@ -632,6 +634,12 @@ fn paint_line(
                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> =
                     None;
                 let mut finished_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
+                // nevis: a mixed-direction line's glyphs come out of byte order (an English link in a
+                // Persian line); when one goes back, look for its run from the first one again.
+                if glyph.index < run_start {
+                    decoration_runs = all_decoration_runs.iter();
+                    (run_start, run_end) = (0, 0);
+                }
                 if glyph.index >= run_end {
                     let mut style_run = decoration_runs.next();
 
@@ -646,6 +654,7 @@ fn paint_line(
 
                     if let Some(style_run) = style_run {
                         let style_run_start = run_end;
+                        run_start = run_end;
                         if let Some((_, underline_style, underline_range)) = &mut current_underline
                         {
                             if style_run.underline.as_ref() != Some(underline_style) {

@@ -44,6 +44,12 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   `layout_line` calls `shape_run_cache.trim(1)` every 256 lines laid out, so words not shaped in
   the last 256 to 512 layouts are forgotten and the cache stays bounded. Carry it to loom when
   loom re-vendors (loom's typing gains the cache too); drop it if GPUI gets its own trimming.
+- Text colours in mixed-direction lines (nevis ticket 08). `gpui/src/text_system/line.rs`
+  `paint_line` walked the colour runs once, assuming glyphs come in byte order; in a Persian
+  line with an English run (a link's address) the glyphs after it went back in byte order and
+  kept the last run's colour. It now starts the walk over when a glyph goes back. GPUI's own
+  run backgrounds have the same order problem (and negative widths in right-to-left text):
+  nevis draws its backgrounds itself instead. Carry it to loom; upstream it as a PR.
 
 ## Not applied (kept in `prs/` for reference)
 
