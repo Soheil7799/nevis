@@ -38,13 +38,25 @@ pub fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// Copies `file` (dropped on a note) into `folder`, made if need be, under its own name or a
-/// free one; that name.
+/// free one; that name. A file of that name made meanwhile is never replaced.
 pub fn copy_in(file: &Path, folder: &Path) -> io::Result<String> {
     let own = file.file_name().ok_or_else(|| io::Error::other("not a file"))?.to_string_lossy().into_owned();
     fs::create_dir_all(folder)?;
-    let name = free(&own, |name| folder.join(name).exists());
-    fs::copy(file, folder.join(&name))?;
-    Ok(name)
+    let mut source = fs::File::open(file)?;
+    loop {
+        let name = free(&own, |name| folder.join(name).symlink_metadata().is_ok());
+        let path = folder.join(&name);
+        let mut copy = match fs::File::options().write(true).create_new(true).open(&path) {
+            Ok(copy) => copy,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        if let Err(err) = io::copy(&mut source, &mut copy) {
+            fs::remove_file(&path).ok();
+            return Err(err);
+        }
+        return Ok(name);
+    }
 }
 
 /// `file`'s path from folder `from`, with `/` and `..` (both absolute and already resolved),
@@ -91,22 +103,45 @@ fn encode(path: &str) -> String {
 /// `text` with the images kept `aside` (an absolute folder) while the note had no file linked
 /// in `attachments/` beside it instead, and the names of those images, to move there.
 pub fn settle(text: &str, aside: &str) -> (String, Vec<String>) {
+    let mut moved = Vec::new();
+    let settled = settle_with(text, aside, |name| {
+        moved.push(name.to_owned());
+        Some(name.to_owned())
+    });
+    (settled, moved)
+}
+
+/// `text` with each link to a file kept `aside` handed to `place`, which moves the file (named
+/// as the link says) beside the note and gives its name there; the link then points to it in
+/// `attachments/`. A link `place` gives no name for stays as it was, as does one whose name
+/// isn't a plain file name (a link typed or pasted with "../" must not move other files).
+pub fn settle_with(text: &str, aside: &str, mut place: impl FnMut(&str) -> Option<String>) -> String {
     // As `link` wrote them: "](" and the encoded path, which has no ")" of its own.
     let (start, settled_start) = starts(aside);
-    let (mut settled, mut moved) = (String::with_capacity(text.len()), Vec::new());
+    let mut settled = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(&start) {
         let after = &rest[at + start.len()..];
         let Some(end) = after.find(')') else { break };
-        settled.push_str(&rest[..at]);
-        settled.push_str(settled_start);
-        settled.push_str(&after[..end]);
-        settled.push(')');
-        moved.push(links::decode(&after[..end]));
+        let name = links::decode(&after[..end]);
+        match Some(name).filter(|name| is_plain_name(name)).and_then(|name| place(&name)) {
+            Some(placed) => {
+                settled.push_str(&rest[..at]);
+                settled.push_str(settled_start);
+                settled.push_str(&encode(&placed));
+                settled.push(')');
+            }
+            None => settled.push_str(&rest[..at + start.len() + end + 1]),
+        }
         rest = &after[end + 1..];
     }
     settled.push_str(rest);
-    (settled, moved)
+    settled
+}
+
+/// A file name of its own, not a path: no "/", not "." or "..", not empty.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
 }
 
 #[cfg(test)]
@@ -159,5 +194,21 @@ mod tests {
         let (settled, moved) = settle(text, aside);
         assert_eq!(settled, "Before\n![](attachments/Pasted%20image%201.png)\n![](other.png) and ![](/elsewhere/x.png)\n");
         assert_eq!(moved, vec!["Pasted image 1.png".to_owned()]);
+    }
+
+    #[test]
+    fn settling_renames_as_told_and_never_takes_a_path() {
+        let aside = "/s/attachments";
+        let text = "![](/s/attachments/a.png) ![](/s/attachments/../../home/me/x.md) ![](/s/attachments/b%2Fc.png) ![](/s/attachments/gone.png)";
+        let mut asked = Vec::new();
+        let settled = settle_with(text, aside, |name| {
+            asked.push(name.to_owned());
+            (name == "a.png").then(|| "a 2.png".to_owned())
+        });
+        // Only the plain names are asked about; a name not placed keeps its link.
+        assert_eq!(asked, ["a.png", "gone.png"]);
+        assert_eq!(settled, "![](attachments/a%202.png) ![](/s/attachments/../../home/me/x.md) ![](/s/attachments/b%2Fc.png) ![](/s/attachments/gone.png)");
+        let (_, moved) = settle(text, aside);
+        assert_eq!(moved, ["a.png", "gone.png"]);
     }
 }

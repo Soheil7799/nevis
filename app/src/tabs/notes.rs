@@ -109,7 +109,7 @@ impl Tabs {
         let done = move |name: String, window: &mut Window, cx: &mut App| {
             let Some(parent) = parent.as_ref().filter(|_| name != unchanged) else { return };
             let to = parent.join(&name);
-            this.update(cx, |tabs, cx| match std::fs::rename(&path, &to) {
+            this.update(cx, |tabs, cx| match crate::file::rename_noreplace(&path, &to) {
                 Ok(()) => {
                     tabs.follow_move(&path, &to, window, cx);
                     if !is_dir && listing::is_note(&unchanged) {
