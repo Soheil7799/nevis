@@ -77,7 +77,7 @@ impl Editor {
         let before = if start == line_start { "" } else { "\n" };
         let after = if end == line_end { "" } else { "\n" };
         self.history.seal();
-        self.edit(start..end, &format!("{before}{}{after}", links.join("\n")), false, window, cx);
+        self.change(start..end, &format!("{before}{}{after}", links.join("\n")), false, window, cx);
         self.history.seal();
     }
 
@@ -188,7 +188,7 @@ impl Editor {
         }
         let sel = self.sel.clone();
         self.history.seal();
-        self.edit(start..old_end, &new[start..new_end], false, window, cx);
+        self.change(start..old_end, &new[start..new_end], false, window, cx);
         self.history.seal();
         let shift = |at: usize| {
             if at <= start {

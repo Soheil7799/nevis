@@ -123,8 +123,25 @@ impl Tabs {
         self.show_popup(move |_, cx| Ask::new("Rename", &current, check, done, cx), window, cx);
     }
 
-    /// The tabs of files at or under `from` follow it to `to`.
+    /// The tabs of files at or under `from`, in every window, follow it to `to` (a tab left on
+    /// the old path would make the file again there when saved).
     fn follow_move(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_move_here(from, to, window, cx);
+        // This window is out of `cx.windows()` while it is updated; every other one through its own update.
+        let me = cx.entity_id();
+        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()) {
+            handle
+                .update(cx, |tabs, window, cx| {
+                    if cx.entity_id() != me {
+                        tabs.follow_move_here(from, to, window, cx);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    /// This window's tabs of files at or under `from` follow it to `to`.
+    fn follow_move_here(&mut self, from: &Path, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let editors: Vec<_> = self.tabs.iter().map(|t| t.editor.clone()).collect();
         for editor in editors {
             let Some(new) = editor.read(cx).path().and_then(|p| moved(p, from, to)) else { continue };
