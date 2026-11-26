@@ -15,14 +15,14 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| New note (named, in a folder window) | Ctrl+N | window | #13 | todo | |
+| New note (named, in a folder window) | Ctrl+N | window | tabs/notes, ask | done | `14-shots/flow3.sh` `41`–`43` (asks with a free name, makes and opens it, a taken name says why); the sidebar's "+" does the same; no templates yet (#20) |
 | New note from a template | palette: `win.new-from-template` | window, core/templates | #20 | todo | |
 | New tab | Ctrl+T | window | tabs | done | `12-shots/flow1.sh` `09` (named by its first line, kept as a draft) |
 | New window | Ctrl+Shift+N | main, window | tabs | wip | code only: headless gamescope shows one window at a time; closing one of several asks once (Save / Don't Save / Cancel) |
 | Open a file | Ctrl+O | window | tabs | wip | code only: the portal file dialog was not opened (gamescope has none) |
-| Open a folder | Ctrl+Shift+O | window, sidebar | #13 | todo | |
-| Go to a file, heading or #tag (quick open) | Ctrl+P | switcher | #13 | todo | |
-| Search in the folder | Ctrl+Shift+F | search | #13 | todo | |
+| Open a folder | Ctrl+Shift+O | window, sidebar | tabs/folder, sidebar | wip | bound to the folder dialog (portal); not driven (no portal in gamescope). `nevis-gpui <folder>`: `13-shots/flow1.sh` `01` |
+| Go to a file, heading or #tag (quick open) | Ctrl+P | switcher, core/fuzzy | quick_open, finder | done | `quick_open::tests`, `core::fuzzy` tests (moved from GTK); `13-shots/flow1.sh` `05`–`08` (Persian name, alias, `#` tags), `flow2.sh`; files and vault index read in the background |
+| Search in the folder | Ctrl+Shift+F | search, core/search | folder_search, finder | done | `core::search` tests (Persian/Arabic letters, digits, ZWNJ; moved from GTK); `13-shots/flow1.sh` `09`–`11` (`1403` finds `۱۴۰۳`, the hit opens selected), `flow2.sh` `23`–`25`; off the UI thread, a newer search stops the old. RTL snippets wrap and their match isn't tinted (shortcut) |
 | Save | Ctrl+S | editor | editor, file | done | `file::tests` (atomic, mode kept, symlink, failure leaves the note); `04-shots/flow1.sh`, `flow2.sh` (new file, error shown in `24-…png`, save on quit) |
 | Save as | Ctrl+Shift+S | editor | editor | wip | code only: the portal file dialog was not opened (gamescope has none) |
 | Export as PDF | Ctrl+Shift+E | print | #19 | todo | |
@@ -43,7 +43,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Tab 1 … 8, last tab | Alt+1 … Alt+8, Alt+9 | window | tabs | done | `12-shots/flow1.sh` `04` (Alt+2), Alt+1 throughout; Alt+9 and the numbers shown while Alt is held: code only |
 | Move tab left / right | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down | window | tabs | done | `12-shots/flow1.sh` `05` (Ctrl+Shift+Page Up), `06` (dragged along the bar) |
 | Unsaved notes kept as drafts across restarts | — | window, core/session | tabs, core/session | done | `tabs::tests` (written once per change, let go once saved); `12-shots/flow1.sh`: a modified file and a new note back after a restart, the file on disk untouched (`15`); `flow2.sh`: draft removed on save and on Don't Save |
-| Session restore (windows, tabs, views, cursor) | — | window, core/session | tabs, core/session | wip | tabs, tab in front, cursor: `12-shots/flow1.sh` `14`–`16` (files given join the session), `flow2.sh` `23` (scrolled to the caret); same file format as GTK; several windows come back as one (as GTK); rendered / side-by-side views kept in the file but not shown (#11); sidebar folder kept, not shown (#13) |
+| Session restore (windows, tabs, views, cursor) | — | window, core/session | tabs, core/session | wip | tabs, tab in front, cursor: `12-shots/flow1.sh` `14`–`16` (files given join the session), `flow2.sh` `23` (scrolled to the caret); same file format as GTK; several windows come back as one (as GTK); rendered / side-by-side views kept in the file but not shown (#11); sidebar folder kept and shown again: `13-shots/flow1.sh` `13` |
 | Cursor position remembered per file | — | editor, core/positions | tabs, core/positions | wip | written on close and quit (`12-shots/flow2.sh` output); recalled when a file opens: code only |
 
 ## Find
@@ -60,10 +60,10 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Keyboard shortcut cheat sheet | Ctrl+?, F1 | help | #14 | todo | |
-| Command palette: run any command by name | Ctrl+Shift+P | palette, help | #14 | todo | |
-| Context menu | Right-click, Shift+F10 | editor, window | #14 | todo | |
-| Prompts (name a note, confirm) | — | prompt | #14 | todo | |
+| Keyboard shortcut cheat sheet | Ctrl+?, F1 | help | help, commands | done | read from the keymap itself: `commands::tests` (every action of the app has a name and a section; a key of an unnamed action still shows; every key of an action listed); `14-shots/flow1.sh` `01`, `02` (Esc closes); About nevis button at its foot; Ctrl+? bound but not driven |
+| Command palette: run any command by name | Ctrl+Shift+P | palette, help | palette, commands | done | `commands::tests` (filtering, keys shown, caret moves left out); `14-shots/flow1.sh` `03`–`07` (keycaps, "tbl" narrows to the table commands, "add col" adds a column, "next tab" switches tab), `10`, `11` (About by name, Enter closes); fuzzy ranking shared in `core/fuzzy` |
+| Context menu | Right-click, Shift+F10 | editor, window | #14 | wip | sidebar rows: done (row below); editor: spelling's menu only (#18), no cut/copy/paste/link menu yet |
+| Prompts (name a note, confirm) | — | prompt | prompt, ask | done | every `window.prompt` is nevis's themed dialog (`cx.set_prompt_builder`): `prompt::tests` (Esc = Cancel or the first answer, Tab and arrows go round); `14-shots/flow2.sh` `20`–`30` (unsaved changes: Save focused, Tab, Esc cancels, ← Enter = Don't Save; a save error in full; changed on disk: Esc keeps mine; overwrite: Esc, then Enter overwrites); name question: `ask::tests`, `flow3.sh` `41`, `43`, `45` |
 
 ## View
 
@@ -71,8 +71,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | Rendered view ⇄ source | Ctrl+E | render, window | #11 | todo | |
 | Source and rendered view side by side | Ctrl+Alt+E | window | #11 | todo | |
-| Folder sidebar | Ctrl+B | sidebar | #13 | todo | |
-| Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | #13 | todo | |
+| Folder sidebar | Ctrl+B | sidebar, core/listing | sidebar, tabs/folder | done | `sidebar::tests`; `13-shots/flow1.sh` `01`–`04` (folders first, hidden and non-text files left out, open file highlighted with its folders opened, Up/Left keys), `14`–`15` (Ctrl+B), `16` (follows the disk). Fixed width (GTK's pane drags) |
+| Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | tabs/notes, menu, core/trash | wip | `14-shots/flow3.sh` `44`–`48` (menu by right-click, rename with the tab following, trash asks and moves it to the freedesktop trash: `core::trash::tests`); Shift+F10 on a row bound, not driven; links don't follow a rename yet; no Show in File Manager |
 | Focus mode: only the paragraph being written | F11 | editor, window | #08 | todo | |
 | Settings | Ctrl+, | prefs | #17 | todo | |
 | About nevis | palette: `win.about` | prefs | #17 | todo | |
@@ -87,7 +87,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Go to a heading (outline) | Ctrl+R | outline, core/outline | #14 | todo | |
+| Go to a heading (outline) | Ctrl+R | outline, core/outline | palette | done | `14-shots/flow1.sh` `08` (headings by level, the caret's heading selected), `09` ("sec" Enter jumps to it) |
 | Today's note (in a folder window) | Ctrl+D | window, core/daily | #20 | todo | |
 | Make a link (or paste an address over words) | Ctrl+K | editor, core/links | editor, aids | done | `aids::tests` (Ctrl+K, pasted address); `07-shots/flow.sh` `12`; the paste half not driven (no clipboard in gamescope) |
 | Paste a screenshot (saved in attachments/) | Ctrl+V | editor, core/attachments | #20 | todo | |
@@ -97,7 +97,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | editor, aids | done | `aids::tests` (continue, end, outdent nested, off in code and front matter, setting off); `07-shots/01`–`04`, `08` (Persian), one undo step (`03`) |
 | GtkSourceView aids: auto-indent, Tab to a stop / indent lines, Shift+Tab, smart Backspace and Ctrl+Backspace, Alt+↑ ↓ move lines, Shift+Enter plain break | Enter, Tab, Shift+Tab, Backspace, Alt+↑ ↓ | editor (GtkSourceView) | editor, aids | done | `aids::tests`; `07-shots/04`, `09`–`11`; Alt+← → (move words), Ctrl+Shift+A/X (numbers), Ctrl+% (bracket) not ported |
 | Backlinks under the rendered note | — | render, core/backlinks | #11 | todo | |
-| Spell checking, corrections and language on right-click | right-click a word | spelling, style | #18 | todo | |
+| Spell checking, corrections and language on right-click | right-click a word, Shift+F10, Menu | spelling, style | editor/spelling (#18) | done | `editor::spelling::tests`, `style::tests::spell_checking_skips_code_addresses_and_persian`; `18-shots/flow1.sh` (code, addresses, front matter, tags skipped; Persian with a test `fa_IR`), `flow2.sh` (menu, correction is one undo step, Add to Dictionary, comments and strings in code), `flow3.sh` (no dictionary message) |
 
 ## Editing
 
@@ -131,7 +131,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | Headings, bold, italic, strike, highlight, inline code styled | — | style, core/style | markdown, editor | done | `markdown::tests`; `08-shots/flow1.sh` (`02-…png`; `03-…png`: Persian, right-to-left colours). Persian italic stays upright (Vazirmatn has no italic; Pango slants it) |
 | Markup hidden except on the lines being edited | — | style, core/style | markdown, editor | done | `style::hidden`/`fences` themselves; `markdown::tests` (selection lines, code block, RTL caret and clicks); `08-shots/flow1.sh` `03`–`08`; gates in `08-shots/gates.jsonl` |
-| Links, tags and colour chips styled | — | style, paper, core/style | markdown, editor | done | `markdown::tests`; `08-shots/02-…png`. Following a link: `flow1.sh` `09`–`10` (Ctrl+click, asks to save first), `flow2.sh` `20`–`22` (click off the caret's line, lands on the heading); notes beside this one only, no vault yet; a #tag click searches in #13 |
+| Links, tags and colour chips styled | — | style, paper, core/style | markdown, editor | done | `markdown::tests`; `08-shots/02-…png`. Following a link: `flow1.sh` `09`–`10` (Ctrl+click, asks to save first), `flow2.sh` `20`–`22` (click off the caret's line, lands on the heading); found through the folder's vault by path, name or alias (`core::vault` `find` test; `13-shots/flow2.sh` `21`–`22`: `[[Sicily]]` opens `Trips/Sicily.md`, Ctrl+click in a new tab); a #tag click opens the folder search on it (`flow2.sh` `23`) |
 | Obsidian comments and block ids | — | core/obsidian | markdown | done | `08-shots/02-…png` (`%%comment%%` dim italic, `^block-id` hidden) |
 | Callouts and quotes drawn (box, bar, title) | — | paper, core/style | #09 | todo | |
 | Checkboxes, bullets and rules drawn | — | paper, core/style | #09 | todo | |
@@ -172,7 +172,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Wrap long lines | Settings | prefs, core/settings | #17 | todo | |
 | Line numbers | Settings | prefs, core/settings | #17 | todo | |
 | Continue lists on Enter | Settings | prefs, core/settings | #17 | todo | |
-| Check spelling | Settings | prefs, spelling | #17, #18 | todo | |
+| Check spelling | Settings | prefs, spelling | #17, #18 | wip | `spelling::ToggleSpellCheck` and `Editor::set_spell_check` (`18-shots/flow1.sh` `02`, `03`); the Settings switch is #17 |
 | Save automatically | Settings | prefs, editor | #17 | todo | |
 | Files open: rendered or as source | Settings | prefs, core/settings | #17 | todo | |
 | Edit as: Live Preview or source | Settings | prefs, core/settings | #17 | todo | |

@@ -12,13 +12,19 @@ use std::time::Duration;
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
     KeyBinding, MouseButton, PathBuilder, PathPromptOptions, PromptLevel, Role, ScrollHandle,
-    Subscription, Task, Window, actions, canvas, div, point, prelude::*, px,
+    StyledText, Subscription, Task, TextRun, Window, actions, canvas, div, point, prelude::*, px,
 };
 use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
 
 use crate::commands::{self, About, ShowHelp, ShowOutline, ShowPalette};
 use crate::editor::{self, Editor};
+use crate::folder_search::FolderSearch;
+use crate::quick_open::QuickOpen as QuickOpenPopup;
+use crate::sidebar::Sidebar;
+
+mod folder;
+mod notes;
 use crate::file::{self, Stamp};
 use crate::fonts;
 use crate::help::Help;
@@ -30,6 +36,8 @@ actions!(
     [
         /// A new, empty note in a tab of its own.
         NewTab,
+        /// A named note, in a folder window (asked for); elsewhere a new tab.
+        NewNote,
         /// Closes the tab in front, asking first about unsaved changes.
         CloseTab,
         /// Opens the file of the tab closed last.
@@ -43,6 +51,14 @@ actions!(
         CloseWindow,
         /// A new window, with an empty note.
         NewWindow,
+        /// Shows or hides the folder sidebar.
+        ToggleSidebar,
+        /// Opens a folder in the sidebar, picked in the folder dialog.
+        OpenFolder,
+        /// Goes to a file, heading or #tag of the folder.
+        QuickOpen,
+        /// Searches the text of the folder's notes.
+        SearchFolder,
         /// Alt+1 … Alt+8: that tab; Alt+9: the last.
         Tab1,
         Tab2,
@@ -60,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
     let context = Some("Tabs");
     cx.bind_keys([
         KeyBinding::new("ctrl-t", NewTab, context),
+        KeyBinding::new("ctrl-n", NewNote, context),
         KeyBinding::new("ctrl-w", CloseTab, context),
         KeyBinding::new("ctrl-shift-t", ReopenTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
@@ -71,6 +88,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", Open, context),
         KeyBinding::new("ctrl-shift-w", CloseWindow, context),
         KeyBinding::new("ctrl-shift-n", NewWindow, context),
+        KeyBinding::new("ctrl-b", ToggleSidebar, context),
+        KeyBinding::new("ctrl-shift-o", OpenFolder, context),
+        KeyBinding::new("ctrl-p", QuickOpen, context),
+        KeyBinding::new("ctrl-shift-f", SearchFolder, context),
         KeyBinding::new("alt-1", Tab1, context),
         KeyBinding::new("alt-2", Tab2, context),
         KeyBinding::new("alt-3", Tab3, context),
@@ -111,14 +132,23 @@ struct Tab {
     _subscriptions: [Subscription; 2],
 }
 
+enum Popup {
+    Quick(Entity<QuickOpenPopup>),
+    Search(Entity<FolderSearch>),
+}
+
 /// A tab being dragged along the bar.
 struct Dragged(EntityId);
 
 pub struct Tabs {
     tabs: Vec<Tab>,
     active: usize,
-    /// The folder the session had in the sidebar, kept for it (ticket 13).
+    /// The folder in the sidebar, and the sidebar (hidden by Ctrl+B, the folder kept).
     folder: Option<PathBuf>,
+    sidebar: Option<(Entity<Sidebar>, Subscription)>,
+    sidebar_shown: bool,
+    /// Quick open or the folder search, over the tabs.
+    popup: Option<(Popup, Subscription)>,
     /// Files of tabs closed lately, for Ctrl+Shift+T.
     closed: Vec<PathBuf>,
     hovered: Option<EntityId>,
@@ -128,7 +158,7 @@ pub struct Tabs {
     title: String,
     store_due: Option<Task<()>>,
     /// The palette, the outline or the shortcut sheet, over the tabs.
-    popup: palette::Host,
+    command_popup: palette::Host,
 }
 
 /// The file's text and stamp (taken before reading, so a change made meanwhile is noticed);
@@ -148,13 +178,16 @@ impl Tabs {
             tabs: Vec::new(),
             active: 0,
             folder,
+            sidebar: None,
+            sidebar_shown: false,
+            popup: None,
             closed: Vec::new(),
             hovered: None,
             alt: false,
             bar: ScrollHandle::new(),
             title: String::new(),
             store_due: None,
-            popup: palette::Host::default(),
+            command_popup: palette::Host::default(),
         }
     }
 
@@ -165,9 +198,12 @@ impl Tabs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if self.popup.view().is_some() { Some(self.focus_handle(cx)) } else { window.focused(cx) };
+        let open = self.command_popup.view().is_some() || self.popup.is_some();
+        let target = if open { Some(self.focus_handle(cx)) } else { window.focused(cx) };
+        // One popup at a time: quick open or the search goes.
+        self.popup = None;
         let view = cx.new(|cx| make(target, cx));
-        self.popup.show(view, |tabs: &mut Tabs| &mut tabs.popup, window, cx);
+        self.command_popup.show(view, |tabs: &mut Tabs| &mut tabs.command_popup, window, cx);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -205,14 +241,16 @@ impl Tabs {
                 &editor,
                 window,
                 |this, editor, event, window, cx| match event {
-                    editor::Event::Open {
-                        path,
+                    editor::Event::Link {
+                        target,
                         heading,
                         new_tab,
                     } => {
-                        let how = if *new_tab { How::NewTab } else { How::Replace };
-                        this.open(path.clone(), heading.clone(), how, window, cx);
+                        let from = editor.read(cx).path().map(Path::to_owned);
+                        let link = (target.clone(), heading.clone(), *new_tab);
+                        this.follow_link(from, link, window, cx);
                     }
+                    editor::Event::Tag(tag) => this.search_for(tag, window, cx),
                     editor::Event::Close => this.remove(editor.entity_id(), window, cx),
                 },
             ),
@@ -252,6 +290,10 @@ impl Tabs {
         // A question being asked keeps the keys (it gives the focus back when answered).
         if !window.has_active_prompt() {
             window.focus(&tab.editor.focus_handle(cx), cx);
+        }
+        if let (Some((sidebar, _)), Some(path)) = (&self.sidebar, tab.editor.read(cx).path()) {
+            let path = path.to_owned();
+            sidebar.update(cx, |s, cx| s.select(&path, cx));
         }
         self.bar.scroll_to_item(ix);
         self.store_soon(cx);
@@ -646,6 +688,7 @@ impl Tabs {
         );
         let accent = hsla(c.accent);
         let font = fonts::font(theme.body.clone(), FontWeight::NORMAL);
+        let body = theme.body.clone();
         let count = self.tabs.len();
         let chips = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let editor = tab.editor.read(cx);
@@ -665,6 +708,21 @@ impl Tabs {
             } else {
                 name.clone()
             };
+            // Persian pieces named in Vazirmatn, as the editor's runs: a fallback font garbles them.
+            let weight = if front { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+            let color = if front || self.hovered == Some(id) { text } else { muted };
+            let runs = fonts::by_script(&name)
+                .into_iter()
+                .map(|(len, persian)| TextRun {
+                    len,
+                    font: fonts::font(if persian { fonts::PERSIAN.into() } else { body.clone() }, weight),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            let name = StyledText::new(name).with_runs(runs);
             div()
                 .id(("tab", id.as_u64()))
                 .role(Role::Tab)
@@ -736,7 +794,6 @@ impl Tabs {
                         .py(px(5.))
                         .max_w(px(220.))
                         .truncate()
-                        .when(front, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(name),
                 )
                 .child(
@@ -1007,7 +1064,10 @@ pub fn open_window(
     let handle = cx
         .open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut tabs = Tabs::new(folder);
+                let mut tabs = Tabs::new(None);
+                if let Some(folder) = folder {
+                    tabs.show_folder(folder, window, cx);
+                }
                 fill(&mut tabs, window, cx);
                 if tabs.is_empty() {
                     tabs.new_tab(window, cx);
@@ -1073,11 +1133,13 @@ impl Render for Tabs {
         let colors = &cx.global::<Theme>().colors;
         div()
             .key_context("Tabs")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(hsla(colors.surface))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
+            .on_action(cx.listener(|this, _: &NewNote, w, cx| this.new_note(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if let Some(id) = this.current().map(|e| e.entity_id()) {
                     this.close(id, w, cx);
@@ -1105,6 +1167,10 @@ impl Render for Tabs {
                     }
                 });
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.quick_open(w, cx)))
+            .on_action(cx.listener(|this, _: &SearchFolder, w, cx| this.search_folder(w, cx)))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.pick(1, w, cx)))
             .on_action(cx.listener(|this, _: &Tab2, w, cx| this.pick(2, w, cx)))
             .on_action(cx.listener(|this, _: &Tab3, w, cx| this.pick(3, w, cx)))
@@ -1131,13 +1197,21 @@ impl Render for Tabs {
             .when(bar, |d| d.child(self.tab_bar(cx)))
             .child(
                 div()
-                    .id("page")
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .role(Role::TabPanel)
-                    .children(self.current().cloned()),
+                    .children(self.sidebar_view())
+                    .child(
+                        div()
+                            .id("page")
+                            .flex_1()
+                            .min_w_0()
+                            .role(Role::TabPanel)
+                            .children(self.current().cloned()),
+                    ),
             )
-            .children(self.popup.view())
+            .children(self.popup_view())
+            .children(self.command_popup.view())
     }
 }
 

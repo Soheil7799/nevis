@@ -3,8 +3,8 @@
 //! Esc or a click outside closes it.
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Role, ScrollHandle, Window, actions,
-    div, prelude::*, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, Role, ScrollHandle, Window,
+    actions, div, prelude::*, px,
 };
 
 use crate::commands::{self, About, LEFT, RIGHT, Row, Section};
@@ -88,7 +88,7 @@ impl Render for Help {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let (c, body) = (theme.colors.clone(), theme.body.clone());
-        let (backdrop, card) = palette::card("help", 860., &c, cx);
+        let (backdrop, card) = card("help", 860., &c, cx);
         let column = |sections: &Vec<(&'static str, Vec<Row>)>| {
             div().flex_1().flex().flex_col().gap_1().children(sections.iter().enumerate().map(|(n, (title, rows))| {
                 div()
@@ -170,4 +170,42 @@ impl Render for Help {
                 ),
         )
     }
+}
+
+/// The dimmed backdrop over the window and the card on it, `width` wide, as GTK nevis's
+/// `popup.rs`: a click on the backdrop closes it, nothing under it takes the mouse.
+pub fn card<V: EventEmitter<Dismissed>>(
+    id: &'static str,
+    width: f32,
+    c: &nevis_core::palettes::Colors,
+    cx: &mut Context<V>,
+) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
+    let backdrop = div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(px(48.))
+        .bg(gpui::black().opacity(0.3))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Dismissed)));
+    let card = div()
+        .id("card")
+        .role(Role::Dialog)
+        .w(px(width))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded(px(12.))
+        .bg(hsla(c.surface))
+        .text_color(hsla(c.text))
+        .border_1()
+        .border_color(palette::alpha(c.text, 0.12))
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    (backdrop, card)
 }

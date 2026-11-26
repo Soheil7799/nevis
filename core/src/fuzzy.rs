@@ -1,5 +1,5 @@
-//! Fuzzy ranking: the letters typed, in order, anywhere in a name (the quick switcher, the
-//! command palette, the outline, completion), shared by the GTK app and nevis-gpui.
+//! Fuzzy matching for the quick switcher and the other pickers: a few letters of a name, in
+//! order, best fit first.
 
 /// Indices of `paths` matching `query`, best match first; an empty query keeps them all,
 /// in the order given.

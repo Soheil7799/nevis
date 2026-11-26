@@ -104,6 +104,17 @@ impl Field {
         self.select_everything(cx);
     }
 
+    /// Selects `range` (bytes, clamped to the text and its character boundaries).
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let end = range.end.min(self.text.len());
+        let start = range.start.min(end);
+        if self.text.is_char_boundary(start) && self.text.is_char_boundary(end) {
+            self.sel = start..end;
+            self.reversed = false;
+            cx.notify();
+        }
+    }
+
     fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.sel = 0..self.text.len();
         self.reversed = false;

@@ -31,7 +31,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f1", ShowHelp, context),
         KeyBinding::new("ctrl-?", ShowHelp, context),
     ]);
-    crate::palette::bind_keys(cx);
     crate::help::bind_keys(cx);
     crate::prompt::bind_keys(cx);
 }
@@ -52,6 +51,8 @@ pub enum Section {
     Find,
     /// Keys of the find bar itself: they work only there, so the palette leaves them out.
     FindBar,
+    /// Keys of the folder sidebar, when it has the focus: the sheet's only.
+    Sidebar,
     Help,
     View,
     Edit,
@@ -69,6 +70,7 @@ impl Section {
             Section::Tabs => "Tabs",
             Section::Find => "Find",
             Section::FindBar => "In the find bar",
+            Section::Sidebar => "In the sidebar",
             Section::Help => "Help",
             Section::View => "View",
             Section::Edit => "Editing",
@@ -79,21 +81,25 @@ impl Section {
     }
 
     fn in_palette(self) -> bool {
-        !matches!(self, Section::FindBar | Section::Typing | Section::Moving)
+        !matches!(self, Section::FindBar | Section::Sidebar | Section::Typing | Section::Moving)
     }
 }
 
 /// The shortcut sheet's two columns, in order.
-pub const LEFT: &[Section] = &[Section::File, Section::Tabs, Section::Find, Section::FindBar, Section::Help];
+pub const LEFT: &[Section] = &[Section::File, Section::Tabs, Section::Find, Section::FindBar, Section::Sidebar, Section::Help];
 pub const RIGHT: &[Section] = &[Section::View, Section::Edit, Section::Typing, Section::Moving];
 
 use Section::*;
 
 /// Each action's name for people, and its section; in the order listed.
 const NAMES: &[(&str, &str, Section)] = &[
+    ("tabs::NewNote", "New note (named, in a folder window)", File),
     ("tabs::NewTab", "New tab", File),
     ("tabs::NewWindow", "New window", File),
     ("tabs::Open", "Open a file", File),
+    ("tabs::OpenFolder", "Open a folder", File),
+    ("tabs::QuickOpen", "Go to a file, heading or #tag", File),
+    ("tabs::SearchFolder", "Search in the folder", File),
     ("editor::Save", "Save", File),
     ("editor::SaveAs", "Save as", File),
     ("tabs::CloseTab", "Close tab", File),
@@ -128,7 +134,9 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("commands::ShowPalette", "Command palette: run any command by name", Help),
     ("commands::About", "About nevis", Help),
     ("commands::ShowOutline", "Go to a heading", View),
+    ("tabs::ToggleSidebar", "Folder sidebar", View),
     ("editor::ToggleLineNumbers", "Line numbers", View),
+    ("spelling::ToggleSpellCheck", "Check spelling", View),
     ("editor::Undo", "Undo", Edit),
     ("editor::Redo", "Redo", Edit),
     ("editor::Cut", "Cut", Edit),
@@ -136,6 +144,7 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("editor::Paste", "Paste", Edit),
     ("editor::SelectAll", "Select all", Edit),
     ("editor::MakeLink", "Make a link", Edit),
+    ("spelling::SpellMenu", "Spelling corrections and languages", Edit),
     ("editor::MoveLinesUp", "Move lines up", Edit),
     ("editor::MoveLinesDown", "Move lines down", Edit),
     ("editor::Outdent", "Outdent, or the previous table cell", Edit),
@@ -151,6 +160,12 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("editor::Delete", "Delete the character after", Typing),
     ("editor::DeleteWordBack", "Delete the word before", Typing),
     ("editor::DeleteWordForward", "Delete the word after", Typing),
+    ("sidebar::RowUp", "Row up", Sidebar),
+    ("sidebar::RowDown", "Row down", Sidebar),
+    ("sidebar::Expand", "Open the folder, or go into it", Sidebar),
+    ("sidebar::Collapse", "Close the folder, or go up", Sidebar),
+    ("sidebar::Activate", "Open the file, or open or close the folder", Sidebar),
+    ("sidebar::RowMenu", "The row's menu: new note, rename, trash", Sidebar),
     ("editor::Left", "Left", Moving),
     ("editor::Right", "Right", Moving),
     ("editor::Up", "Up", Moving),
@@ -179,9 +194,18 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("editor::SelectPageDown", "Select a page down", Moving),
 ];
 
-/// Namespaces of keys that only work inside one widget, as its own (the text field's are
-/// the editor's again; the palette's and prompts' are listed by their hints).
-const INTERNAL: &[&str] = &["field::", "picker::", "prompt::", "help::"];
+/// Keys that only work inside one widget, as its own (the text field's are the editor's
+/// again; the popups' and prompts' say so in them): by namespace, or by name.
+const INTERNAL: &[&str] = &[
+    "field::",
+    "finder::",
+    "prompt::",
+    "help::",
+    "spelling::SpellMenuUp",
+    "spelling::SpellMenuDown",
+    "spelling::SpellMenuPick",
+    "spelling::SpellMenuClose",
+];
 
 /// A command as the palette lists it.
 pub struct Command {
@@ -281,7 +305,8 @@ mod tests {
     fn every_action_of_the_app_has_a_name_and_a_section() {
         let missing: Vec<&str> = gpui::generate_list_of_all_registered_actions()
             .map(|action| action.name)
-            .filter(|name| ["editor::", "find::", "tabs::", "nevis::", "commands::"].iter().any(|ns| name.starts_with(ns)))
+            .filter(|name| !INTERNAL.iter().any(|internal| name.starts_with(internal)))
+            .filter(|name| ["editor::", "find::", "tabs::", "nevis::", "commands::", "sidebar::", "spelling::"].iter().any(|ns| name.starts_with(ns)))
             .filter(|name| !NAMES.iter().any(|(n, _, _)| n == name))
             .collect();
         assert!(missing.is_empty(), "no name for {missing:?}");
@@ -314,7 +339,7 @@ mod tests {
 
     #[test]
     fn every_sheet_section_is_in_a_column() {
-        for section in [File, Tabs, Find, FindBar, Help, View, Edit, Typing, Moving] {
+        for section in [File, Tabs, Find, FindBar, Sidebar, Help, View, Edit, Typing, Moving] {
             assert!(LEFT.contains(&section) || RIGHT.contains(&section), "{section:?}");
         }
     }

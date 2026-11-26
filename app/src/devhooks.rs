@@ -8,7 +8,8 @@
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
 //!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
 //!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
-//!   `middle:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is negative).
+//!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
+//!   negative), `action:<namespace::Name>` (any action, as a key bound to it would).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
@@ -128,8 +129,12 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             '\t' => "tab".to_owned(),
             c => c.to_string(),
         })),
-        "click" | "middle" if numbers.len() >= 2 => {
-            let button = if command == "middle" { MouseButton::Middle } else { MouseButton::Left };
+        "click" | "middle" | "right" if numbers.len() >= 2 => {
+            let button = match command {
+                "middle" => MouseButton::Middle,
+                "right" => MouseButton::Right,
+                _ => MouseButton::Left,
+            };
             let count = numbers.get(2).map_or(1, |&n| n as usize);
             events.extend(click(at(0), button, count, numbers.get(3)));
         }
@@ -156,7 +161,13 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 other => other,
             });
         }
-        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, scroll)".to_owned()),
+        "action" => {
+            let action = cx.build_action(args.trim(), None).map_err(|e| e.to_string())?;
+            return window
+                .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+                .map_err(|e| e.to_string());
+        }
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, action)".to_owned()),
     }
     window
         .update(cx, move |_, window, cx| {

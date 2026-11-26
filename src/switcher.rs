@@ -3,18 +3,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::{gio, glib, prelude::*};
 
-use crate::{listing, popup, vault};
-pub use nevis_core::fuzzy::rank;
+use crate::{popup, vault};
 
 /// Most results shown at once.
 const SHOWN: usize = 50;
-/// Files listed at most, so a huge folder can't stall the switcher.
-const MAX_FILES: usize = 20_000;
 
 /// The switcher popup, drawn over the window.
 pub struct Switcher {
@@ -242,29 +239,5 @@ pub fn row_markup(path: &str) -> String {
     markup
 }
 
-/// Text files under `root` (paths relative to it), skipping hidden folders and not following
-/// links to folders, in folder order.
-pub fn files_under(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if !listing::shown(&name, is_dir, false) {
-                continue;
-            }
-            if is_dir {
-                folders.push(entry.path());
-            } else if let Ok(relative) = entry.path().strip_prefix(root) {
-                files.push(relative.to_string_lossy().into_owned());
-                if files.len() >= MAX_FILES {
-                    return files;
-                }
-            }
-        }
-    }
-    files.sort_by(|a, b| listing::order((a, false), (b, false)));
-    files
-}
+pub use nevis_core::fuzzy::rank;
+pub use nevis_core::listing::files_under;

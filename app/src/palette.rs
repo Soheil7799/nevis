@@ -3,12 +3,12 @@
 //! note's headings, to go to one), as GTK nevis's `palette.rs` and `outline.rs`.
 //!
 //! Typing narrows the list (`nevis_core::fuzzy`); ↑ and ↓ move through it while the typing
-//! stays in the field; Enter or a click picks, Esc or a click outside the card closes.
+//! stays in the field; Enter or a click picks, Esc or a click outside the card closes (the
+//! card and keys of `finder.rs`, as quick open's).
 
 use gpui::{
-    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, ListSizingBehavior, MouseButton,
-    Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, actions, div, prelude::*, px,
-    uniform_list,
+    AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ListSizingBehavior, Role,
+    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use nevis_core::color::Rgb;
 use nevis_core::fuzzy;
@@ -16,30 +16,8 @@ use nevis_core::fuzzy;
 use crate::commands::{self, Command};
 use crate::editor::Editor;
 use crate::field::{self, Field};
+use crate::finder::{self, Choose, ChooseInNewTab, Dismiss, Down, Up};
 use crate::theme::{Theme, hsla};
-
-actions!(
-    picker,
-    [
-        /// The next or previous row (round and round).
-        SelectNext,
-        SelectPrevious,
-        /// Picks the selected row.
-        Confirm,
-        /// Closes without picking.
-        Dismiss,
-    ]
-);
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some("Picker");
-    cx.bind_keys([
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("up", SelectPrevious, context),
-        KeyBinding::new("enter", Confirm, context),
-        KeyBinding::new("escape", Dismiss, context),
-    ]);
-}
 
 /// The popup is done (picked or closed): its host lets it go and gives the focus back.
 pub struct Dismissed;
@@ -57,6 +35,8 @@ pub struct Item {
 type Pick = Box<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub struct Picker {
+    /// What a screen reader calls the popup, and its list.
+    title: &'static str,
     name: SharedString,
     field: Entity<Field>,
     items: Vec<Item>,
@@ -75,7 +55,7 @@ impl EventEmitter<Dismissed> for Picker {}
 
 impl Picker {
     fn new(
-        (name, placeholder, empty): (&str, &str, &str),
+        (title, name, placeholder, empty): (&'static str, &str, &str, &str),
         width: f32,
         items: Vec<Item>,
         selected: Option<usize>,
@@ -85,6 +65,7 @@ impl Picker {
         let field = cx.new(|cx| Field::new(name, placeholder, cx));
         let typed = cx.subscribe(&field, |picker, _, _: &field::Changed, cx| picker.refilter(None, cx));
         let mut picker = Picker {
+            title,
             name: SharedString::from(name.to_owned()),
             field,
             items,
@@ -122,7 +103,7 @@ impl Picker {
                 Err(err) => eprintln!("nevis-gpui: no command {name}: {err}"),
             }
         });
-        Self::new(("Command", "Run a command", "No commands"), 520., items, None, pick, cx)
+        Self::new(("Command palette", "Commands", "Run a command", "No commands"), 520., items, None, pick, cx)
     }
 
     /// The outline of `editor`'s note: its headings, the one the caret is in selected.
@@ -150,7 +131,7 @@ impl Picker {
             }
         });
         let empty = "No headings here. Lines starting with # are headings.";
-        Self::new(("Heading", "Go to heading", empty), 480., items, current, pick, cx)
+        Self::new(("Go to a heading", "Headings", "Go to heading", empty), 480., items, current, pick, cx)
     }
 
     /// Lists the items matching what is typed; selects `wanted` if it shows, else the first.
@@ -163,10 +144,7 @@ impl Picker {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
-            return;
-        }
-        self.selected = (self.selected as isize + by).rem_euclid(self.shown.len() as isize) as usize;
+        self.selected = finder::step(self.selected, self.shown.len(), by);
         self.scroll.scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -184,37 +162,27 @@ impl Picker {
         let item = self.shown.get(at).and_then(|&ix| self.items.get(ix));
         let label = item.map(|i| i.label.clone()).unwrap_or_default();
         let keys = item.map(|i| i.keys.clone()).unwrap_or_default();
-        div()
-            .id(("row", at))
-            .role(Role::ListBoxOption)
-            .w_full()
-            .aria_label(label.clone())
-            .aria_selected(selected)
-            .when(!keys.is_empty(), |d| d.aria_keyshortcuts(keys.join(" ")))
-            .when(selected, |d| d.aria_active_descendant())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px(px(10.))
-            .py(px(7.))
-            .pl(px(10. + 16. * item.map_or(0, |i| i.indent) as f32))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(selected, |d| d.bg(alpha(c.accent, 0.12)))
-            .when(!selected, |d| d.hover(|s| s.bg(alpha(c.text, 0.05))))
-            .on_click(cx.listener(move |picker, _, window, cx| picker.confirm(at, window, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .when(item.is_some_and(|i| i.strong), |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(label),
-            )
-            .children(keys.into_iter().map(|key| keycap(key, c)))
+        let this = cx.entity().downgrade();
+        let text = finder::text(label.clone(), hsla(c.text), None, cx);
+        finder::row(("row", at), selected, label, move |_, window, cx| {
+            this.update(cx, |picker, cx| picker.confirm(at, window, cx)).ok();
+        }, cx)
+        .w_full()
+        .when(!keys.is_empty(), |d| d.aria_keyshortcuts(keys.join(" ")))
+        .when(selected, |d| d.aria_active_descendant())
+        .flex()
+        .items_center()
+        .gap_3()
+        .pl(px(10. + 16. * item.map_or(0, |i| i.indent) as f32))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(item.is_some_and(|i| i.strong), |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(text),
+        )
+        .children(keys.into_iter().map(|key| keycap(key, c)))
     }
 }
 
@@ -238,44 +206,6 @@ pub fn keycap(key: String, c: &nevis_core::palettes::Colors) -> gpui::Div {
         .child(key)
 }
 
-/// The dimmed backdrop over the window and the card on it, `width` wide, as GTK nevis's
-/// `popup.rs`: a click on the backdrop closes it, nothing under it takes the mouse.
-pub fn card<V: EventEmitter<Dismissed>>(
-    id: &'static str,
-    width: f32,
-    c: &nevis_core::palettes::Colors,
-    cx: &mut Context<V>,
-) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
-    let backdrop = div()
-        .id(id)
-        .absolute()
-        .inset_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .pt(px(48.))
-        .bg(gpui::black().opacity(0.3))
-        .occlude()
-        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Dismissed)));
-    let card = div()
-        .id("card")
-        .role(Role::Dialog)
-        .w(px(width))
-        .max_w_full()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_2()
-        .rounded(px(12.))
-        .bg(hsla(c.surface))
-        .text_color(hsla(c.text))
-        .border_1()
-        .border_color(alpha(c.text, 0.12))
-        .shadow_lg()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    (backdrop, card)
-}
-
 impl Focusable for Picker {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
@@ -284,18 +214,15 @@ impl Focusable for Picker {
 
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>();
-        let (c, body) = (theme.colors.clone(), theme.body.clone());
-        let (backdrop, card) = card("picker", self.width, &c, cx);
+        let c = cx.global::<Theme>().colors.clone();
         let list = if self.items.is_empty() {
-            div().id("empty").px(px(2.)).py(px(6.)).text_color(hsla(c.dim)).child(self.empty.clone()).into_any_element()
+            div().px(px(10.)).py(px(6.)).text_color(finder::muted(cx)).child(self.empty.clone()).into_any_element()
         } else {
-            let colors = c.clone();
             let rows = uniform_list(
                 "rows",
                 self.shown.len(),
                 cx.processor(move |picker, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|at| picker.row(at, &colors, cx)).collect()
+                    range.map(|at| picker.row(at, &c, cx)).collect()
                 }),
             )
             .with_sizing_behavior(ListSizingBehavior::Infer)
@@ -303,16 +230,26 @@ impl Render for Picker {
             .track_scroll(&self.scroll);
             div().id("list").role(Role::ListBox).aria_label(self.name.clone()).child(rows).into_any_element()
         };
-        backdrop.font_family(body).text_size(px(14.)).child(
-            card.key_context("Picker")
-                .aria_label(self.name.clone())
-                .on_action(cx.listener(|p, _: &SelectNext, _, cx| p.step(1, cx)))
-                .on_action(cx.listener(|p, _: &SelectPrevious, _, cx| p.step(-1, cx)))
-                .on_action(cx.listener(|p, _: &Confirm, w, cx| p.confirm(p.selected, w, cx)))
-                .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(Dismissed)))
-                .child(self.field.clone())
-                .child(list),
-        )
+        let this = cx.entity().downgrade();
+        let card = finder::card(
+            self.title,
+            self.width,
+            self.field.clone().into_any_element(),
+            vec![list],
+            move |_, cx| {
+                this.update(cx, |_, cx| cx.emit(Dismissed)).ok();
+            },
+            cx,
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .on_action(cx.listener(|p, _: &Up, _, cx| p.step(-1, cx)))
+            .on_action(cx.listener(|p, _: &Down, _, cx| p.step(1, cx)))
+            .on_action(cx.listener(|p, _: &Choose, w, cx| p.confirm(p.selected, w, cx)))
+            .on_action(cx.listener(|p, _: &ChooseInNewTab, w, cx| p.confirm(p.selected, w, cx)))
+            .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(Dismissed)))
+            .child(card)
     }
 }
 
@@ -333,6 +270,10 @@ impl Host {
     ) {
         window.focus(&view.focus_handle(cx), cx);
         let done = cx.subscribe_in(&view, window, move |this, view, _: &Dismissed, window, cx| {
+            // Only if it is still the one shown: a menu item may have opened the next popup.
+            if host(this).view().is_none_or(|shown| shown.entity_id() != view.entity_id()) {
+                return;
+            }
             if view.focus_handle(cx).contains_focused(window, cx) || window.focused(cx).is_none() {
                 window.focus(&this.focus_handle(cx), cx);
             }
