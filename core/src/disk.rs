@@ -78,9 +78,14 @@ pub fn write_with(path: &Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<(
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file name"))?;
     // Unique to this process and write: two writes of one file never share a temporary file.
     let tmp = dir.join(format!(".{}.nevis-{}-{}", name.to_string_lossy(), std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let existing = fs::metadata(&target).ok();
+    // A read-only file stays as it is, as GIO's saves refuse it: the rename would replace it.
+    if existing.as_ref().is_some_and(|meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o200 == 0) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only"));
+    }
     let written = (|| {
         let file = File::options().write(true).create_new(true).open(&tmp)?;
-        if let Ok(meta) = fs::metadata(&target) {
+        if let Some(meta) = existing {
             file.set_permissions(meta.permissions())?;
         }
         let mut out = BufWriter::new(file);
@@ -187,6 +192,19 @@ pub(crate) mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(denied.is_err());
         assert_eq!(fs::read_to_string(locked.join("old")).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir();
+        let path = dir.join("note.md");
+        fs::write(&path, "kept").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let err = write(&path, "new").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kept");
+        only(&dir, &["note.md"]);
     }
 
     #[test]
