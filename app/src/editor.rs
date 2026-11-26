@@ -1563,6 +1563,13 @@ impl Editor {
         self.move_to(at, cx);
     }
 
+    /// As `go_to_place`, that line at the top of the view: pictures above it, sized only once
+    /// loaded, can't push it out of view.
+    pub fn go_to_place_on_top(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
+        self.go_to_place(line, column, cx);
+        (self.top_line, self.top_offset) = (self.rope.byte_to_line(self.cursor()), px(0.));
+    }
+
     /// Asks `(message, detail)` with `answers` (in the window), then runs `then` with the one
     /// picked.
     fn ask(

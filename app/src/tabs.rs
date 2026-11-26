@@ -342,7 +342,7 @@ impl Tabs {
                     editor.update(cx, |e, cx| {
                         e.open(path, None, window, cx);
                         if let Some((line, column)) = place {
-                            e.go_to_place(line, column, cx);
+                            e.go_to_place_on_top(line, column, cx);
                         }
                     });
                     self.active
@@ -355,7 +355,7 @@ impl Tabs {
                     if let Some((line, column)) = place {
                         self.tabs[ix]
                             .editor
-                            .update(cx, |e, cx| e.go_to_place(line, column, cx));
+                            .update(cx, |e, cx| e.go_to_place_on_top(line, column, cx));
                     }
                     ix
                 }
@@ -396,13 +396,16 @@ impl Tabs {
             if unsaved.is_some() {
                 editor.set_unsaved();
             }
-            editor.go_to_place(state.line, state.column, cx);
             editor
         });
         let draft = unsaved.and(state.draft);
         let ix = self.add(editor, draft, window, cx);
         let reading = state.reading && !state.side_by_side;
-        self.tabs[ix].editor.update(cx, |e, cx| e.set_reading(reading, cx));
+        // The caret after the view is set: leaving the rendered view keeps the scroll, not the caret's.
+        self.tabs[ix].editor.update(cx, |e, cx| {
+            e.set_reading(reading, cx);
+            e.go_to_place_on_top(state.line, state.column, cx);
+        });
         if state.side_by_side {
             self.set_side_by_side(ix, true, window, cx);
         }
