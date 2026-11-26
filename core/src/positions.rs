@@ -50,7 +50,16 @@ pub fn state_dir() -> PathBuf {
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local").join("state"));
-    base.join("nevis")
+    base.join(STATE_NAME.get().copied().unwrap_or("nevis"))
+}
+
+static STATE_NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Keeps this program's session, drafts and positions in a folder of its own name, set once at
+/// start: nevis-gpui uses "nevis-gpui" while GTK nevis is installed beside it, so neither drops
+/// the other's drafts. shortcut: drop at the switch (ticket 22), so GTK nevis's session carries over.
+pub fn set_state_name(name: &'static str) {
+    let _ = STATE_NAME.set(name);
 }
 
 /// Cursor positions by file path, most recently used first.

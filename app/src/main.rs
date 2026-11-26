@@ -51,6 +51,7 @@ actions!(nevis, [Quit]);
 
 fn main() {
     let signals = service::hold_stop_signals();
+    nevis_core::positions::set_state_name("nevis-gpui");
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let service = args.iter().any(|arg| arg == "--service");
     args.retain(|arg| arg != "--service");
