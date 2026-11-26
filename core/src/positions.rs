@@ -23,13 +23,9 @@ pub fn keep(path: &str, line: u32, column: u32) {
         store.to_text()
     });
     let file = store_file();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // Written aside and renamed into place, so a crash never leaves half a file.
-    let partial = file.with_extension("partial");
-    if std::fs::write(&partial, text).is_ok() {
-        let _ = std::fs::rename(&partial, &file);
+    // Only the cursor's place is lost: said, not asked about.
+    if let Err(err) = crate::disk::write(&file, &text) {
+        eprintln!("nevis: {}: {err}", file.display());
     }
 }
 

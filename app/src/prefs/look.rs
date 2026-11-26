@@ -119,12 +119,7 @@ fn to_text(a: &Appearance) -> String {
 
 /// Written beside and renamed over: the theme watcher never reads half a file.
 fn write_atomically(path: &Path, text: &str) {
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(path.with_extension("partial"), text))
-        .and_then(|()| std::fs::rename(path.with_extension("partial"), path));
-    if let Err(err) = written {
+    if let Err(err) = nevis_core::disk::write(path, text) {
         eprintln!("nevis-gpui: {}: {err}", path.display());
     }
 }

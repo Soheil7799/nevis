@@ -37,8 +37,12 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) {
         let host = windows.iter().find(|w| w.read(cx).is_ok_and(|tabs| tabs.has(&file, cx)));
         match host {
             Some(&host) => {
-                let _ = host.update(cx, |tabs, window, cx| tabs.open(file, None, How::NewTab, window, cx));
-                activate(host, cx);
+                let again = file.clone();
+                match host.update(cx, |tabs, window, cx| tabs.open(file, None, How::NewTab, window, cx)) {
+                    Ok(()) => activate(host, cx),
+                    // Its window went meanwhile: opened with the rest.
+                    Err(_) => rest.push(again),
+                }
             }
             None => rest.push(file),
         }
@@ -56,7 +60,8 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) {
     if !fits {
         return report(window(None, folder, rest, cx));
     }
-    let _ = front.update(cx, |tabs, window, cx| {
+    let again = (folder.clone(), rest.clone());
+    let opened = front.update(cx, |tabs, window, cx| {
         if let Some(folder) = folder {
             tabs.show_folder(folder, window, cx);
         }
@@ -64,7 +69,14 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) {
             tabs.open(file, None, How::NewTab, window, cx);
         }
     });
-    activate(front, cx);
+    match opened {
+        Ok(()) => activate(front, cx),
+        // The window in front can't take them (it went meanwhile): a new one does.
+        Err(err) => {
+            eprintln!("nevis-gpui: the window in front didn't open them: {err}");
+            report(window(None, again.0, again.1, cx));
+        }
+    }
 }
 
 /// With no window open: the first launch's paths, or a later one's after every window closed

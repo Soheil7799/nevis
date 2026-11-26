@@ -9,6 +9,7 @@ pub mod classes;
 pub mod color;
 pub mod complete;
 pub mod daily;
+pub mod disk;
 pub mod flowchart;
 pub mod fuzzy;
 pub mod gantt;

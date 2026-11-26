@@ -57,7 +57,7 @@ fn cells(
     row_right: Pixels,
     text: &str,
 ) -> Vec<Cell> {
-    glyphs.sort_by(|a, b| a.position.x.partial_cmp(&b.position.x).unwrap());
+    glyphs.sort_by(|a, b| a.position.x.as_f32().total_cmp(&b.position.x.as_f32()));
     let para_rtl = first_strong_rtl(text);
     (0..glyphs.len())
         .map(|k| {

@@ -1,7 +1,10 @@
 //! The open windows and tabs, kept across runs: nevis comes back as it was left, unsaved
 //! notes included (their text lives in draft files beside the session file).
 
+use std::io;
 use std::path::PathBuf;
+
+use crate::disk::{self, Stamp};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Session {
@@ -29,13 +32,19 @@ pub struct TabState {
     pub reading: bool,
     /// Showing the source and the rendered view side by side.
     pub side_by_side: bool,
+    /// The file as it was when the draft was written: a file changed since is asked about
+    /// before the draft's text is saved over it.
+    pub disk: Option<Stamp>,
 }
 
 impl Session {
     /// Reads the stored form (see `to_text`).
     pub fn parse(text: &str) -> Session {
         let mut windows: Vec<WindowState> = Vec::new();
+        // Whether the row before was a tab, kept: a "disk" row belongs to it.
+        let mut last_tab = false;
         for row in text.lines() {
+            let after_tab = std::mem::take(&mut last_tab);
             let mut fields = row.split('\t');
             match fields.next() {
                 Some("window") => {
@@ -59,12 +68,20 @@ impl Session {
                     if path.is_none() && draft.is_none() {
                         continue;
                     }
-                    let tab = TabState { path, draft, line, column, reading: view == "r", side_by_side: view == "s" };
+                    let tab = TabState { path, draft, line, column, reading: view == "r", side_by_side: view == "s", disk: None };
                     if windows.is_empty() {
                         windows.push(WindowState { folder: None, active: 0, tabs: Vec::new() });
                     }
                     if let Some(window) = windows.last_mut() {
                         window.tabs.push(tab);
+                        last_tab = true;
+                    }
+                }
+                // The tab just read's file stamp (rows nevis 0.3 and older skip).
+                Some("disk") if after_tab => {
+                    let tab = windows.last_mut().and_then(|w| w.tabs.last_mut());
+                    if let Some(tab) = tab {
+                        tab.disk = row.split_once('\t').and_then(|(_, stamp)| Stamp::parse(stamp));
                     }
                 }
                 _ => {}
@@ -79,7 +96,8 @@ impl Session {
 
     /// One line per window ("window", its active tab, its folder) followed by one per tab
     /// ("tab", r, e or s for the view (rendered, source, side by side), line, column, draft or -, path); tab-separated, with
-    /// paths last so that they may hold tabs themselves.
+    /// paths last so that they may hold tabs themselves. A tab whose draft was written over a
+    /// file is followed by "disk", the file's stamp then (`Stamp::to_text`).
     pub fn to_text(&self) -> String {
         let mut text = String::from("nevis session 1\n");
         for window in &self.windows {
@@ -90,17 +108,32 @@ impl Session {
                 let draft = tab.draft.as_deref().unwrap_or("-");
                 let path = tab.path.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default();
                 text.push_str(&format!("tab\t{view}\t{}\t{}\t{draft}\t{path}\n", tab.line, tab.column));
+                if let Some(stamp) = tab.disk {
+                    text.push_str(&format!("disk\t{}\n", stamp.to_text()));
+                }
             }
         }
         text
     }
 }
 
-/// Whether sessions are kept: always, except in measurement runs (NEVIS_SESSION=1 there too).
+/// Whether sessions are kept: always, except in measurement runs (NEVIS_SESSION=1 there too)
+/// and once `disable`d.
 pub fn enabled() -> bool {
+    if DISABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     // Measurement runs: the GTK app's `devhooks::active`.
     let measuring = std::env::var_os("NEVIS_BENCH").is_some() || std::env::var_os("NEVIS_SNAPSHOT").is_some();
     !measuring || std::env::var_os("NEVIS_SESSION").is_some_and(|v| v == "1")
+}
+
+static DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// No session kept by this process from now on (another one keeps it): quitting asks about
+/// unsaved changes instead.
+pub fn disable() {
+    DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The session left last time; empty when there is none.
@@ -108,17 +141,24 @@ pub fn load() -> Session {
     Session::parse(&std::fs::read_to_string(session_file()).unwrap_or_default())
 }
 
-/// Keeps `session` for next time, and lets go of drafts it no longer has.
-pub fn store(session: &Session) {
-    write_atomically(&session_file(), &session.to_text());
+/// Keeps `session` for next time, and lets go of drafts it no longer has. If it couldn't be
+/// written, every draft stays: the session on disk may still list them.
+pub fn store(session: &Session) -> io::Result<()> {
+    store_in(&crate::positions::state_dir(), session)
+}
+
+fn store_in(state: &std::path::Path, session: &Session) -> io::Result<()> {
+    disk::write(&state.join(SESSION), &session.to_text())?;
     let kept: Vec<&str> = session.windows.iter().flat_map(|w| &w.tabs).filter_map(|t| t.draft.as_deref()).collect();
-    let Ok(entries) = std::fs::read_dir(drafts_dir()) else { return };
+    // Letting go is tidying: a draft left behind is harmless.
+    let Ok(entries) = std::fs::read_dir(state.join("drafts")) else { return Ok(()) };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_draft_name(&name) && !kept.contains(&name.as_str()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+    Ok(())
 }
 
 /// `windows` as one window: all their tabs in order, a file open in several once (with its
@@ -166,10 +206,11 @@ pub fn new_draft_name() -> String {
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
-pub fn write_draft(name: &str, text: &str) {
-    if is_draft_name(name) {
-        write_atomically(&drafts_dir().join(name), text);
+pub fn write_draft(name: &str, text: &str) -> io::Result<()> {
+    if !is_draft_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a draft name: {name}")));
     }
+    disk::write(&drafts_dir().join(name), text)
 }
 
 pub fn read_draft(name: &str) -> Option<String> {
@@ -183,22 +224,13 @@ pub fn remove_draft(name: &str) {
 }
 
 fn session_file() -> PathBuf {
-    crate::positions::state_dir().join("session")
+    crate::positions::state_dir().join(SESSION)
 }
+
+const SESSION: &str = "session";
 
 fn drafts_dir() -> PathBuf {
     crate::positions::state_dir().join("drafts")
-}
-
-/// Written aside and renamed into place, so a crash never leaves half a file.
-fn write_atomically(path: &std::path::Path, text: &str) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let partial = path.with_extension("partial");
-    if std::fs::write(&partial, text).is_ok() {
-        let _ = std::fs::rename(&partial, path);
-    }
 }
 
 /// Draft names are a few hexadecimal digits, nothing that could point outside their folder.
@@ -211,7 +243,7 @@ mod tests {
     use super::*;
 
     fn tab(path: Option<&str>, draft: Option<&str>, line: u32, column: u32, reading: bool) -> TabState {
-        TabState { path: path.map(PathBuf::from), draft: draft.map(str::to_owned), line, column, reading, side_by_side: false }
+        TabState { path: path.map(PathBuf::from), draft: draft.map(str::to_owned), line, column, reading, side_by_side: false, disk: None }
     }
 
     #[test]
@@ -283,6 +315,45 @@ tab\tr\t5\t6\t-\t/home/me/b.md
 ";
         let tabs = &Session::parse(text).windows[0].tabs;
         assert_eq!(tabs, &[tab(Some("/home/me/a.md"), None, 1, 2, true), tab(Some("/home/me/b.md"), None, 5, 6, true)]);
+    }
+
+    #[test]
+    fn a_draft_over_a_file_keeps_the_file_stamp_and_old_sessions_still_read() {
+        let dir = crate::disk::tests::dir();
+        std::fs::write(dir.join("todo.md"), "todo").unwrap();
+        let stamp = crate::disk::stamp(&dir.join("todo.md"));
+        let drafted = TabState { disk: stamp, ..tab(Some("/n/todo.md"), Some("3f"), 1, 0, false) };
+        let session = Session { windows: vec![WindowState { folder: None, active: 0, tabs: vec![drafted, tab(Some("/n/b.md"), None, 0, 0, false)] }] };
+        let text = session.to_text();
+        assert_eq!(Session::parse(&text), session);
+        // nevis 0.3's form, with no "disk" rows, reads as before; a "disk" row after a skipped
+        // tab, or a damaged one, belongs to no tab.
+        let old = "window\t0\t\ntab\te\t1\t0\t3f\t/n/todo.md\ntab\te\t0\t0\t-\trelative\ndisk\t5\t5\ntab\te\t0\t0\t-\t/n/b.md\ndisk\tx\n";
+        let tabs = &Session::parse(old).windows[0].tabs;
+        assert_eq!(tabs, &[tab(Some("/n/todo.md"), Some("3f"), 1, 0, false), tab(Some("/n/b.md"), None, 0, 0, false)]);
+    }
+
+    #[test]
+    fn drafts_stay_when_the_session_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = crate::disk::tests::dir();
+        std::fs::create_dir(state.join("drafts")).unwrap();
+        std::fs::write(state.join("drafts/aa"), "unsaved").unwrap();
+        // The session file can't be replaced (a folder in its place): no draft is let go.
+        std::fs::create_dir(state.join("session")).unwrap();
+        assert!(store_in(&state, &Session::default()).is_err());
+        assert!(state.join("drafts/aa").exists());
+        std::fs::remove_dir(state.join("session")).unwrap();
+        // A read-only state folder: the error comes back too.
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let denied = store_in(&state, &Session::default());
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(denied.is_err());
+        assert!(state.join("drafts/aa").exists());
+        // Written: drafts it doesn't list go.
+        store_in(&state, &Session::default()).unwrap();
+        assert!(!state.join("drafts/aa").exists());
+        assert!(write_draft("../x", "t").is_err());
     }
 
     #[test]

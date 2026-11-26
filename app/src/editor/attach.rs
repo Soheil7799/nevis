@@ -5,9 +5,9 @@
 //! A note with no file keeps them aside (`nevis_core::attachments::aside`) until its first
 //! save moves them beside it and its links follow.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gpui::{ClipboardEntry, ClipboardItem, Context, ExternalPaths, Window};
+use gpui::{AppContext, ClipboardEntry, ClipboardItem, Context, ExternalPaths, Window};
 use nevis_core::attachments;
 
 use super::Editor;
@@ -25,6 +25,33 @@ fn changed(old: &str, new: &str) -> (usize, usize, usize) {
         same -= 1;
     }
     (start, old.len() - same, new.len() - same)
+}
+
+/// `text` with the files kept in `aside` that it links moved into `folder` and its links
+/// following them, and the first failure to move one. Only regular files directly in
+/// `aside` move (`settle_with` gives plain names only), each under a free name: a file of the
+/// same name in `folder` stays, and one made there meanwhile makes the move fail rather than
+/// be replaced.
+fn settle_into(text: &str, aside: &Path, aside_text: &str, folder: &Path) -> (String, Option<String>) {
+    let mut failed = None;
+    let settled = attachments::settle_with(text, aside_text, |name| {
+        let from = aside.join(name);
+        if !std::fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file()) {
+            return None;
+        }
+        let moved = std::fs::create_dir_all(folder).and_then(|()| {
+            let placed = attachments::free(name, |n| folder.join(n).symlink_metadata().is_ok());
+            crate::file::move_noreplace(&from, &folder.join(&placed)).map(|()| placed)
+        });
+        match moved {
+            Ok(placed) => Some(placed),
+            Err(err) => {
+                failed.get_or_insert(format!("{err} ({})", from.display()));
+                None
+            }
+        }
+    });
+    (settled, failed)
 }
 
 impl Editor {
@@ -98,6 +125,7 @@ impl Editor {
             .and_then(|root| root.canonicalize().ok());
         let note_folder = self.folder().canonicalize().ok();
         let mut links = Vec::new();
+        let mut copies = Vec::new();
         for file in dropped.paths().iter().filter(|path| path.is_file()) {
             if let (Some(vault), Some(note_folder), Ok(file)) = (&vault, &note_folder, file.canonicalize())
                 && file.starts_with(vault)
@@ -105,18 +133,37 @@ impl Editor {
                 links.push(attachments::file_link(&attachments::relative(note_folder, &file)));
                 continue;
             }
-            match attachments::copy_in(file, &folder) {
-                Ok(name) => links.push(attachments::file_link(&Self::attachment_path(&folder, beside, &name))),
-                Err(err) => {
-                    self.alert("Couldn't attach the file", &format!("{err} ({})", file.display()), window, cx);
-                    break;
+            copies.push(file.clone());
+        }
+        // Copied off the UI thread (a large file takes a while), linked once copied.
+        let target = folder.clone();
+        let copying = cx.background_spawn(async move {
+            let mut copied = Vec::new();
+            for file in copies {
+                match attachments::copy_in(&file, &target) {
+                    Ok(name) => copied.push(name),
+                    Err(err) => return (copied, Some(format!("{err} ({})", file.display()))),
                 }
             }
-        }
-        if !links.is_empty() {
-            window.focus(&self.focus, cx);
-            self.insert_on_own_lines(&links, window, cx);
-        }
+            (copied, None)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (copied, failed) = copying.await;
+            let done = this.update_in(cx, |editor, window, cx| {
+                links.extend(copied.iter().map(|name| attachments::file_link(&Self::attachment_path(&folder, beside, name))));
+                if !links.is_empty() {
+                    window.focus(&editor.focus, cx);
+                    editor.insert_on_own_lines(&links, window, cx);
+                }
+                if let Some(detail) = &failed {
+                    editor.alert("Couldn't attach the file", detail, window, cx);
+                }
+            });
+            if done.is_err() {
+                eprintln!("nevis-gpui: the note closed before its dropped files were linked: {copied:?} {failed:?}");
+            }
+        })
+        .detach();
     }
 
     /// The note was saved for the first time (it is at `self.path` now): the attachments kept
@@ -124,21 +171,9 @@ impl Editor {
     pub(super) fn settle_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let aside = attachments::aside();
         let Some(aside_text) = aside.to_str() else { return };
-        let (settled, moved) = attachments::settle(&self.rope.to_string(), aside_text);
-        if moved.is_empty() {
-            return;
-        }
-        let folder = self.folder().join("attachments");
-        if let Err(err) = std::fs::create_dir_all(&folder) {
-            return self.alert("The pasted images stay where they were", &format!("{err} ({})", folder.display()), window, cx);
-        }
-        for name in &moved {
-            let (from, to) = (aside.join(name), folder.join(name));
-            // Across file systems a rename fails: copied, then removed.
-            let done = std::fs::rename(&from, &to).or_else(|_| std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)));
-            if let Err(err) = done {
-                eprintln!("nevis-gpui: {} not moved beside the note: {err}", from.display());
-            }
+        let (settled, failed) = settle_into(&self.rope.to_string(), &aside, aside_text, &self.folder().join("attachments"));
+        if let Some(detail) = failed {
+            self.alert("Some pasted images stay where they were", &detail, window, cx);
         }
         self.replace_changed(&settled, window, cx);
     }
@@ -170,7 +205,29 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::changed;
+    use super::{changed, settle_into};
+    use std::fs;
+
+    #[test]
+    fn settling_keeps_files_already_there_and_moves_nothing_outside_aside() {
+        let root = std::env::temp_dir().join(format!("nevis-settle-test-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (aside, folder) = (root.join("state/attachments"), root.join("notes/attachments"));
+        fs::create_dir_all(&aside).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(aside.join("a.png"), "new").unwrap();
+        fs::write(folder.join("a.png"), "already there").unwrap();
+        fs::write(root.join("secret.md"), "not an attachment").unwrap();
+        let a = aside.to_str().unwrap();
+        let text = format!("![]({a}/a.png) ![]({a}/../../secret.md) ![]({a}/missing.png)");
+        let (settled, failed) = settle_into(&text, &aside, a, &folder);
+        assert_eq!(settled, format!("![](attachments/a%202.png) ![]({a}/../../secret.md) ![]({a}/missing.png)"));
+        assert_eq!(failed, None);
+        assert_eq!(fs::read_to_string(folder.join("a.png")).unwrap(), "already there");
+        assert_eq!(fs::read_to_string(folder.join("a 2.png")).unwrap(), "new");
+        assert!(root.join("secret.md").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn only_what_differs_is_replaced_on_character_boundaries() {

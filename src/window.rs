@@ -1587,7 +1587,9 @@ pub fn store_soon() {
         STORE_DUE.set(false);
         // With no window left, the session written on the way out stands.
         if WINDOWS.with_borrow(|windows| !windows.is_empty()) {
-            session::store(&snapshot());
+            if let Err(err) = session::store(&snapshot()) {
+                eprintln!("nevis: session not kept: {err}");
+            }
         }
     });
 }
@@ -1612,7 +1614,9 @@ fn keep_everything() {
     // the session written when it closed stands: an empty one would drop its drafts.
     let session = snapshot();
     if session::enabled() && !session.windows.is_empty() {
-        session::store(&session);
+        if let Err(err) = session::store(&session) {
+            eprintln!("nevis: session not kept: {err}");
+        }
     }
     // All of it is on disk now, set-aside windows included.
     DORMANT.take();
