@@ -118,6 +118,16 @@ pub fn view(line: &str, raw: bool) -> View {
     }
 }
 
+/// A line of a file that isn't Markdown: its text as is.
+pub fn plain(line: &str) -> View {
+    View {
+        text: line.to_owned(),
+        runs: vec![(line.len(), Look::Plain)],
+        heading: 0,
+        hidden: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

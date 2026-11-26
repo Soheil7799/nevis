@@ -9,9 +9,11 @@ mod devhooks;
 mod editor;
 mod file;
 mod fonts;
+mod gutter;
 mod history;
 mod lines;
 mod markdown;
+mod syntax;
 mod theme;
 mod words;
 
