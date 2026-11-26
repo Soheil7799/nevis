@@ -1,0 +1,211 @@
+# GPUI parity checklist
+
+Every user-visible feature of the GTK app (0.3.0), and where it stands in `nevis-gpui`. The
+switch to GPUI needs each row `done`, or marked `later` or `dropped` by the maintainer.
+
+Seeded from `src/help.rs` (every shortcut), the README's Features, `src/prefs.rs` (pages and
+settings) and `src/devhooks.rs` (developer hooks).
+
+- **GPUI module:** the ticket that builds it (`#05`) until the module exists.
+- **Status:** `todo`, `wip`, `done`, `later` (after the switch) or `dropped`.
+- **Checked by:** the test, flow or manual check that shows it works in `nevis-gpui`.
+- Shared code lives in `core/` (`nevis-core`); a GTK module named `core/…` is used as is.
+
+## File
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| New note (named, in a folder window) | Ctrl+N | window | #13 | todo | |
+| New note from a template | palette: `win.new-from-template` | window, core/templates | #20 | todo | |
+| New tab | Ctrl+T | window | #12 | todo | |
+| New window | Ctrl+Shift+N | main, window | #12 | todo | |
+| Open a file | Ctrl+O | window | #12 | todo | |
+| Open a folder | Ctrl+Shift+O | window, sidebar | #13 | todo | |
+| Go to a file, heading or #tag (quick open) | Ctrl+P | switcher | #13 | todo | |
+| Search in the folder | Ctrl+Shift+F | search | #13 | todo | |
+| Save | Ctrl+S | editor | #04 | todo | |
+| Save as | Ctrl+Shift+S | editor | #04 | todo | |
+| Export as PDF | Ctrl+Shift+E | print | #19 | todo | |
+| Export as HTML | palette: `win.export-html` | html | #19 | todo | |
+| Print | Ctrl+Alt+P | print | #19 | todo | |
+| Close tab | Ctrl+W | window | #12 | todo | |
+| Reopen closed tab | Ctrl+Shift+T | window | #12 | todo | |
+| Note history: go back to an earlier version | palette: `win.history` | history, picker | #20 | todo | |
+| Close window | Ctrl+Shift+W | window | #12 | todo | |
+| Quit, keeping every tab | Ctrl+Q | main, window, core/session | #12 | todo | |
+| Warn when the file changed on disk | — | editor | #04 | todo | |
+
+## Tabs
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Next / previous tab | Ctrl+Tab, Ctrl+Page Down / Ctrl+Shift+Tab, Ctrl+Page Up | window | #12 | todo | |
+| Tab 1 … 8, last tab | Alt+1 … Alt+8, Alt+9 | window | #12 | todo | |
+| Move tab left / right | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down | window | #12 | todo | |
+| Unsaved notes kept as drafts across restarts | — | window, core/session | #12 | todo | |
+| Session restore (windows, tabs, views, cursor) | — | window, core/session | #12 | todo | |
+| Cursor position remembered per file | — | editor, core/positions | #12 | todo | |
+
+## Find
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Find | Ctrl+F | find | #05 | todo | |
+| Replace | Ctrl+H | find | #05 | todo | |
+| Next match | F3, Ctrl+G, Enter | find | #05 | todo | |
+| Previous match | Shift+F3, Ctrl+Shift+G, Shift+Enter | find | #05 | todo | |
+| Close the find bar | Esc | find | #05 | todo | |
+
+## Help
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Keyboard shortcut cheat sheet | Ctrl+?, F1 | help | #14 | todo | |
+| Command palette: run any command by name | Ctrl+Shift+P | palette, help | #14 | todo | |
+| Context menu | Right-click, Shift+F10 | editor, window | #14 | todo | |
+| Prompts (name a note, confirm) | — | prompt | #14 | todo | |
+
+## View
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Rendered view ⇄ source | Ctrl+E | render, window | #11 | todo | |
+| Source and rendered view side by side | Ctrl+Alt+E | window | #11 | todo | |
+| Folder sidebar | Ctrl+B | sidebar | #13 | todo | |
+| Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | #13 | todo | |
+| Focus mode: only the paragraph being written | F11 | editor, window | #08 | todo | |
+| Settings | Ctrl+, | prefs | #17 | todo | |
+| About nevis | palette: `win.about` | prefs | #17 | todo | |
+| Pick a theme | palette: `win.theme` | window, picker | #17 | todo | |
+| Line numbers | Ctrl+Shift+L | editor | #06 | todo | |
+| Word wrap | Alt+Z | editor | #04 | todo | |
+| Larger text | Ctrl++, Ctrl+=, Ctrl+scroll | window, core/settings | #03 | todo | |
+| Smaller text | Ctrl+− | window, core/settings | #03 | todo | |
+| Default text size | Ctrl+0 | window, core/settings | #03 | todo | |
+
+## Notes
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Go to a heading (outline) | Ctrl+R | outline, core/outline | #14 | todo | |
+| Today's note (in a folder window) | Ctrl+D | window, core/daily | #20 | todo | |
+| Make a link (or paste an address over words) | Ctrl+K | editor, core/links | #07 | todo | |
+| Paste a screenshot (saved in attachments/) | Ctrl+V | editor, core/attachments | #20 | todo | |
+| Drop a file to attach it | drag and drop | editor, core/attachments | #20 | todo | |
+| Complete `[[links]]`, #tags, `> [!callouts]` | Enter / Tab | complete, core/names | #20 | todo | |
+| Next / previous table cell, new row | Tab / Shift+Tab / Enter | editor, core/tables | #07 | todo | |
+| Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | #07 | todo | |
+| Backlinks under the rendered note | — | render, core/backlinks | #11 | todo | |
+| Spell checking, corrections and language on right-click | right-click a word | spelling, style | #18 | todo | |
+
+## Editing
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Undo / redo | Ctrl+Z / Shift+Ctrl+Z | editor | #04 | todo | |
+| Select all | Ctrl+A | editor | #04 | todo | |
+| Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V | editor | #04 | todo | |
+| Emoji | Ctrl+. | editor (GTK built-in) | #04 | todo | |
+| Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | #04 | todo | |
+| Input methods (IME) | — | editor | #04 | todo | |
+| Persian and right-to-left text: direction per paragraph | — | editor, render | #04 | todo | |
+| Syntax highlighting of code files | — | editor (GtkSourceView) | #06 | todo | |
+
+## Rendered view
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Follow a link | Click | render, core/links, core/vault | #11 | todo | |
+| Tick a checkbox | Click | render | #11 | todo | |
+| Search for a #tag | Click | render | #11 | todo | |
+| Fold or unfold a callout | Click its title | render, paper | #11 | todo | |
+| Copy a code block | Click | render | #11 | todo | |
+| Edit the source | Double-click | render, window | #11 | todo | |
+| Embeds (`![[Note]]`, `![[Note#Heading]]`) | — | render, core/markdown | #11 | todo | |
+| Coloured code blocks | — | render (GtkSourceView) | #11 | todo | |
+
+## Markdown and Live Preview
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Headings, bold, italic, strike, highlight, inline code styled | — | style, core/style | #08 | todo | |
+| Markup hidden except on the lines being edited | — | style, core/style | #08 | todo | |
+| Links, tags and colour chips styled | — | style, paper, core/style | #08 | todo | |
+| Obsidian comments and block ids | — | core/obsidian | #08 | todo | |
+| Callouts and quotes drawn (box, bar, title) | — | paper, core/style | #09 | todo | |
+| Checkboxes, bullets and rules drawn | — | paper, core/style | #09 | todo | |
+| Tables drawn | — | paper, render, core/tables | #09 | todo | |
+| Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | #09 | todo | |
+| Formulas (`$…$`, `$$…$$`) | — | math via core/math, paper | #09 | todo | |
+| Mermaid flowcharts and state diagrams | — | flowchart, core/flowchart, core/state | #10 | todo | |
+| Mermaid sequence diagrams | — | sequence, core/sequence | #10 | todo | |
+| Mermaid Gantt charts | — | gantt, core/gantt | #10 | todo | |
+| Mermaid class diagrams | — | classes, core/classes | #10 | todo | |
+| Front matter kept as written | — | core/markdown | #08 | todo | |
+
+## Themes and look
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| 21 built-in themes | — | theme, core/palettes | #03 | todo | |
+| System theme: follows the GTK colours | — | theme, core/gtkcolors | #03 | todo | |
+| User themes in `~/.config/nevis/themes`, followed live | — | theme, core/palettes | #03 | todo | |
+| Body and code fonts from settings | — | theme | #03 | todo | |
+
+## Settings: Appearance
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Mode: dark or light | Settings | prefs, theme | #17 | todo | |
+| Theme tiles, Open folder (themes folder with README) | Settings | prefs | #17 | todo | |
+| Text color, kept readable | Settings | prefs, core/color | #17 | todo | |
+| Font | Settings | prefs | #17 | todo | |
+| Code font | Settings | prefs | #17 | todo | |
+| Size | Settings | prefs, core/settings | #17 | todo | |
+| Width: full or centered | Settings | prefs, core/settings | #17 | todo | |
+
+## Settings: Writing
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Wrap long lines | Settings | prefs, core/settings | #17 | todo | |
+| Line numbers | Settings | prefs, core/settings | #17 | todo | |
+| Continue lists on Enter | Settings | prefs, core/settings | #17 | todo | |
+| Check spelling | Settings | prefs, spelling | #17, #18 | todo | |
+| Save automatically | Settings | prefs, editor | #17 | todo | |
+| Files open: rendered or as source | Settings | prefs, core/settings | #17 | todo | |
+| Edit as: Live Preview or source | Settings | prefs, core/settings | #17 | todo | |
+| Single line breaks: shown or joined | Settings | prefs, render | #17 | todo | |
+
+## Settings: Windows and tabs, About
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Files opened from outside go in a tab or a window | Settings | prefs, window | #17 | todo | |
+| Show the tab bar with two tabs or always | Settings | prefs, window | #17 | todo | |
+| Settings window: side menu, click-to-close, × button, Esc | Settings | prefs | #17 | todo | |
+| About page: version, links, credits | Settings | prefs | #17 | todo | |
+
+## Running nevis
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| One nevis per app id; files go to the running one | `nevis <file>` | launcher, main | #15 | todo | |
+| systemd user service keeps nevis ready | `nevis.service` | main | #15 | todo | |
+| Separate test instance | `NEVIS_APP_ID` | main | #03 | todo | |
+| Accessibility: roles and names, editor read by Orca | — | all | #21 | todo | |
+
+## Developer hooks
+
+| Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
+|---|---|---|---|---|---|
+| Time to first frame, then quit | `NEVIS_BENCH=1`, `NEVIS_T0` | devhooks | #03 | todo | |
+| Timing runs | `NEVIS_BENCH=open\|type\|type-frames\|scroll\|idle` (`--features bench`) | devhooks | app/bench (#01) | todo | |
+| Open the 1 MB note rendered in timing runs | `NEVIS_BENCH_RENDERED` | devhooks | #03 | todo | |
+| Picture of the window, then quit | `NEVIS_SNAPSHOT=out.png` | devhooks | #03 | todo | |
+| Actions to run first | `NEVIS_ACTIONS=win.reading,…` | devhooks | #03 | todo | |
+| Type text and keys | `NEVIS_TYPE=text` (`{Tab}`, `{Enter}`, `{Line:N}`…) | devhooks | #03 | todo | |
+| Paste an image | `NEVIS_PASTE_IMAGE=file.png` | devhooks | #03 | todo | |
+| Wait before typing / settle before the picture | `NEVIS_WAIT=ms`, `NEVIS_SETTLE=ms` | devhooks | #03 | todo | |
+| Keep the session in test runs | `NEVIS_SESSION=1` | devhooks, core/session | #03 | todo | |
+| Checkpoints and time to text on screen | `NEVIS_TRACE=1` | devhooks | #03 | todo | |
