@@ -84,9 +84,14 @@ const MAX_FILES: usize = 20_000;
 /// Text files under `root` (paths relative to it), skipping hidden folders and not following
 /// links to folders, in folder order.
 pub fn files_under(root: &Path) -> Vec<String> {
+    files_under_at_most(root, MAX_FILES)
+}
+
+/// `files_under`, `max` of them at most (still sorted).
+fn files_under_at_most(root: &Path, max: usize) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
+    'walk: while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -98,8 +103,8 @@ pub fn files_under(root: &Path) -> Vec<String> {
                 folders.push(entry.path());
             } else if let Ok(relative) = entry.path().strip_prefix(root) {
                 files.push(relative.to_string_lossy().into_owned());
-                if files.len() >= MAX_FILES {
-                    return files;
+                if files.len() >= max {
+                    break 'walk;
                 }
             }
         }
@@ -145,6 +150,20 @@ mod tests {
     fn case_does_not_split_the_alphabet() {
         assert_eq!(order(("apple.md", false), ("Banana.md", false)), Ordering::Less);
         assert_eq!(order(("Cherry.md", false), ("banana.md", false)), Ordering::Greater);
+    }
+
+    #[test]
+    fn a_folder_over_the_limit_is_listed_sorted_too() {
+        let dir = crate::disk::tests::dir();
+        for name in ["note10.md", "note2.md", "note1.md", "note3.md"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let files = files_under_at_most(&dir, 3);
+        assert_eq!(files.len(), 3);
+        let mut sorted = files.clone();
+        sorted.sort_by(|a, b| order((a, false), (b, false)));
+        assert_eq!(files, sorted);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
