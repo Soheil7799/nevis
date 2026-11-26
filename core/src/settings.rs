@@ -145,3 +145,33 @@ fn to_text(s: &Settings) -> String {
         s.centered, s.live_preview, s.strict_line_breaks, s.text_size
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_round_trips_in_gtk_nevis_format() {
+        let changed = Settings {
+            wrap: false,
+            line_numbers: false,
+            continue_lists: false,
+            open_rendered: false,
+            outside_in_window: true,
+            tab_bar_always: true,
+            autosave: true,
+            spell_check: true,
+            centered: true,
+            live_preview: false,
+            strict_line_breaks: true,
+            text_size: 15.0,
+        };
+        assert_eq!(parse(&to_text(&changed)), changed);
+        assert_eq!(parse(&to_text(&Settings::default())), Settings::default());
+        // A file GTK nevis 0.3.0 wrote, with a name it doesn't know and a size out of range.
+        let gtk = "wrap = false\nline-numbers = true\ncentered = true\ntext-size = 99\nfuture = 1\n";
+        let read = parse(gtk);
+        assert_eq!((read.wrap, read.centered, read.text_size), (false, true, MAX_TEXT_SIZE));
+        assert_eq!(read.autosave, Settings::default().autosave);
+    }
+}

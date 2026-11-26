@@ -172,6 +172,12 @@ impl SpellState {
         }
     }
 
+    /// Turned on or off from Settings (or another window): no menu left over.
+    pub fn follow(&mut self, on: bool) {
+        self.on = on;
+        self.menu = None;
+    }
+
     /// Forgets every result (the dictionaries or the known words changed).
     fn forget(&mut self) {
         self.checked.clear();
@@ -345,7 +351,7 @@ impl Editor {
                         eprintln!("nevis-gpui: spell checking: {err}");
                         editor.spell.on = false;
                         if std::mem::take(&mut editor.spell.tell_missing) {
-                            nevis_core::settings::change(|s| s.spell_check = false);
+                            crate::prefs::change(|s| s.spell_check = false, cx);
                             editor.spell.missing = true;
                         }
                     }
@@ -365,7 +371,7 @@ impl Editor {
         self.spell.on = on;
         self.spell.tell_missing = on;
         self.spell.menu = None;
-        nevis_core::settings::change(|s| s.spell_check = on);
+        crate::prefs::change(|s| s.spell_check = on, cx);
         cx.notify();
     }
 
