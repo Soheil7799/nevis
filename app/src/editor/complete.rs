@@ -114,7 +114,7 @@ impl Editor {
 
     /// The note's folder relative to the vault, which is the one with `.obsidian` above it or
     /// the window's folder.
-    fn vault_root(&self) -> Option<PathBuf> {
+    pub(super) fn vault_root(&self) -> Option<PathBuf> {
         let folder = if self.path.as_os_str().is_empty() { self.window_folder.clone()? } else { self.folder().to_owned() };
         Some(vault::root_of(&folder, self.window_folder.as_deref()))
     }

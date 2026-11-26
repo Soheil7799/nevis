@@ -47,6 +47,16 @@ pub fn copy_in(file: &Path, folder: &Path) -> io::Result<String> {
     Ok(name)
 }
 
+/// `file`'s path from folder `from`, with `/` and `..` (both absolute and already resolved),
+/// for linking a file of the vault where it is.
+pub fn relative(from: &Path, file: &Path) -> String {
+    let (from, file): (Vec<_>, Vec<_>) = (from.components().collect(), file.components().collect());
+    let same = from.iter().zip(&file).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".to_owned(); from.len() - same];
+    parts.extend(file[same..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    parts.join("/")
+}
+
 /// The Markdown for an attachment at `path`: a picture for an image, else a link by its name.
 pub fn file_link(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -132,6 +142,14 @@ mod tests {
         assert_eq!(link("attachments/Pasted image 2026-10-08 16-20-11.png"), "![](attachments/Pasted%20image%202026-10-08%2016-20-11.png)");
         assert_eq!(link("a (copy) 100%.png"), "![](a%20%28copy%29%20100%25.png)");
         assert_eq!(link("پیوست‌ها/عکس.png"), "![](پیوست‌ها/عکس.png)");
+    }
+
+    #[test]
+    fn a_vault_file_is_linked_by_its_path_from_the_note() {
+        let rel = |from: &str, file: &str| relative(Path::new(from), Path::new(file));
+        assert_eq!(rel("/v/notes", "/v/notes/a.png"), "a.png");
+        assert_eq!(rel("/v/notes/trips", "/v/media/my pic.png"), "../../media/my pic.png");
+        assert_eq!(rel("/v", "/v/media/b.pdf"), "media/b.pdf");
     }
 
     #[test]

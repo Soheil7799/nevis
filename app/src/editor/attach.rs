@@ -1,6 +1,7 @@
 //! Attachments in a Markdown note, as GTK nevis's: an image pasted with no text (a screenshot)
 //! is saved in `attachments/` beside the note and linked on a line of its own. New here: a file
-//! dropped on the note is copied there and linked (a picture shown, any other file by name).
+//! dropped on the note is copied there and linked (a picture shown, any other file by name);
+//! one already in the note's vault is linked where it is.
 //! A note with no file keeps them aside (`nevis_core::attachments::aside`) until its first
 //! save moves them beside it and its links follow.
 
@@ -82,15 +83,28 @@ impl Editor {
         true
     }
 
-    /// Files dropped on a Markdown note: copied into its attachments and linked at the caret.
+    /// Files dropped on a Markdown note, linked at the caret: one already in the note's vault
+    /// where it is (as Obsidian), any other copied into its attachments.
     /// shortcut: at the caret, not where they were dropped (GPUI's drop gives no position here).
     pub(super) fn drop_files(&mut self, dropped: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         if !self.markdown {
             return;
         }
         let (folder, beside) = self.attachments_folder();
+        // A note with no file yet has no place to link from: its drops are copied aside.
+        let vault = (!self.path.as_os_str().is_empty())
+            .then(|| self.vault_root())
+            .flatten()
+            .and_then(|root| root.canonicalize().ok());
+        let note_folder = self.folder().canonicalize().ok();
         let mut links = Vec::new();
         for file in dropped.paths().iter().filter(|path| path.is_file()) {
+            if let (Some(vault), Some(note_folder), Ok(file)) = (&vault, &note_folder, file.canonicalize())
+                && file.starts_with(vault)
+            {
+                links.push(attachments::file_link(&attachments::relative(note_folder, &file)));
+                continue;
+            }
             match attachments::copy_in(file, &folder) {
                 Ok(name) => links.push(attachments::file_link(&Self::attachment_path(&folder, beside, &name))),
                 Err(err) => {
