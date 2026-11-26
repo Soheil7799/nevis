@@ -33,8 +33,9 @@ pub struct TabState {
     /// Showing the source and the rendered view side by side.
     pub side_by_side: bool,
     /// The file as it was when the draft was written: a file changed since is asked about
-    /// before the draft's text is saved over it.
-    pub disk: Option<Stamp>,
+    /// before the draft's text is saved over it. `Some(None)`: there was no file then (one
+    /// made since is asked about too); `None`: not known (no "disk" row, as before nevis 0.4).
+    pub disk: Option<Option<Stamp>>,
 }
 
 impl Session {
@@ -81,7 +82,11 @@ impl Session {
                 Some("disk") if after_tab => {
                     let tab = windows.last_mut().and_then(|w| w.tabs.last_mut());
                     if let Some(tab) = tab {
-                        tab.disk = row.split_once('\t').and_then(|(_, stamp)| Stamp::parse(stamp));
+                        tab.disk = match row.split_once('\t') {
+                            Some((_, "-")) => Some(None),
+                            Some((_, stamp)) => Stamp::parse(stamp).map(Some),
+                            None => None,
+                        };
                     }
                 }
                 _ => {}
@@ -97,7 +102,8 @@ impl Session {
     /// One line per window ("window", its active tab, its folder) followed by one per tab
     /// ("tab", r, e or s for the view (rendered, source, side by side), line, column, draft or -, path); tab-separated, with
     /// paths last so that they may hold tabs themselves. A tab whose draft was written over a
-    /// file is followed by "disk", the file's stamp then (`Stamp::to_text`).
+    /// file is followed by "disk", the file's stamp then (`Stamp::to_text`), or - if there was
+    /// no file then.
     pub fn to_text(&self) -> String {
         let mut text = String::from("nevis session 1\n");
         for window in &self.windows {
@@ -109,7 +115,8 @@ impl Session {
                 let path = tab.path.as_ref().map(|p| p.to_string_lossy()).unwrap_or_default();
                 text.push_str(&format!("tab\t{view}\t{}\t{}\t{draft}\t{path}\n", tab.line, tab.column));
                 if let Some(stamp) = tab.disk {
-                    text.push_str(&format!("disk\t{}\n", stamp.to_text()));
+                    let stamp = stamp.map_or_else(|| "-".to_owned(), |s| s.to_text());
+                    text.push_str(&format!("disk\t{stamp}\n"));
                 }
             }
         }
@@ -322,9 +329,13 @@ tab\tr\t5\t6\t-\t/home/me/b.md
         let dir = crate::disk::tests::dir();
         std::fs::write(dir.join("todo.md"), "todo").unwrap();
         let stamp = crate::disk::stamp(&dir.join("todo.md"));
-        let drafted = TabState { disk: stamp, ..tab(Some("/n/todo.md"), Some("3f"), 1, 0, false) };
-        let session = Session { windows: vec![WindowState { folder: None, active: 0, tabs: vec![drafted, tab(Some("/n/b.md"), None, 0, 0, false)] }] };
+        let drafted = TabState { disk: Some(stamp), ..tab(Some("/n/todo.md"), Some("3f"), 1, 0, false) };
+        // A draft of a file that didn't exist yet keeps that too.
+        let unmade = TabState { disk: Some(None), ..tab(Some("/n/new.md"), Some("4a"), 0, 0, false) };
+        let tabs = vec![drafted, unmade, tab(Some("/n/b.md"), None, 0, 0, false)];
+        let session = Session { windows: vec![WindowState { folder: None, active: 0, tabs }] };
         let text = session.to_text();
+        assert!(text.contains("\t/n/new.md\ndisk\t-\n"));
         assert_eq!(Session::parse(&text), session);
         // nevis 0.3's form, with no "disk" rows, reads as before; a "disk" row after a skipped
         // tab, or a damaged one, belongs to no tab.

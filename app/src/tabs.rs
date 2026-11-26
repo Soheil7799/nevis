@@ -344,6 +344,11 @@ impl Tabs {
                     // shortcut: side by side ends when another note takes the tab; keep it
                     // (a new rendered half) if that is missed.
                     self.tabs[self.active].mirror = None;
+                    // The note let go as when its tab closes: its place kept, Reopen brings it back.
+                    if let Some(old) = editor.read(cx).path().map(Path::to_owned) {
+                        remember_place(&editor, cx);
+                        self.closed.push(old);
+                    }
                     editor.update(cx, |e, cx| {
                         e.open(path, None, window, cx);
                         if let Some((line, column)) = place {
@@ -386,7 +391,9 @@ impl Tabs {
         let (text, disk) = match (&state.path, &unsaved) {
             // The file as it was when the draft was written: a change made since, while
             // nevis was closed, is asked about before the draft is saved over it.
-            (Some(path), Some(text)) => (text.clone(), state.disk.or_else(|| file::stamp(path))),
+            // No file then (`Some(None)`): one made since is asked about too. Not known (an
+            // older session): the file as it is now.
+            (Some(path), Some(text)) => (text.clone(), state.disk.unwrap_or_else(|| file::stamp(path))),
             (Some(path), None) => match read(path) {
                 Ok(read) => read,
                 Err(err) => {
@@ -617,7 +624,7 @@ impl Tabs {
                     column,
                     reading: editor.is_reading(),
                     side_by_side,
-                    disk: tab.draft.as_ref().and(editor.disk()),
+                    disk: tab.draft.as_ref().map(|_| editor.disk()),
                 });
             }
         }
@@ -631,20 +638,26 @@ impl Tabs {
 
     /// Before quitting: the cursor of every file remembered.
     fn remember_places(&self, cx: &App) {
-        for tab in &self.tabs {
-            remember_place(&tab.editor, cx);
-        }
+        keep_places(&self.places(cx));
+    }
+
+    /// Where the cursor is in each tab's file: (path, line, column).
+    fn places(&self, cx: &App) -> Vec<(String, u32, u32)> {
+        self.tabs.iter().filter_map(|tab| place(&tab.editor, cx)).collect()
+    }
+
+    /// The editors of the tabs with unsaved changes, in tab order.
+    fn unsaved(&self, cx: &App) -> Vec<Entity<Editor>> {
+        to_ask(self.tabs.iter().map(|t| t.editor.read(cx).is_modified()))
+            .into_iter()
+            .map(|ix| self.tabs[ix].editor.clone())
+            .collect()
     }
 
     /// The unsaved tabs, when this window closes and others stay: asked about all at once.
     /// False if the window may not close yet.
     fn may_leave_alone(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let unsaved: Vec<Entity<Editor>> = self
-            .tabs
-            .iter()
-            .map(|t| t.editor.clone())
-            .filter(|e| e.read(cx).is_modified())
-            .collect();
+        let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             self.forget_all(cx);
             return true;
@@ -993,6 +1006,12 @@ fn update_draft(
     }
 }
 
+/// Which tabs to ask about before closing or quitting (`modified`: whether each has unsaved
+/// changes): every one that has, not only the first.
+fn to_ask(modified: impl IntoIterator<Item = bool>) -> Vec<usize> {
+    modified.into_iter().enumerate().filter_map(|(ix, m)| m.then_some(ix)).collect()
+}
+
 /// Where the tab in front (`active`) is among the tabs kept (`kept`: whether each is): the
 /// next kept one if it isn't, else the last.
 fn kept_active(kept: &[bool], active: usize) -> usize {
@@ -1010,11 +1029,22 @@ fn tilde(path: &Path) -> String {
 }
 
 fn remember_place(editor: &Entity<Editor>, cx: &App) {
-    let editor = editor.read(cx);
-    if let Some(path) = editor.path() {
-        let (line, column) = editor.caret_place();
-        positions::keep(&path.to_string_lossy(), line, column);
+    if let Some((path, line, column)) = place(editor, cx) {
+        positions::keep(&path, line, column);
     }
+}
+
+/// `places` (path, line, column) remembered, in one write.
+fn keep_places(places: &[(String, u32, u32)]) {
+    positions::keep_all(places.iter().map(|(path, line, column)| (path.as_str(), *line, *column)));
+}
+
+/// Where the cursor is in the editor's file, if it has one: (path, line, column).
+fn place(editor: &Entity<Editor>, cx: &App) -> Option<(String, u32, u32)> {
+    let editor = editor.read(cx);
+    let path = editor.path()?.to_string_lossy().into_owned();
+    let (line, column) = editor.caret_place();
+    Some((path, line, column))
 }
 
 /// Every window's tabs, as entities: a window being updated is out of `cx.windows()` meanwhile,
@@ -1153,16 +1183,19 @@ pub fn store(cx: &mut App) -> io::Result<()> {
     result
 }
 
-/// The session couldn't be written on the way out, so the unsaved notes would not come back:
-/// asks to save them (or quit without them, or stay) instead of quitting.
-fn ask_before_quitting(err: String, cx: &mut App) {
-    eprintln!("nevis-gpui: session not kept: {err}");
+/// The unsaved notes won't come back (the session couldn't be written on the way out, `err`,
+/// or none is kept): asks about all of them at once, to save them (or quit without them, or
+/// stay) instead of quitting.
+fn ask_before_quitting(err: Option<String>, cx: &mut App) {
+    if let Some(err) = &err {
+        eprintln!("nevis-gpui: session not kept: {err}");
+    }
     let handles: Vec<gpui::WindowHandle<Tabs>> =
         cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).collect();
     let unsaved: usize = handles
         .iter()
         .filter_map(|h| h.read(cx).ok())
-        .map(|tabs| tabs.tabs.iter().filter(|t| t.editor.read(cx).is_modified()).count())
+        .map(|tabs| tabs.unsaved(cx).len())
         .sum();
     let Some(front) = handles.first().copied().filter(|_| unsaved > 0) else {
         return cx.quit();
@@ -1171,7 +1204,10 @@ fn ask_before_quitting(err: String, cx: &mut App) {
         1 => "Save changes to your unsaved note?".to_owned(),
         n => format!("Save changes to {n} notes?"),
     };
-    let detail = format!("They can't be kept for next time ({err}). Your changes will be lost if you don't save them.");
+    let detail = match err {
+        Some(err) => format!("They can't be kept for next time ({err}). Your changes will be lost if you don't save them."),
+        None => "Your changes will be lost if you don't save them.".to_owned(),
+    };
     let shown = front.update(cx, |_, window, cx| {
         let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &["Cancel", "Don't Save", "Save"], cx);
         cx.spawn(async move |_, cx| {
@@ -1182,13 +1218,7 @@ fn ask_before_quitting(err: String, cx: &mut App) {
                     // Each window saves its own; a new note opens the file dialog, and nevis stays.
                     for handle in handles {
                         let saved = handle.update(cx, |tabs, window, cx| {
-                            let editors: Vec<Entity<Editor>> = tabs
-                                .tabs
-                                .iter()
-                                .map(|t| t.editor.clone())
-                                .filter(|e| e.read(cx).is_modified())
-                                .collect();
-                            editors.into_iter().all(|e| e.update(cx, |e, cx| e.save_now(window, cx)))
+                            tabs.unsaved(cx).into_iter().all(|e| e.update(cx, |e, cx| e.save_now(window, cx)))
                         });
                         if !matches!(saved, Ok(true)) {
                             return;
@@ -1207,37 +1237,19 @@ fn ask_before_quitting(err: String, cx: &mut App) {
 }
 
 /// Ctrl+Q: everything kept for next time, nothing asked; then nevis quits. Where no session
-/// is kept (measurement runs), the unsaved changes are asked about instead.
-/// shortcut: there, only the first window's tab with unsaved changes is asked about.
+/// is kept (measurement runs, or another nevis keeps it), every unsaved change is asked about
+/// instead.
 pub fn quit(cx: &mut App) {
-    if session::enabled() {
-        for tabs in windows(cx) {
-            tabs.read(cx).remember_places(cx);
-        }
-        return match store(cx) {
-            Ok(()) => cx.quit(),
-            Err(err) => ask_before_quitting(err.to_string(), cx),
-        };
+    if !session::enabled() {
+        return ask_before_quitting(None, cx);
     }
-    for window in cx
-        .windows()
-        .into_iter()
-        .filter_map(|w| w.downcast::<Tabs>())
-    {
-        let asked = window.update(cx, |tabs, window, cx| {
-            let ix = tabs
-                .tabs
-                .iter()
-                .position(|t| t.editor.read(cx).is_modified())?;
-            tabs.select(ix, window, cx);
-            let editor = tabs.tabs[ix].editor.clone();
-            Some(editor.update(cx, |e, cx| e.may_leave(true, window, cx)))
-        });
-        if let Ok(Some(false)) = asked {
-            return;
-        }
+    // Every window's places, written once.
+    let places: Vec<(String, u32, u32)> = windows(cx).iter().flat_map(|tabs| tabs.read(cx).places(cx)).collect();
+    keep_places(&places);
+    match store(cx) {
+        Ok(()) => cx.quit(),
+        Err(err) => ask_before_quitting(Some(err.to_string()), cx),
     }
-    cx.quit();
 }
 
 /// A new window of tabs (`fill` adds them), its title following the tab in front.
@@ -1303,16 +1315,9 @@ pub fn open_window(
 /// The window is asked to close: true if it may now. The last window keeps everything for
 /// next time and asks nothing; one of several asks about its unsaved tabs, which then go.
 fn may_close_window(tabs: &Entity<Tabs>, window: &mut Window, cx: &mut App) -> bool {
-    if !session::enabled() {
-        let editor = tabs
-            .read(cx)
-            .tabs
-            .iter()
-            .map(|t| t.editor.clone())
-            .find(|e| e.read(cx).is_modified());
-        return editor.is_none_or(|e| e.update(cx, |e, cx| e.may_leave(false, window, cx)));
-    }
-    if windows(cx).iter().any(|w| w != tabs) {
+    // Without a session nothing comes back: every unsaved tab is asked about, as when one
+    // window of several closes (no drafts to let go: none are written without a session).
+    if !session::enabled() || windows(cx).iter().any(|w| w != tabs) {
         let may = tabs.update(cx, |tabs, cx| tabs.may_leave_alone(window, cx));
         if may {
             let stored = store(cx);
@@ -1326,7 +1331,7 @@ fn may_close_window(tabs: &Entity<Tabs>, window: &mut Window, cx: &mut App) -> b
         Err(err) => {
             // Asked once this window's update is over.
             let err = err.to_string();
-            cx.defer(move |cx| ask_before_quitting(err, cx));
+            cx.defer(move |cx| ask_before_quitting(Some(err), cx));
             false
         }
     }
@@ -1514,6 +1519,12 @@ mod tests {
         assert_eq!(update_draft((&mut draft, &mut drafted), Some(3), |_| {}), Some(3));
         drafted = Some(3);
         assert_eq!(update_draft((&mut draft, &mut drafted), Some(3), |_| {}), None);
+    }
+
+    #[test]
+    fn every_unsaved_tab_is_asked_about() {
+        assert_eq!(to_ask([false, true, false, true, true]), [1, 3, 4]);
+        assert!(to_ask([false, false]).is_empty());
     }
 
     #[test]

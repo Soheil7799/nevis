@@ -1646,22 +1646,32 @@ impl Editor {
             );
             return false;
         }
-        match file::save(&self.path, &self.rope) {
-            Ok(stamp) => {
-                self.disk = stamp;
-                self.history.mark_saved();
-                self.kept_mine = false;
-                self.note = None;
-                cx.notify();
-                true
-            }
+        let path = self.path.clone();
+        let Some(stamp) = self.save_to(&path, window, cx) else { return false };
+        self.disk = stamp;
+        self.saved(cx);
+        true
+    }
+
+    /// Writes the text to `path`: its new stamp, or `None` once the user is told why not.
+    fn save_to(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Option<Stamp>> {
+        match file::save(path, &self.rope) {
+            Ok(stamp) => Some(stamp),
             Err(err) => {
                 // The reason first: a narrow box cuts the rest.
-                let detail = format!("{err}. Your text is still here, not saved. ({})", self.path.display());
+                let detail = format!("{err}. Your text is still here, not saved. ({})", path.display());
                 self.alert("Could not save the file", &detail, window, cx);
-                false
+                None
             }
         }
+    }
+
+    /// The text is in its file now.
+    fn saved(&mut self, cx: &mut Context<Self>) {
+        self.history.mark_saved();
+        self.kept_mine = false;
+        self.note = None;
+        cx.notify();
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
@@ -1683,19 +1693,21 @@ impl Editor {
             };
             let done = this.update_in(cx, |editor, window, cx| match picked {
                 Ok(path) => {
-                    // The dialog already asked before replacing a file.
-                    editor.markdown = is_markdown(&path);
-                    editor.heights.fill(None);
-                    editor.syntax = Highlights::new(&path, editor.rope.len_lines(), editor.markdown);
-                    let first = editor.path.as_os_str().is_empty();
-                    editor.path = path;
-                    editor.disk = file::stamp(&editor.path);
-                    editor.kept_mine = false;
-                    if first {
-                        editor.settle_attachments(window, cx);
+                    // The dialog already asked before replacing a file. Written first: if that
+                    // fails, the tab stays on its old file and no attachment moves.
+                    if editor.save_to(&path, window, cx).is_none() {
+                        return;
                     }
-                    if editor.write(true, window, cx) {
-                        editor.watch(window, cx);
+                    let first = editor.path.as_os_str().is_empty();
+                    editor.moved_to(path, window, cx);
+                    editor.saved(cx);
+                    if first {
+                        // Pasted images move beside the note now it has a folder; their links
+                        // follow, saved again.
+                        editor.settle_attachments(window, cx);
+                        if editor.is_modified() {
+                            editor.write(true, window, cx);
+                        }
                     }
                 }
                 Err(err) => editor.alert("No file dialog", &err, window, cx),
@@ -1717,22 +1729,6 @@ impl Editor {
         self.disk = file::stamp(&self.path);
         self.watch(window, cx);
         cx.notify();
-    }
-
-    /// Before the window closes or the app quits: asks about unsaved changes. True if it may go
-    /// now; otherwise it goes (`quit`: the app, else the window) once the user has answered.
-    pub fn may_leave(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.unless_unsaved(
-            move |_, window, cx| {
-                if quit {
-                    cx.quit();
-                } else {
-                    window.remove_window();
-                }
-            },
-            window,
-            cx,
-        )
     }
 
     /// Saves now (Save as for a new note); true if saved.
@@ -1838,9 +1834,10 @@ impl Editor {
                 return self.alert("Could not open the note", &detail, window, cx);
             }
         };
-        self.reload(&text, disk, window, cx);
+        // Before `reload`: it picks the language from them.
         self.markdown = is_markdown(&path);
         self.path = path;
+        self.reload(&text, disk, window, cx);
         self.reading_reset(&text);
         self.note = disk.is_none().then_some("new file");
         self.sel = 0..0;
@@ -2306,6 +2303,19 @@ impl Editor {
         if self.reading.on {
             return;
         }
+        self.change(range, text, single, window, cx);
+    }
+
+    /// `edit`, in the rendered view too: for changes nevis makes itself (links settled or
+    /// followed, files dropped), which must not be lost there; only typing is kept out.
+    fn change(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        single: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply(range, text, single);
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus);

@@ -18,10 +18,13 @@ pub fn recall(path: &str) -> Option<(u32, u32)> {
 
 /// Remembers where the cursor is in `path`, and saves the store.
 pub fn keep(path: &str, line: u32, column: u32) {
-    let text = with_store(|store| {
-        store.remember(path, line, column);
-        store.to_text()
-    });
+    keep_all([(path, line, column)]);
+}
+
+/// Remembers where the cursor is in each file of `places` (path, line, column), the last
+/// most recent, and saves the store once.
+pub fn keep_all<'a>(places: impl IntoIterator<Item = (&'a str, u32, u32)>) {
+    let text = with_store(|store| store.remember_all(places));
     let file = store_file();
     // Only the cursor's place is lost: said, not asked about.
     if let Err(err) = crate::disk::write(&file, &text) {
@@ -99,6 +102,14 @@ impl Positions {
         self.0.insert(0, Entry { path: path.to_owned(), line, column });
         self.0.truncate(LIMIT);
     }
+
+    /// Remembers each of `places` in turn; the stored form after.
+    fn remember_all<'a>(&mut self, places: impl IntoIterator<Item = (&'a str, u32, u32)>) -> String {
+        for (path, line, column) in places {
+            self.remember(path, line, column);
+        }
+        self.to_text()
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +141,18 @@ mod tests {
         positions.remember("/b.md", 2, 0);
         positions.remember("/a.md", 9, 3);
         assert_eq!(positions.to_text(), "9\t3\t/a.md\n2\t0\t/b.md\n");
+    }
+
+    #[test]
+    fn many_places_kept_at_once_read_as_kept_one_by_one() {
+        let mut one_by_one = Positions::default();
+        one_by_one.remember("/a.md", 1, 0);
+        one_by_one.remember("/b.md", 2, 5);
+        one_by_one.remember("/a.md", 3, 1);
+        let mut at_once = Positions::default();
+        let text = at_once.remember_all([("/a.md", 1, 0), ("/b.md", 2, 5), ("/a.md", 3, 1)]);
+        assert_eq!(at_once, one_by_one);
+        assert_eq!(text, "3\t1\t/a.md\n2\t5\t/b.md\n");
     }
 
     #[test]
