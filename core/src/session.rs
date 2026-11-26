@@ -98,7 +98,9 @@ impl Session {
 
 /// Whether sessions are kept: always, except in measurement runs (NEVIS_SESSION=1 there too).
 pub fn enabled() -> bool {
-    !crate::devhooks::active() || std::env::var_os("NEVIS_SESSION").is_some_and(|v| v == "1")
+    // Measurement runs: the GTK app's `devhooks::active`.
+    let measuring = std::env::var_os("NEVIS_BENCH").is_some() || std::env::var_os("NEVIS_SNAPSHOT").is_some();
+    !measuring || std::env::var_os("NEVIS_SESSION").is_some_and(|v| v == "1")
 }
 
 /// The session left last time; empty when there is none.
@@ -159,7 +161,9 @@ pub fn merged(windows: Vec<WindowState>) -> Option<WindowState> {
 
 /// A name for a new draft.
 pub fn new_draft_name() -> String {
-    format!("{:08x}{:08x}", gtk::glib::random_int(), gtk::glib::random_int())
+    use std::hash::{BuildHasher, Hasher};
+    // Each `RandomState` is keyed afresh: 64 random bits, as GLib's two random ints were.
+    format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
 pub fn write_draft(name: &str, text: &str) {

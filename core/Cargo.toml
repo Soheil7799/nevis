@@ -1,0 +1,9 @@
+[package]
+name = "nevis-core"
+version = "0.3.0"
+edition = "2024"
+description = "nevis's toolkit-free core: Markdown parsing and styling spans, diagram layout, themes, settings and session data"
+license = "MIT"
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }

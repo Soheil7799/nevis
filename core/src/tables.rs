@@ -1,7 +1,7 @@
 //! Markdown tables as you edit them: Tab and Shift+Tab go from cell to cell, Enter starts a
 //! row, columns are added, taken out and aligned, and the columns line up each time.
 
-use crate::render::display_width;
+use crate::markdown::display_width;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Align {

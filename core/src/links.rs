@@ -62,7 +62,7 @@ pub fn decode(text: &str) -> String {
 /// as it would be followed: what a click there opens. Pictures and embedded notes aren't
 /// followed.
 pub fn at(source: &str, at: usize) -> Option<String> {
-    for (event, range) in crate::render::events(source) {
+    for (event, range) in crate::markdown::events(source) {
         match event {
             Event::Start(Tag::Link { link_type, dest_url, .. }) if range.contains(&at) => {
                 return Some(match link_type {

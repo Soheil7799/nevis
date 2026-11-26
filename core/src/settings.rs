@@ -5,8 +5,6 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gtk::glib;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// Long lines wrap in the source view.
@@ -102,7 +100,12 @@ pub fn on_change(f: impl Fn(Settings, Settings) + 'static) {
 }
 
 fn file() -> PathBuf {
-    glib::user_config_dir().join("nevis").join("settings")
+    // `$XDG_CONFIG_HOME`, by default `~/.config`, as GLib's user config folder.
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"));
+    base.join("nevis").join("settings")
 }
 
 /// "name = value" lines; unknown names and values that don't read are left at their default.

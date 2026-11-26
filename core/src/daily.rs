@@ -58,8 +58,12 @@ pub fn written(format: &str, (year, month, day): (i32, u32, u32)) -> Option<Stri
             ('M', 3) => out.push_str(&MONTHS.get(month as usize - 1)?[..3]),
             ('M', 4) => out.push_str(MONTHS.get(month as usize - 1)?),
             ('d', 3 | 4) => {
-                let date = gtk::glib::DateTime::from_local(year, month as i32, day as i32, 12, 0, 0.0).ok()?;
-                let name = WEEKDAYS[date.day_of_week() as usize - 1];
+                if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+                    return None;
+                }
+                // 1970-01-01 was a Thursday.
+                let days = crate::gantt::days_from_civil(i64::from(year), month, day);
+                let name = WEEKDAYS[(days + 3).rem_euclid(7) as usize];
                 out.push_str(if run == 3 { &name[..3] } else { name });
             }
             _ => return None,

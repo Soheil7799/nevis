@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Tag};
 
-use crate::render;
+use crate::markdown;
 
 /// The tags in `text` (`#tag`, `#nested/tag`, `#کتاب`), as byte ranges with their `#`: after
 /// the start of a line or a space, letters, digits, `_`, `-` and `/`, at least one of them
@@ -207,7 +207,7 @@ pub fn properties(yaml: &str) -> Vec<(String, Vec<String>)> {
 /// A note's aliases (`aliases:`, or `alias:`, in its front matter): other names links may
 /// call it by.
 pub fn aliases(text: &str) -> Vec<String> {
-    let end = render::front_matter(text);
+    let end = markdown::front_matter(text);
     if end == 0 {
         return Vec::new();
     }
@@ -298,7 +298,7 @@ fn tag_letter(c: char) -> bool {
 
 /// Where `text` has code, inline or in blocks, as byte ranges.
 fn code(text: &str) -> Vec<Range<usize>> {
-    render::events(text)
+    markdown::events(text)
         .filter_map(|(event, range)| match event {
             Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) | Event::Start(Tag::CodeBlock(_)) => Some(range),
             _ => None,

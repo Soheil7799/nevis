@@ -3141,8 +3141,16 @@ dependencies = [
  "cairo-rs",
  "gio",
  "gtk4",
+ "nevis-core",
  "pulldown-cmark",
  "sourceview5",
+]
+
+[[package]]
+name = "nevis-core"
+version = "0.3.0"
+dependencies = [
+ "pulldown-cmark",
 ]
 
 [[package]]

@@ -3,8 +3,6 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use gtk::glib;
-
 /// Files remembered at most; the least recently used are forgotten first.
 pub const LIMIT: usize = 500;
 
@@ -51,7 +49,7 @@ pub fn state_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| glib::home_dir().join(".local").join("state"));
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local").join("state"));
     base.join("nevis")
 }
 

@@ -1,33 +1,19 @@
 //! nevis: a fast, minimal text and Markdown editor and notepad.
 
-mod anchors;
-mod attachments;
 mod classes;
-mod backlinks;
-mod color;
 mod complete;
-mod daily;
 mod devhooks;
 mod editor;
 mod find;
 mod flowchart;
 mod gantt;
-mod gtkcolors;
 mod help;
 mod history;
 mod html;
-mod links;
-mod lists;
-mod listing;
-mod math;
-mod names;
-mod obsidian;
 mod outline;
 mod palette;
-mod palettes;
 mod picker;
 mod popup;
-mod positions;
 mod prefs;
 mod print;
 mod paper;
@@ -35,19 +21,19 @@ mod prompt;
 mod render;
 mod search;
 mod sequence;
-mod session;
-mod settings;
 mod spelling;
-mod state;
 mod sidebar;
 mod style;
 mod switcher;
-mod tables;
-mod templates;
 mod theme;
 mod vault;
 mod window;
-mod words;
+
+// The toolkit-free modules, at their old paths (`crate::links`…).
+use nevis_core::{
+    anchors, attachments, backlinks, color, daily, gtkcolors, links, listing, lists, math, names, obsidian, palettes,
+    positions, session, settings, state, tables, templates, words,
+};
 
 use gtk::{gio, glib, prelude::*};
 

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use pulldown_cmark::{Event, Tag};
 
-use crate::{links, listing, render, vault};
+use crate::{links, listing, markdown, vault};
 
 /// Notes bigger than this aren't read (nobody writes a 4 MB note by hand).
 const BIGGEST: u64 = 4 << 20;
@@ -22,7 +22,7 @@ pub struct Mention {
 pub fn mentions(text: &str, from: &str, to: &str, files: &[String], aliases: &[String]) -> Vec<Mention> {
     let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut lines: Vec<usize> = Vec::new();
-    for (event, range) in render::events(text) {
+    for (event, range) in markdown::events(text) {
         let Event::Start(Tag::Link { dest_url, .. }) = event else { continue };
         if links::has_scheme(&dest_url) {
             continue;
