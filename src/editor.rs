@@ -1867,7 +1867,7 @@ impl Editor {
         let empty = self.buffer.char_count() == 0;
         match self.on_load.take() {
             Some(then) => self.arrive(then),
-            None if markdown && !empty && settings::get().open_rendered => self.set_reading(true),
+            None if markdown && !empty && settings::get().open_rendered && devhooks::opens_rendered() => self.set_reading(true),
             None => self.reveal_cursor(),
         }
         devhooks::content_ready(&self.window);

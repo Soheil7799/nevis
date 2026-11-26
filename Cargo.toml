@@ -15,6 +15,10 @@ path = "src/launcher.rs"
 name = "nevis-app"
 path = "src/main.rs"
 
+[features]
+# The timing runs of NEVIS_BENCH=type|type-frames|scroll|idle (src/devhooks.rs).
+bench = []
+
 [dependencies]
 gio = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }

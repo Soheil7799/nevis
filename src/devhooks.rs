@@ -16,6 +16,9 @@
 //! - `NEVIS_SESSION=1`: keep and restore the session, which these runs otherwise leave alone
 //!   (with `XDG_STATE_HOME=/tmp/x`, away from the real one).
 //! - `NEVIS_APP_ID=dev.shirvani.NevisTest`: a separate instance, leaving the real service alone.
+//! - `NEVIS_BENCH=open|type|type-frames|scroll|idle` (built with `--features bench`): the timing
+//!   runs of the GPUI move's ticket 01, the same as `nevis-gpui`'s (`app/src/bench.rs`); each
+//!   prints one `BENCH {json}` line on stdout and quits. See `timing` below.
 //! - `NEVIS_TRACE=1 nevis-app --gapplication-service`: print checkpoints, and when each window's
 //!   text is on screen.
 
@@ -111,6 +114,12 @@ fn report(window: gtk::ApplicationWindow, painted: Option<(f64, u128)>) {
         match since_launch {
             Some(ms) => eprintln!("nevis: text on screen {ms:.1} ms after launch ({in_main:.1} ms in main)"),
             None => eprintln!("nevis: text on screen {in_main:.1} ms after main()"),
+        }
+        #[cfg(feature = "bench")]
+        if timing_run() {
+            let first_ms = since_launch.unwrap_or(in_main);
+            timing::start(&window, first_ms);
+            return;
         }
     }
     // NEVIS_ACTIONS=win.reading,win.shortcuts: put the window in a state worth a picture, one
@@ -301,4 +310,229 @@ fn snapshot(window: &gtk::ApplicationWindow, path: &std::ffi::OsStr) -> Result<(
     let node = snap.to_node().ok_or("nothing was drawn")?;
     let renderer = window.renderer().ok_or("window has no renderer")?;
     renderer.render_texture(&node, None).save_to_png(path).map_err(|e| e.to_string())
+}
+
+/// Whether a Markdown note may open rendered (as the setting says): timing runs open it in
+/// Live Preview, as `nevis-gpui` does, unless `NEVIS_BENCH_RENDERED=1`.
+pub fn opens_rendered() -> bool {
+    !timing_run() || std::env::var_os("NEVIS_BENCH_RENDERED").is_some_and(|v| v == "1")
+}
+
+/// Whether this is one of the `timing` runs (they skip debug-only checks that would skew them).
+pub fn timing_run() -> bool {
+    static RUN: OnceLock<bool> = OnceLock::new();
+    *RUN.get_or_init(|| {
+        cfg!(feature = "bench")
+            && std::env::var("NEVIS_BENCH").is_ok_and(|m| ["open", "type", "type-frames", "scroll", "idle"].contains(&m.as_str()))
+    })
+}
+
+/// The timing runs of ticket 01 (the GPUI move's go/no-go), measured as `nevis-gpui` measures
+/// them (`app/src/bench.rs`): each starts SETTLE after the first frame, records what the frame
+/// clock presents, prints one `BENCH {json}` line on stdout and quits.
+///
+/// - `open`: only the first frame (with `NEVIS_T0`: from exec).
+/// - `type`: a key every 33 ms at the end of the middle line; each key's latency is from the
+///   edit to the end of the frame that shows it (after-paint).
+/// - `type-frames`: a key in every frame's update phase; frame intervals and latencies.
+/// - `scroll`: SCROLL_STEP px down every frame from the top, until the end; frame intervals.
+/// - `idle`: context switches of all threads over 10 s.
+#[cfg(feature = "bench")]
+mod timing {
+    use super::*;
+
+    const SETTLE: Duration = Duration::from_secs(3);
+    const KEYS: usize = 300;
+    const KEY_EVERY: Duration = Duration::from_millis(33);
+    const FRAME_KEYS: usize = 600;
+    const SCROLL_STEP: f64 = 50.0;
+    const SCROLL_FRAMES: usize = 12_000;
+    const IDLE: Duration = Duration::from_secs(10);
+    const TYPED: &str = "nevis types ";
+
+    #[derive(Default)]
+    struct Run {
+        mode: String,
+        first_ms: f64,
+        running: bool,
+        last_paint: Option<Instant>,
+        frames: Vec<f64>,
+        pending_key: Option<Instant>,
+        latencies: Vec<f64>,
+        typed: usize,
+        finished: bool,
+    }
+
+    impl Run {
+        fn next_char(&mut self) -> &'static str {
+            let i = self.typed % TYPED.len();
+            self.typed += 1;
+            &TYPED[i..i + 1]
+        }
+    }
+
+    fn stats(name: &str, values: &[f64]) -> String {
+        let mut v = values.to_vec();
+        v.sort_by(f64::total_cmp);
+        let at = |p: f64| if v.is_empty() { -1.0 } else { v[((v.len() - 1) as f64 * p) as usize] };
+        let over = v.iter().filter(|&&t| t > 25.0).count();
+        let pct = if v.is_empty() { 0.0 } else { over as f64 * 100.0 / v.len() as f64 };
+        format!(
+            "\"{name}_n\":{},\"{name}_p50\":{:.2},\"{name}_p95\":{:.2},\"{name}_p99\":{:.2},\"{name}_max\":{:.2},\"{name}_over25\":{over},\"{name}_over25_pct\":{pct:.2}",
+            v.len(),
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            at(1.0)
+        )
+    }
+
+    fn context_switches() -> u64 {
+        let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return 0 };
+        tasks
+            .flatten()
+            .filter_map(|t| std::fs::read_to_string(t.path().join("status")).ok())
+            .flat_map(|status| {
+                status
+                    .lines()
+                    .filter(|l| l.contains("ctxt_switches"))
+                    .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    .collect::<Vec<_>>()
+            })
+            .sum()
+    }
+
+    fn finish(window: &gtk::ApplicationWindow, run: &Rc<RefCell<Run>>, bytes: i32) {
+        let mut r = run.borrow_mut();
+        if std::mem::replace(&mut r.finished, true) {
+            return;
+        }
+        let mut line = format!(
+            "BENCH {{\"app\":\"gtk\",\"mode\":\"{}\",\"first_frame_ms\":{:.1},\"chars\":{bytes}",
+            r.mode, r.first_ms
+        );
+        if !r.frames.is_empty() && r.mode != "type" {
+            line += &format!(",{}", stats("frame", &r.frames));
+        }
+        if !r.latencies.is_empty() {
+            line += &format!(",{}", stats("key", &r.latencies));
+        }
+        println!("{line}}}");
+        finish_picture(window);
+    }
+
+    pub fn start(window: &gtk::ApplicationWindow, first_ms: f64) {
+        let mode = std::env::var("NEVIS_BENCH").unwrap_or_default();
+        println!("BENCH_FIRST_FRAME {first_ms:.1}");
+        let run = Rc::new(RefCell::new(Run { mode: mode.clone(), first_ms, ..Default::default() }));
+        let Some(view) = RootExt::focus(window).and_downcast::<gtk::TextView>() else {
+            eprintln!("nevis: NEVIS_BENCH: no text view has focus");
+            return finish(window, &run, 0);
+        };
+        let buffer = view.buffer();
+        let chars = buffer.char_count();
+        if mode == "open" {
+            return finish(window, &run, chars);
+        }
+        if mode.starts_with("type") {
+            // The end of the middle line, scrolled into view during the settle.
+            if let Some(mut at) = buffer.iter_at_line(buffer.line_count() / 2) {
+                if !at.ends_line() {
+                    at.forward_to_line_end();
+                }
+                buffer.place_cursor(&at);
+                view.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.5);
+            }
+        }
+        let Some(clock) = window.frame_clock() else {
+            eprintln!("nevis: NEVIS_BENCH: no frame clock");
+            return finish(window, &run, chars);
+        };
+        let painted = run.clone();
+        clock.connect_after_paint(move |_| {
+            let mut r = painted.borrow_mut();
+            if !r.running {
+                return;
+            }
+            let now = Instant::now();
+            if let Some(last) = r.last_paint.replace(now) {
+                r.frames.push((now - last).as_secs_f64() * 1e3);
+            }
+            if let Some(t0) = r.pending_key.take() {
+                r.latencies.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+        });
+        let window = window.clone();
+        glib::timeout_add_local_once(SETTLE, move || {
+            run.borrow_mut().running = true;
+            match mode.as_str() {
+                "idle" => {
+                    let before = context_switches();
+                    glib::timeout_add_local_once(IDLE, move || {
+                        let per_s = (context_switches() - before) as f64 / IDLE.as_secs_f64();
+                        println!("BENCH {{\"app\":\"gtk\",\"mode\":\"idle\",\"wakeups_per_s\":{per_s:.1}}}");
+                        run.borrow_mut().finished = true;
+                        finish_picture(&window);
+                    });
+                }
+                "type" => {
+                    glib::timeout_add_local(KEY_EVERY, move || {
+                        let ch = {
+                            let mut r = run.borrow_mut();
+                            if r.typed >= KEYS {
+                                drop(r);
+                                let (window, run) = (window.clone(), run.clone());
+                                glib::timeout_add_local_once(Duration::from_millis(300), move || finish(&window, &run, chars));
+                                return glib::ControlFlow::Break;
+                            }
+                            r.pending_key = Some(Instant::now());
+                            r.next_char()
+                        };
+                        buffer.insert_interactive_at_cursor(ch, true);
+                        glib::ControlFlow::Continue
+                    });
+                }
+                "type-frames" => {
+                    view.add_tick_callback(move |_, _| {
+                        let ch = {
+                            let mut r = run.borrow_mut();
+                            if r.typed >= FRAME_KEYS {
+                                drop(r);
+                                let (window, run) = (window.clone(), run.clone());
+                                glib::idle_add_local_once(move || finish(&window, &run, chars));
+                                return glib::ControlFlow::Break;
+                            }
+                            r.pending_key = Some(Instant::now());
+                            r.next_char()
+                        };
+                        buffer.insert_interactive_at_cursor(ch, true);
+                        glib::ControlFlow::Continue
+                    });
+                }
+                "scroll" => {
+                    let adjustment = view.vadjustment();
+                    let stuck = Cell::new(0);
+                    view.add_tick_callback(move |_, _| {
+                        let Some(adjustment) = adjustment.as_ref() else {
+                            finish(&window, &run, chars);
+                            return glib::ControlFlow::Break;
+                        };
+                        let before = adjustment.value();
+                        adjustment.set_value(before + SCROLL_STEP);
+                        // At the end the value stops moving (the height is known by then).
+                        stuck.set(if adjustment.value() <= before { stuck.get() + 1 } else { 0 });
+                        if stuck.get() > 30 || run.borrow().frames.len() >= SCROLL_FRAMES {
+                            finish(&window, &run, chars);
+                            return glib::ControlFlow::Break;
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                }
+                other => {
+                    eprintln!("nevis: NEVIS_BENCH={other}: not a mode");
+                    finish(&window, &run, chars);
+                }
+            }
+        });
+    }
 }

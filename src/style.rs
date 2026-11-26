@@ -445,7 +445,8 @@ impl Styler {
         *self.styled.borrow_mut() = Some((text.to_string(), wanted.clone()));
         self.update_panels();
         self.rehide();
-        if devhooks::active() {
+        // (not in timing runs: the check below walks every tag of the buffer)
+        if devhooks::active() && !devhooks::timing_run() {
             devhooks::lap(&format!("markdown styled in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0));
             for (kind, tag) in ALL.iter().zip(&self.tags) {
                 if tagged(&self.buffer, tag) != wanted.of(*kind) {
