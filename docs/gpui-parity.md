@@ -128,10 +128,10 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Headings, bold, italic, strike, highlight, inline code styled | — | style, core/style | #08 | todo | |
-| Markup hidden except on the lines being edited | — | style, core/style | #08 | todo | |
-| Links, tags and colour chips styled | — | style, paper, core/style | #08 | todo | |
-| Obsidian comments and block ids | — | core/obsidian | #08 | todo | |
+| Headings, bold, italic, strike, highlight, inline code styled | — | style, core/style | markdown, editor | done | `markdown::tests`; `08-shots/flow1.sh` (`02-…png`; `03-…png`: Persian, right-to-left colours). Persian italic stays upright (Vazirmatn has no italic; Pango slants it) |
+| Markup hidden except on the lines being edited | — | style, core/style | markdown, editor | done | `style::hidden`/`fences` themselves; `markdown::tests` (selection lines, code block, RTL caret and clicks); `08-shots/flow1.sh` `03`–`08`; gates in `08-shots/gates.jsonl` |
+| Links, tags and colour chips styled | — | style, paper, core/style | markdown, editor | done | `markdown::tests`; `08-shots/02-…png`. Following a link: `flow1.sh` `09`–`10` (Ctrl+click, asks to save first), `flow2.sh` `20`–`22` (click off the caret's line, lands on the heading); notes beside this one only, no vault yet; a #tag click searches in #13 |
+| Obsidian comments and block ids | — | core/obsidian | markdown | done | `08-shots/02-…png` (`%%comment%%` dim italic, `^block-id` hidden) |
 | Callouts and quotes drawn (box, bar, title) | — | paper, core/style | #09 | todo | |
 | Checkboxes, bullets and rules drawn | — | paper, core/style | #09 | todo | |
 | Tables drawn | — | paper, render, core/tables | #09 | todo | |
@@ -141,7 +141,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Mermaid sequence diagrams | — | sequence, core/sequence | #10 | todo | |
 | Mermaid Gantt charts | — | gantt, core/gantt | #10 | todo | |
 | Mermaid class diagrams | — | classes, core/classes | #10 | todo | |
-| Front matter kept as written | — | core/markdown | #08 | todo | |
+| Front matter kept as written | — | core/markdown | markdown | done | `markdown::tests::front_matter_stays_as_written` |
 
 ## Themes and look
 

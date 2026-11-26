@@ -7,7 +7,7 @@
 //! - `NEVIS_CONTROL=/path/cmds`: every 300 ms, if that file exists, its lines are run in order
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
 //!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
-//!   `type:<text>` (a key per character), `click:x,y[,count[,shift]]`, `drag:x1,y1,x2,y2`,
+//!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
 //!   `middle:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is negative).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
@@ -97,9 +97,10 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
     let window = *cx.windows().first().ok_or("no window")?;
     let numbers: Vec<f32> = args.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     let at = |i: usize| point(px(numbers[i]), px(numbers[i + 1]));
-    let click = |position, button, click_count, shift| {
+    let click = |position, button, click_count, held: Option<&f32>| {
         let modifiers = Modifiers {
-            shift,
+            shift: held == Some(&1.),
+            control: held == Some(&2.),
             ..Default::default()
         };
         [
@@ -130,7 +131,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
         "click" | "middle" if numbers.len() >= 2 => {
             let button = if command == "middle" { MouseButton::Middle } else { MouseButton::Left };
             let count = numbers.get(2).map_or(1, |&n| n as usize);
-            events.extend(click(at(0), button, count, numbers.get(3) == Some(&1.)));
+            events.extend(click(at(0), button, count, numbers.get(3)));
         }
         "scroll" if numbers.len() >= 3 => {
             events.push(PlatformInput::Scroll(gpui::ScrollEvent {
@@ -140,7 +141,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             }));
         }
         "drag" if numbers.len() >= 4 => {
-            let [down, up] = click(at(0), MouseButton::Left, 1, false);
+            let [down, up] = click(at(0), MouseButton::Left, 1, None);
             events.push(down);
             for step in 1..=10 {
                 let t = step as f32 / 10.;
