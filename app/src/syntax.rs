@@ -119,15 +119,13 @@ fn token(stack: &[Scope]) -> Token {
 
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(SyntaxSet::load_defaults_newlines)
+    SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
 /// Extensions of languages syntect has no grammar for, read as a close one.
 const ALIASES: &[(&str, &str)] = &[
-    ("ts", "js"),
-    ("tsx", "js"),
-    ("mts", "js"),
-    ("cts", "js"),
+    ("mts", "ts"),
+    ("cts", "ts"),
     ("jsonc", "json"),
     ("kts", "kt"),
 ];
@@ -571,7 +569,9 @@ mod tests {
         assert_eq!(name("main.rs", ""), Some("Rust"));
         assert_eq!(name("App.PY", ""), Some("Python"));
         assert_eq!(name("Makefile", ""), Some("Makefile"));
-        assert_eq!(name("app.ts", ""), Some("JavaScript"));
+        assert_eq!(name("app.ts", ""), Some("TypeScript"));
+        assert_eq!(name("view.tsx", ""), Some("TypeScriptReact"));
+        assert_eq!(name("Cargo.toml", ""), Some("TOML"));
         assert_eq!(
             name("run", "#!/bin/bash"),
             Some("Bourne Again Shell (bash)")
