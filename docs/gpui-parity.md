@@ -43,7 +43,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Tab 1 … 8, last tab | Alt+1 … Alt+8, Alt+9 | window | tabs | done | `12-shots/flow1.sh` `04` (Alt+2), Alt+1 throughout; Alt+9 and the numbers shown while Alt is held: code only |
 | Move tab left / right | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down | window | tabs | done | `12-shots/flow1.sh` `05` (Ctrl+Shift+Page Up), `06` (dragged along the bar) |
 | Unsaved notes kept as drafts across restarts | — | window, core/session | tabs, core/session | done | `tabs::tests` (written once per change, let go once saved); `12-shots/flow1.sh`: a modified file and a new note back after a restart, the file on disk untouched (`15`); `flow2.sh`: draft removed on save and on Don't Save |
-| Session restore (windows, tabs, views, cursor) | — | window, core/session | tabs, core/session | wip | tabs, tab in front, cursor: `12-shots/flow1.sh` `14`–`16` (files given join the session), `flow2.sh` `23` (scrolled to the caret); same file format as GTK; several windows come back as one (as GTK); rendered / side-by-side views kept in the file but not shown (#11); sidebar folder kept and shown again: `13-shots/flow1.sh` `13` |
+| Session restore (windows, tabs, views, cursor) | — | window, core/session | tabs, core/session | wip | tabs, tab in front, cursor: `12-shots/flow1.sh` `14`–`16` (files given join the session), `flow2.sh` `23` (scrolled to the caret); same file format as GTK; several windows come back as one (as GTK); rendered and side-by-side views restored: `11-shots/flow1.sh` `14`; sidebar folder kept and shown again: `13-shots/flow1.sh` `13` |
 | Cursor position remembered per file | — | editor, core/positions | tabs, core/positions | wip | written on close and quit (`12-shots/flow2.sh` output); recalled when a file opens: code only |
 
 ## Find
@@ -69,8 +69,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Rendered view ⇄ source | Ctrl+E | render, window | #11 | todo | |
-| Source and rendered view side by side | Ctrl+Alt+E | window | #11 | todo | |
+| Rendered view ⇄ source | Ctrl+E | render, window | editor/reading, rendered, tabs/views | done | Live Preview with no line edited, read-only, no caret; the same text and scroll serve both, so the place is kept: `11-shots/flow1.sh` `07`–`08`, `flow2.sh` `20`–`22` (10k-line note); a caret scrolled away comes to the top line (`rendered::tests::leaving_…`). Markdown files open rendered (as GTK; `01`). ↑ ↓ Page Up/Down scroll. Ctrl+E on the 1 MB note paints in 11–39 ms (release, `flow2.sh`, 12 switches); scrolling the rendered 10k-line notes: 0.00–0.26 % of frames > 25 ms (`gates.py`, `11-shots/gates.jsonl`) |
+| Source and rendered view side by side | Ctrl+Alt+E | window | tabs/views, editor/reading | done | `11-shots/flow1.sh` `12`, `13` (the rendered half takes the typing 300 ms after it pauses, only what changed: `reading::tests::the_rendered_half_…`; follows the source's top paragraph), `13b` (a box ticked there ticks the source), `14` (restored), `15` (Ctrl+E: rendered alone, as GTK) |
 | Folder sidebar | Ctrl+B | sidebar, core/listing | sidebar, tabs/folder | done | `sidebar::tests`; `13-shots/flow1.sh` `01`–`04` (folders first, hidden and non-text files left out, open file highlighted with its folders opened, Up/Left keys), `14`–`15` (Ctrl+B), `16` (follows the disk). Fixed width (GTK's pane drags) |
 | Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | tabs/notes, tabs/extras, menu, core/trash | done | `14-shots/flow3.sh` `44`–`48` (menu by right-click, rename with the tab following, trash asks and moves it to the freedesktop trash: `core::trash::tests`); links follow after asking, as GTK: `tabs::extras::tests::the_notes_linking_to_a_renamed_one_are_found_and_follow_it`, `20-shots/flow2.sh` `27`, `28` (open tabs with unsaved changes get it in the tab: code only); Show in File Manager is GPUI's `reveal_path` (the portal's OpenDirectory, the file selected, as GTK's `open_containing_folder`): `tabs::notes::tests::show_in_file_manager_reveals_the_row_itself` and `26` (shown, never run in a test); Shift+F10 on a row bound, not driven |
 | Focus mode: only the paragraph being written | F11 | editor, window | #08 | todo | |
@@ -96,7 +96,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Next / previous table cell, new row | Tab / Shift+Tab / Enter | editor, core/tables | editor, aids | done | `aids::tests` (cells, new row, leaving on an empty row, indent kept, off in code); `07-shots/05`–`07`; table commands are actions for the palette (#14) |
 | Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | editor, aids | done | `aids::tests` (continue, end, outdent nested, off in code and front matter, setting off); `07-shots/01`–`04`, `08` (Persian), one undo step (`03`) |
 | GtkSourceView aids: auto-indent, Tab to a stop / indent lines, Shift+Tab, smart Backspace and Ctrl+Backspace, Alt+↑ ↓ move lines, Shift+Enter plain break | Enter, Tab, Shift+Tab, Backspace, Alt+↑ ↓ | editor (GtkSourceView) | editor, aids | done | `aids::tests`; `07-shots/04`, `09`–`11`; Alt+← → (move words), Ctrl+Shift+A/X (numbers), Ctrl+% (bracket) not ported |
-| Backlinks under the rendered note | — | render, core/backlinks | #11 | todo | |
+| Backlinks under the rendered note | — | render, core/backlinks | rendered, editor/reading | done | `rendered::tests::backlinks_…` (aliases, Persian, the lines); `11-shots/flow1.sh` `02` ("Linked from 2 notes", in a folder window as GTK), `03` (a click opens the note), `05` |
 | Spell checking, corrections and language on right-click | right-click a word, Shift+F10, Menu | spelling, style | editor/spelling (#18) | done | `editor::spelling::tests`, `style::tests::spell_checking_skips_code_addresses_and_persian`; `18-shots/flow1.sh` (code, addresses, front matter, tags skipped; Persian with a test `fa_IR`), `flow2.sh` (menu, correction is one undo step, Add to Dictionary, comments and strings in code), `flow3.sh` (no dictionary message) |
 
 ## Editing
@@ -116,13 +116,13 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Follow a link | Click | render, core/links, core/vault | #11 | todo | |
-| Tick a checkbox | Click | render | #11 | todo | |
-| Search for a #tag | Click | render | #11 | todo | |
+| Follow a link | Click | render, core/links, core/vault | editor, tabs/folder | done | `11-shots/flow1.sh` `04` (a wiki link, through the vault), `05` (an embed's box opens its note at the heading). Web links not clicked in flows |
+| Tick a checkbox | Click | render | editor | done | `11-shots/flow1.sh` `10`, `13b` |
+| Search for a #tag | Click | render | editor, tabs/folder | done | `11-shots/flow1.sh` `10c` |
 | Fold or unfold a callout | Click its title | render, paper | #11 | todo | |
 | Copy a code block | Click | render | #11 | todo | |
-| Edit the source | Double-click | render, window | #11 | todo | |
-| Embeds (`![[Note]]`, `![[Note#Heading]]`) | — | render, core/markdown | blocks (Live Preview), #11 | wip | Live Preview: bar, name and the note's paragraphs styled (`09-shots/08`); blocks inside it, and the rendered view: #11 |
+| Edit the source | Double-click | render, window | editor/reading | done | `11-shots/flow1.sh` `09` (caret where clicked) |
+| Embeds (`![[Note]]`, `![[Note#Heading]]`) | — | render, core/markdown | blocks, editor/reading | done | Found beside the note, else through the vault (`rendered::tests::embeds_and_pictures_…`); tables, formulas and pictures drawn inside (`11-shots/c0-opened`, `flow1.sh` `01`); two deep: its name only (as GTK). Checkboxes and inline formulas inside show as written |
 | Coloured code blocks | — | render (GtkSourceView) | #11 | todo | Live Preview: box and left to right done (`09-shots/08`); colours not yet (`syntax.rs` colours whole code files only) |
 
 ## Markdown and Live Preview
@@ -136,7 +136,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Callouts and quotes drawn (box, bar, title) | — | paper, core/style | blocks, markdown, editor | done | `09-shots/flow1.sh` `01` (callout box and bold title, quote bar, a Persian quote's bar on the right); `flow2.sh` `07` (caret in the callout: its source shows); gates in `09-shots/gates.jsonl` |
 | Checkboxes, bullets and rules drawn | — | paper, core/style | blocks, markdown, editor | done | `blocks::tests` (box on its brackets in either direction, hit-testing, the tick); `09-shots/flow2.sh` `02`–`05`: a click toggles, the caret stays, each toggle one undo step. A ticked Persian task reads left to right, as in GTK (`20-gtk-persian-tasks.png`) |
 | Tables drawn | — | paper, render, core/tables | blocks, editor | done | `blocks::tests::table_columns_…` (widths, column alignment, Persian cells to the right); `09-shots/01` (bold header, rules), `06` (caret in the table: source). Cells show formulas and pictures as written (#11) |
-| Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | blocks, editor | done | `blocks::tests::pictures_…` (720 px cap, `\|300`, `\|WxH`, shrunk in a row, web pictures not loaded, as GTK); `09-shots/01`, `08` (a block picture, a picture under its line). Loaded off the UI thread (GPUI's image loader); found beside the note only (vault: #13) |
+| Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | blocks, editor | done | `blocks::tests::pictures_…` (720 px cap, `\|300`, `\|WxH`, shrunk in a row, web pictures not loaded, as GTK); `09-shots/01`, `08` (a block picture, a picture under its line). Loaded off the UI thread (GPUI's image loader); found beside the note, else through the vault (`rendered::tests::embeds_and_pictures_…`, `11-shots/c0-opened`) |
 | Formulas (`$…$`, `$$…$$`) | — | math via core/math, paper | blocks, markdown, editor | done | `09-shots/01` (inline, its source squeezed to the drawing's width; a centred formula block), raised and lowered runs from `core/math` |
 | Mermaid flowcharts and state diagrams | — | flowchart, core/flowchart, core/state | diagrams/flowchart | done | `10-shots/flow1.sh` `01`–`04` (every shape and line, subgraphs, Persian labels) beside GTK's `20`, `21`, `23`; `flow2.sh` `11` (a wide chart shrunk to fit, a wrapped Persian label); `flow1.sh` `10` (the caret entering shows the source); `diagrams::tests`, `diagrams::flowchart::tests` |
 | Mermaid sequence diagrams | — | sequence, core/sequence | diagrams/sequence | done | `10-shots/flow1.sh` `02`–`03` (an actor, every arrow, notes, frames, numbers) beside GTK's `22`; `flow2.sh` `11` (Persian names) |
@@ -202,7 +202,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | Time to first frame, then quit | `NEVIS_BENCH=1`, `NEVIS_T0` | devhooks | #03 | todo | |
 | Timing runs | `NEVIS_BENCH=open\|type\|type-frames\|scroll\|idle` (`--features bench`) | devhooks | app/bench (#01) | todo | |
-| Open the 1 MB note rendered in timing runs | `NEVIS_BENCH_RENDERED` | devhooks | #03 | todo | |
+| Open the 1 MB note rendered in timing runs | `NEVIS_BENCH_RENDERED` | devhooks | devhooks | done | `11-shots/gates.py` (open and scroll rendered) |
 | Picture of the window, then quit | `NEVIS_SNAPSHOT=out.png` | devhooks | devhooks | done | `03-shots/run.sh` (headless gamescope only) |
 | Actions to run first | `NEVIS_ACTIONS=win.reading,…` | devhooks | #03 | todo | |
 | Type text and keys | `NEVIS_TYPE=text` (`{Tab}`, `{Enter}`, `{Line:N}`…) | devhooks | #03 | todo | |

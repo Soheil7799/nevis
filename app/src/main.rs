@@ -35,6 +35,7 @@ mod palette;
 mod prefs;
 mod prompt;
 mod quick_open;
+mod rendered;
 mod service;
 mod sidebar;
 mod syntax;

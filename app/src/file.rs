@@ -106,6 +106,8 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
+        // Left by an earlier run with the same process id (ids repeat in a sandbox's namespace).
+        fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).unwrap();
         dir
     }

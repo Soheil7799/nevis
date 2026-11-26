@@ -169,6 +169,17 @@ impl Styling {
         })
     }
 
+    /// What is hidden of the characters `span` (markup, fence lines), cut to it: sorted and
+    /// apart. The rendered view copies the text without it.
+    pub fn hidden_in(&self, span: Range<usize>) -> Vec<Range<usize>> {
+        merged(
+            overlapping(&self.hidden, span.clone())
+                .chain(overlapping(&self.fences, span.clone()))
+                .map(|r| r.start.max(span.start)..r.end.min(span.end))
+                .collect(),
+        )
+    }
+
     /// The character ranges of `kinds` inside `span` (characters of the note), cut to it.
     pub fn kinds_in(&self, kinds: &[Kind], span: Range<usize>) -> Vec<Range<usize>> {
         kinds
@@ -393,6 +404,25 @@ mod tests {
 
     const NOTE: &str =
         "# Hi **سلام** there\nplain *it* and `code` and [link](https://x.org) #tag ==mark==\n";
+
+    #[test]
+    fn the_rendered_view_hides_markup_on_every_line() {
+        let styled = Styling::parse(NOTE.to_owned(), crate::blocks::NOWHERE, true, 0);
+        let chars: Vec<char> = NOTE.chars().collect();
+        let shown = |span: Range<usize>| {
+            let mut out = String::new();
+            let mut at = span.start;
+            for r in styled.hidden_in(span.clone()) {
+                out.extend(&chars[at..r.start]);
+                at = r.end;
+            }
+            out.extend(&chars[at..span.end]);
+            out
+        };
+        assert_eq!(shown(0..chars.len()), "Hi سلام there\nplain it and code and link #tag mark\n");
+        // Cut to the span asked for.
+        assert_eq!(shown(5..15), "سلام t");
+    }
 
     #[test]
     fn hides_markup_off_the_lines_being_edited() {

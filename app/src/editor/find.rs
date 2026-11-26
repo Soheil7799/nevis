@@ -265,6 +265,8 @@ impl Editor {
     }
 
     fn show_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Find works on the source, as in GTK nevis.
+        self.set_reading(false, cx);
         let selected = self.selected_text();
         let query = self.find.query.clone();
         query.update(cx, |field, cx| {

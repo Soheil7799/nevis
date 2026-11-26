@@ -18,7 +18,7 @@ use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
 
 use crate::commands::{self, About, ShowHelp, ShowOutline, ShowPalette};
-use crate::editor::{self, Editor};
+use crate::editor::Editor;
 use crate::folder_search::FolderSearch;
 use crate::quick_open::QuickOpen as QuickOpenPopup;
 use crate::sidebar::Sidebar;
@@ -27,6 +27,7 @@ mod extras;
 mod folder;
 mod notes;
 pub mod outside;
+mod views;
 use crate::file::{self, Stamp};
 use crate::fonts;
 use crate::help::Help;
@@ -65,6 +66,10 @@ actions!(
         QuickOpen,
         /// Searches the text of the folder's notes.
         SearchFolder,
+        /// Switches the note between its rendered view and its source.
+        ToggleReading,
+        /// The note's source and its rendered view side by side, or the source alone.
+        SideBySide,
         /// Alt+1 … Alt+8: that tab; Alt+9: the last.
         Tab1,
         Tab2,
@@ -99,6 +104,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-o", OpenFolder, context),
         KeyBinding::new("ctrl-p", QuickOpen, context),
         KeyBinding::new("ctrl-shift-f", SearchFolder, context),
+        KeyBinding::new("ctrl-e", ToggleReading, context),
+        KeyBinding::new("ctrl-alt-e", SideBySide, context),
         KeyBinding::new("alt-1", Tab1, context),
         KeyBinding::new("alt-2", Tab2, context),
         KeyBinding::new("alt-3", Tab3, context),
@@ -132,10 +139,8 @@ struct Tab {
     /// version last written there.
     draft: Option<String>,
     drafted: Option<u64>,
-    /// GTK nevis's views (rendered, side by side), kept as the session had them until this
-    /// app has them (ticket 11).
-    reading: bool,
-    side_by_side: bool,
+    /// Side by side: the rendered half (`views.rs`). The rendered view alone is the editor's.
+    mirror: Option<views::Mirror>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -244,34 +249,25 @@ impl Tabs {
         cx: &mut Context<Self>,
     ) -> usize {
         let subscriptions = [
-            cx.subscribe_in(
-                &editor,
-                window,
-                |this, editor, event, window, cx| match event {
-                    editor::Event::Link {
-                        target,
-                        heading,
-                        new_tab,
-                    } => {
-                        let from = editor.read(cx).path().map(Path::to_owned);
-                        let link = (target.clone(), heading.clone(), *new_tab);
-                        this.follow_link(from, link, window, cx);
-                    }
-                    editor::Event::Tag(tag) => this.search_for(tag, window, cx),
-                    editor::Event::Close => this.remove(editor.entity_id(), window, cx),
-                },
-            ),
-            // Edits, caret moves and scrolls: the session (and drafts) are written soon.
-            cx.observe(&editor, |this, _, cx| this.store_soon(cx)),
+            cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
+                this.editor_event(editor, event, window, cx)
+            }),
+            // Edits, caret moves and scrolls: the session (and drafts) are written soon, the
+            // rendered half beside it follows.
+            cx.observe(&editor, |this, editor, cx| {
+                this.store_soon(cx);
+                this.follow_source(&editor, cx);
+            }),
         ];
+        let folder = self.folder.clone();
+        editor.update(cx, |e, _| e.set_window_folder(folder));
         let drafted = draft.as_ref().map(|_| editor.read(cx).version());
         editor.update(cx, |e, _| e.window_folder = self.folder.clone());
         self.tabs.push(Tab {
             editor,
             draft,
             drafted,
-            reading: false,
-            side_by_side: false,
+            mirror: None,
             _subscriptions: subscriptions,
         });
         self.store_soon(cx);
@@ -340,6 +336,9 @@ impl Tabs {
                         .is_some_and(|t| t.draft.is_none());
                 let place = positions::recall(&path.to_string_lossy());
                 if replace && let Some(editor) = self.current().cloned() {
+                    // shortcut: side by side ends when another note takes the tab; keep it
+                    // (a new rendered half) if that is missed.
+                    self.tabs[self.active].mirror = None;
                     editor.update(cx, |e, cx| {
                         e.open(path, None, window, cx);
                         if let Some((line, column)) = place {
@@ -402,8 +401,11 @@ impl Tabs {
         });
         let draft = unsaved.and(state.draft);
         let ix = self.add(editor, draft, window, cx);
-        self.tabs[ix].reading = state.reading;
-        self.tabs[ix].side_by_side = state.side_by_side;
+        let reading = state.reading && !state.side_by_side;
+        self.tabs[ix].editor.update(cx, |e, cx| e.set_reading(reading, cx));
+        if state.side_by_side {
+            self.set_side_by_side(ix, true, window, cx);
+        }
         true
     }
 
@@ -567,6 +569,7 @@ impl Tabs {
         let mut tabs = Vec::new();
         let mut kept = Vec::new();
         for tab in &mut self.tabs {
+            let side_by_side = tab.mirror.is_some();
             let editor = tab.editor.read(cx);
             update_draft(
                 (&mut tab.draft, &mut tab.drafted),
@@ -584,8 +587,8 @@ impl Tabs {
                     draft: tab.draft.clone(),
                     line,
                     column,
-                    reading: tab.reading,
-                    side_by_side: tab.side_by_side,
+                    reading: editor.is_reading(),
+                    side_by_side,
                 });
             }
         }
@@ -1185,6 +1188,8 @@ impl Render for Tabs {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder_dialog(w, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.quick_open(w, cx)))
             .on_action(cx.listener(|this, _: &SearchFolder, w, cx| this.search_folder(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleReading, w, cx| this.toggle_reading(w, cx)))
+            .on_action(cx.listener(|this, _: &SideBySide, w, cx| this.toggle_side_by_side(w, cx)))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.pick(1, w, cx)))
             .on_action(cx.listener(|this, _: &Tab2, w, cx| this.pick(2, w, cx)))
             .on_action(cx.listener(|this, _: &Tab3, w, cx| this.pick(3, w, cx)))
@@ -1221,7 +1226,7 @@ impl Render for Tabs {
                             .flex_1()
                             .min_w_0()
                             .role(Role::TabPanel)
-                            .children(self.current().cloned()),
+                            .children(self.page(cx)),
                     ),
             )
             .children(self.popup_view())

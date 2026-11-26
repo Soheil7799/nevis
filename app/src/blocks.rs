@@ -81,6 +81,8 @@ pub enum Paint {
     Tick(Bounds<Pixels>, Hsla),
     /// A line of text with its baseline row's top-left and height.
     Text(ShapedLine, Point<Pixels>, Pixels),
+    /// A paragraph wrapped to a width, with its top-left and row height.
+    Wrapped(Rc<WrappedLine>, Point<Pixels>, Pixels),
     Formula(Rc<Formula>, Point<Pixels>),
     Picture(Arc<RenderImage>, Bounds<Pixels>),
     /// A block drawn at this top-left corner, in a column this wide.
@@ -103,6 +105,7 @@ impl Paint {
                 tick.build().map(|path| window.paint_path(path, *color))
             }
             Paint::Text(line, origin, height) => line.paint(*origin, *height, TextAlign::Left, None, window, cx),
+            Paint::Wrapped(line, origin, height) => line.paint(*origin, *height, TextAlign::Left, None, window, cx),
             Paint::Formula(formula, origin) => formula.paint(*origin, window, cx),
             Paint::Picture(image, bounds) => {
                 window.paint_image(*bounds, *bounds, Default::default(), image.clone(), 0, false)
@@ -373,27 +376,53 @@ fn run(len: usize, font: Font, color: Hsla) -> TextRun {
     }
 }
 
-/// An embedded note as drawn: a bar, its name, its paragraphs.
+/// An embedded note as drawn: a bar, its name, its paragraphs and blocks.
 pub struct Embed {
     name: ShapedLine,
-    paras: Vec<(WrappedLine, Pixels, TextAlign)>,
+    paras: Vec<Part>,
+    /// Its text column's width.
+    inner: Pixels,
+}
+
+/// A paragraph of an embedded note (with its row height and alignment), or a block drawn whole.
+enum Part {
+    Text(WrappedLine, Pixels, TextAlign),
+    Drawing(Box<Drawing>),
 }
 
 impl Embed {
-    /// shortcut: its paragraphs styled as Live Preview styles them, but no blocks drawn in it;
-    /// show it as the rendered view does once that is ported (ticket 11).
-    fn new(title: &str, text: &str, room: Pixels, font_size: Pixels, theme: &Theme, window: &Window) -> Embed {
+    /// Its paragraphs styled as the rendered view shows them, its blocks drawn (tables,
+    /// formulas, pictures, the notes it embeds).
+    /// shortcut: nothing drawn over its text (checkboxes, inline formulas, rules show as
+    /// written); draw `marks` here too if that is missed.
+    #[allow(clippy::too_many_arguments, reason = "`make`'s, passed on")]
+    fn new(title: &str, text: &str, room: Pixels, font_size: Pixels, depth: u8, finder: &Finder, theme: &Theme, window: &Window) -> Embed {
         let link = hsla(theme.colors.link);
         let name = window
             .text_system()
             .shape_line(title.to_owned().into(), font_size, &[run(title.len(), body(theme, FontWeight::BOLD), link)], None);
         let mut styled = Styling::parse(text.to_owned(), NOWHERE, true, 0);
         styled.marks.clear();
+        let inner = (room - EMBED_INSET).max(px(40.));
         let mut first = 0;
+        // A block's lines after its first, which hold its drawing.
+        let mut skip_to = 0;
         let mut paras = Vec::new();
         for line in text.split('\n') {
-            let view = styled.view(line, first, &|_| usize::MAX);
+            let here = first;
             first += line.chars().count() + 1;
+            if here < skip_to {
+                continue;
+            }
+            if let Some((range, block)) = styled.block_at(here).filter(|(r, _)| r.start == here).cloned() {
+                let source: String = text.chars().skip(range.start).take(range.len()).collect();
+                if let Some(drawing) = make(block, &source, finder, inner, font_size, depth + 1, theme, window) {
+                    paras.push(Part::Drawing(Box::new(drawing)));
+                    skip_to = range.end;
+                    continue;
+                }
+            }
+            let view = styled.view(line, here, &|_| usize::MAX);
             if view.fence {
                 continue;
             }
@@ -401,18 +430,27 @@ impl Embed {
             let runs = editor::runs_for(&view, None, theme, true);
             let shaped = window
                 .text_system()
-                .shape_text(view.text.clone().into(), size, &runs, Some((room - EMBED_INSET).max(px(40.))), None)
+                .shape_text(view.text.clone().into(), size, &runs, Some(inner), None)
                 .ok()
                 .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
                 .unwrap_or_default();
-            paras.push((shaped, row_height(size), line_align(&view.text)));
+            paras.push(Part::Text(shaped, row_height(size), line_align(&view.text)));
         }
-        Embed { name, paras }
+        Embed { name, paras, inner }
     }
 
     fn height(&self) -> Pixels {
         let name = self.name.ascent + self.name.descent;
-        name + NAME_GAP + self.paras.iter().map(|(line, h, _)| line.size(*h).height).sum::<Pixels>()
+        name + NAME_GAP + self.paras.iter().map(|part| part.height(self.inner)).sum::<Pixels>()
+    }
+}
+
+impl Part {
+    fn height(&self, room: Pixels) -> Pixels {
+        match self {
+            Part::Text(line, h, _) => line.size(*h).height,
+            Part::Drawing(drawing) => drawing.size(room).height + ABOVE + BELOW,
+        }
     }
 }
 
@@ -461,10 +499,15 @@ impl Drawing {
                 let name_height = embed.name.ascent + embed.name.descent;
                 embed.name.paint(point(left, origin.y), name_height, TextAlign::Left, None, window, cx)?;
                 let mut y = origin.y + name_height + NAME_GAP;
-                let width = room - EMBED_INSET;
-                for (line, height, align) in &embed.paras {
-                    let h = line.size(*height).height;
-                    line.paint(point(left, y), *height, *align, Some(Bounds::new(point(left, y), size(width, h))), window, cx)?;
+                let width = embed.inner;
+                for part in &embed.paras {
+                    let h = part.height(width);
+                    match part {
+                        Part::Text(line, height, align) => {
+                            line.paint(point(left, y), *height, *align, Some(Bounds::new(point(left, y), size(width, h))), window, cx)?
+                        }
+                        Part::Drawing(drawing) => drawing.paint(point(left, y + ABOVE), width, window, cx)?,
+                    }
                     y += h;
                 }
                 Ok(())
@@ -473,11 +516,11 @@ impl Drawing {
     }
 }
 
-/// The local file a picture's or an embed's `target` names: beside the note (`folder`).
-/// shortcut: not looked for through the vault as GTK nevis does; upgrade with the folder
-/// sidebar (ticket 13).
-fn local(target: &str, folder: &Path) -> Option<std::path::PathBuf> {
-    (!links::has_scheme(target)).then(|| folder.join(links::decode(target)))
+/// What drawing a block needs from outside: the file a link's target names (`Editor::find`:
+/// beside the note, else in its vault), and the pictures loaded so far.
+pub struct Finder<'a> {
+    pub find: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+    pub picture: &'a dyn Fn(&Path) -> Option<Arc<RenderImage>>,
 }
 
 /// The size asked for a picture: its width, and maybe its height.
@@ -485,7 +528,7 @@ pub type Asked = Option<(i32, Option<i32>)>;
 
 /// A picture's file and the size asked for (Obsidian's `|300`, `|300x200`), from its Markdown
 /// (`![…](…)`, `![[…]]`); none for one on the web, as GTK nevis.
-pub fn picture_source(source: &str, folder: &Path) -> Option<(std::path::PathBuf, Asked)> {
+pub fn picture_source(source: &str, find: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> Option<(std::path::PathBuf, Asked)> {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let (mut url, mut alt) = (None, String::new());
     for (event, _) in events(source) {
@@ -496,7 +539,11 @@ pub fn picture_source(source: &str, folder: &Path) -> Option<(std::path::PathBuf
             _ => {}
         }
     }
-    Some((local(&url?, folder)?, caption_and_size(&alt).1))
+    let url = url?;
+    if links::has_scheme(&url) {
+        return None;
+    }
+    Some((find(&links::decode(&url))?, caption_and_size(&alt).1))
 }
 
 /// How big a picture `pixels` big is shown: at most 720 px wide unless a size is given, keeping
@@ -519,9 +566,11 @@ pub fn row(pictures: &[Size<Pixels>], room: Pixels) -> Vec<Size<Pixels>> {
     pictures.iter().map(|s| size(s.width * shrink, s.height * shrink)).collect()
 }
 
-/// A block that is not a picture (pictures load in the background: `Editor::picture`), made
-/// from its Markdown `source`; `None` when it can't be drawn, and then it shows as written.
-pub fn make(block: Block, source: &str, folder: &Path, room: Pixels, font_size: Pixels, theme: &Theme, window: &Window) -> Option<Drawing> {
+/// A block made from its Markdown `source`, a picture only once loaded (`Finder::picture`);
+/// `None` when it can't be drawn, and then it shows as written. `depth`: how many embedded notes
+/// deep it is (as in GTK nevis, a note embedded two deep shows its name only).
+#[allow(clippy::too_many_arguments, reason = "all of it needed, at two call sites")]
+pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size: Pixels, depth: u8, theme: &Theme, window: &Window) -> Option<Drawing> {
     match block {
         Block::Table => Table::new(source, font_size, theme, window).map(|t| Drawing::Table(t, theme.clone())),
         Block::Math => {
@@ -529,29 +578,41 @@ pub fn make(block: Block, source: &str, folder: &Path, room: Pixels, font_size: 
             Some(Drawing::Math(Formula::new(latex, false, font_size * 1.15, hsla(theme.colors.text), window)))
         }
         Block::Embed => {
-            let (title, text) = embedded(source, folder)?;
-            Some(Drawing::Embed(Embed::new(&title, &text, room, font_size, theme, window), theme.clone()))
+            let (title, text) = embedded(source, finder.find)?;
+            let text = if depth < 2 { text } else { String::new() };
+            Some(Drawing::Embed(Embed::new(&title, &text, room, font_size, depth, finder, theme, window), theme.clone()))
+        }
+        Block::Image => {
+            let (path, asked) = picture_source(source, finder.find)?;
+            let image = (finder.picture)(&path)?;
+            let s = image.size(0);
+            let pixels = Size { width: s.width.0 as f32, height: s.height.0 as f32 };
+            Some(Drawing::Picture(image, picture_size(pixels, asked)))
         }
         Block::Chart => crate::diagrams::make(source, room, font_size, theme, window).map(Drawing::Diagram),
-        Block::Image => None,
     }
+}
+
+/// The link an embed (`![[Note]]`, `![](Note.md)`) is made of, as written.
+pub fn embed_url(source: &str) -> Option<String> {
+    use pulldown_cmark::{Event, Tag};
+    events(source).find_map(|(event, _)| match event {
+        Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.to_string()),
+        _ => None,
+    })
 }
 
 /// The note an embed (`![[Note]]`, `![[Note#Heading]]`, `![](Note.md)`) shows: its title (its
 /// name, and the heading) and its text (that part of it); none when it isn't a note there.
 /// shortcut: read on the UI thread, once per drawing (notes are small); move it to the
 /// background if a slow disk shows.
-fn embedded(source: &str, folder: &Path) -> Option<(String, String)> {
-    use pulldown_cmark::{Event, Tag};
-    let url = events(source).find_map(|(event, _)| match event {
-        Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.to_string()),
-        _ => None,
-    })?;
-    let target = links::split(&url);
-    let mut path = local(&target.path, folder)?;
-    if path.extension().is_none() {
-        path.set_extension("md");
+fn embedded(source: &str, find: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> Option<(String, String)> {
+    let url = embed_url(source)?;
+    if links::has_scheme(&url) {
+        return None;
     }
+    let target = links::split(&url);
+    let path = find(&target.path)?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
         return None;
     }
@@ -786,9 +847,10 @@ mod tests {
         let shrunk = row(&[size(px(300.), px(100.)), size(px(300.), px(200.))], px(308.));
         assert_eq!(shrunk, [size(px(150.), px(50.)), size(px(150.), px(100.))]);
         let folder = Path::new("/notes");
-        let (path, asked) = picture_source("![[cat.png|300]]", folder).unwrap();
+        let beside = |target: &str| Some(folder.join(target));
+        let (path, asked) = picture_source("![[cat.png|300]]", &beside).unwrap();
         assert_eq!((path, asked), (folder.join("cat.png"), Some((300, None))));
-        assert_eq!(picture_source("![a|20x30](my%20cat.png)", folder).unwrap(), (folder.join("my cat.png"), Some((20, Some(30)))));
-        assert_eq!(picture_source("![](https://x.org/cat.png)", folder), None);
+        assert_eq!(picture_source("![a|20x30](my%20cat.png)", &beside).unwrap(), (folder.join("my cat.png"), Some((20, Some(30)))));
+        assert_eq!(picture_source("![](https://x.org/cat.png)", &beside), None);
     }
 }

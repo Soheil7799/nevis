@@ -40,6 +40,7 @@ impl Tabs {
             tab.editor.update(cx, |e, _| e.window_folder = Some(folder.clone()));
         }
         self.folder = Some(folder);
+        self.tell_folder(cx);
         self.sidebar = Some((sidebar, subscription));
         self.sidebar_shown = true;
         self.store_soon(cx);

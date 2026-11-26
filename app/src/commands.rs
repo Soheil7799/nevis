@@ -133,6 +133,8 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("commands::About", "About nevis", Help),
     ("commands::ShowOutline", "Go to a heading", View),
     ("tabs::ToggleSidebar", "Folder sidebar", View),
+    ("tabs::ToggleReading", "Rendered view ⇄ source", View),
+    ("tabs::SideBySide", "Source and rendered side by side", View),
     ("editor::ToggleLineNumbers", "Line numbers", View),
     ("spelling::ToggleSpellCheck", "Check spelling", View),
     ("editor::Undo", "Undo", Edit),

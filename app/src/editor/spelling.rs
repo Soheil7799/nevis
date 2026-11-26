@@ -292,7 +292,7 @@ impl Editor {
     /// The wavy underlines of the misspelled words in view, from the last layout. Drawn here
     /// rather than by GPUI's text runs, whose decorations go wrong in right-to-left text.
     pub(super) fn squiggles(&self) -> Vec<(Point<Pixels>, Pixels, UnderlineStyle)> {
-        if !self.spell.on || self.spell.dictionaries.is_none() {
+        if !self.spell.on || self.spell.dictionaries.is_none() || self.reading.on {
             return Vec::new();
         }
         let style = UnderlineStyle { color: Some(hsla(self.theme.colors.error)), thickness: px(1.), wavy: true };
@@ -314,7 +314,8 @@ impl Editor {
 
     /// After a layout: checks what is in view and around it that isn't yet, off the UI thread.
     pub(super) fn check_spelling(&mut self, cx: &mut Context<Self>) {
-        if !self.spell.on {
+        // The rendered view is read, not written: no spelling marked there (as GTK nevis).
+        if !self.spell.on || self.reading.on {
             return;
         }
         if self.spell.menu.as_ref().is_some_and(|m| m.version != self.version) {
