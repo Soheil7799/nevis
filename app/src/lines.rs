@@ -128,11 +128,9 @@ impl Lines {
         let local = index - para.start;
         let row_end = para.row_starts.get(r + 1).copied().unwrap_or(para.len);
         let x = if local >= row_end {
-            match row.cells.iter().max_by_key(|c| c.index) {
-                Some(c) if c.rtl => c.left,
-                Some(c) => c.right,
-                None => px(0.),
-            }
+            // nevis: at the paragraph's end the caret sits at the end of its direction (Pango's
+            // strong cursor), even after a run of the other direction ("note سلام|").
+            if para.align == TextAlign::Right { px(0.) } else { row.width }
         } else {
             match row
                 .cells
@@ -152,6 +150,15 @@ impl Lines {
             x
         };
         point(self.row_left(para, row) + x, y)
+    }
+
+    /// The start and end of the wrapped row holding byte `index` (the end is the next row's
+    /// start).
+    pub fn row_range(&self, index: usize) -> (usize, usize) {
+        let (p, r, _) = self.locate(index);
+        let para = &self.paras[p];
+        let end = para.row_starts.get(r + 1).copied().unwrap_or(para.len);
+        (para.start + para.row_starts[r], para.start + end)
     }
 
     /// The byte boundary nearest to `p`, clamped to the text.

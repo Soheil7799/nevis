@@ -5,7 +5,10 @@
 //! - `NEVIS_SNAPSHOT=out.png`: a picture of the window after its first paint (after `NEVIS_WAIT`,
 //!   default 500 ms, then `NEVIS_SETTLE`, default 300 ms, as GTK nevis), then quit.
 //! - `NEVIS_CONTROL=/path/cmds`: every 300 ms, if that file exists, its lines are run in order
-//!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`.
+//!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
+//!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
+//!   `type:<text>` (a key per character), `click:x,y[,count[,shift]]`, `drag:x1,y1,x2,y2`,
+//!   `middle:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is negative).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
@@ -70,6 +73,9 @@ pub fn start(cx: &mut App) {
                             let file = PathBuf::from(file);
                             cx.background_spawn(async move { snap(&file) }).await
                         }
+                        (command, args) if cfg!(debug_assertions) => {
+                            cx.update(|cx| input(command, args, cx))
+                        }
                         _ => Err("not a command (quit, snap:<file.png>)".to_owned()),
                     };
                     if let Err(err) = result {
@@ -80,6 +86,89 @@ pub fn start(cx: &mut App) {
         })
         .detach();
     }
+}
+
+/// A control line's input, given to the first window.
+fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
+    use gpui::{
+        Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        PlatformInput, point, px,
+    };
+    let window = *cx.windows().first().ok_or("no window")?;
+    let numbers: Vec<f32> = args.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    let at = |i: usize| point(px(numbers[i]), px(numbers[i + 1]));
+    let click = |position, button, click_count, shift| {
+        let modifiers = Modifiers {
+            shift,
+            ..Default::default()
+        };
+        [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            }),
+        ]
+    };
+    let mut keys = Vec::new();
+    let mut events = Vec::new();
+    match command {
+        "keys" => keys.extend(args.split_whitespace().map(str::to_owned)),
+        "type" => keys.extend(args.chars().map(|c| match c {
+            ' ' => "space".to_owned(),
+            '\t' => "tab".to_owned(),
+            c => c.to_string(),
+        })),
+        "click" | "middle" if numbers.len() >= 2 => {
+            let button = if command == "middle" { MouseButton::Middle } else { MouseButton::Left };
+            let count = numbers.get(2).map_or(1, |&n| n as usize);
+            events.extend(click(at(0), button, count, numbers.get(3) == Some(&1.)));
+        }
+        "scroll" if numbers.len() >= 3 => {
+            events.push(PlatformInput::Scroll(gpui::ScrollEvent {
+                position: at(0),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(numbers[2]))),
+                ..Default::default()
+            }));
+        }
+        "drag" if numbers.len() >= 4 => {
+            let [down, up] = click(at(0), MouseButton::Left, 1, false);
+            events.push(down);
+            for step in 1..=10 {
+                let t = step as f32 / 10.;
+                events.push(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at(0) + (at(2) - at(0)) * t,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }));
+            }
+            events.push(match up {
+                PlatformInput::MouseUp(e) => PlatformInput::MouseUp(MouseUpEvent { position: at(2), ..e }),
+                other => other,
+            });
+        }
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, scroll)".to_owned()),
+    }
+    window
+        .update(cx, move |_, window, cx| {
+            for key in &keys {
+                let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).map_err(|e| format!("{key}: {e}"))?;
+                window.dispatch_keystroke(keystroke, cx);
+            }
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?
 }
 
 /// A picture of gamescope's screen (the window, alone in it), once it is written. Blocks: run

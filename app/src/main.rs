@@ -7,10 +7,13 @@ mod bench;
 mod bidi;
 mod devhooks;
 mod editor;
+mod file;
 mod fonts;
+mod history;
 mod lines;
 mod markdown;
 mod theme;
+mod words;
 
 use std::path::PathBuf;
 
@@ -29,8 +32,11 @@ fn main() {
         eprintln!("usage: nevis-gpui <file>");
         std::process::exit(2);
     };
+    // Taken before reading, so a change made meanwhile is noticed, never missed.
+    let disk = file::stamp(&path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
+        // A new note: created by the first save.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => {
             eprintln!("nevis-gpui: {}: {err}", path.display());
@@ -43,7 +49,31 @@ fn main() {
         devhooks::start(cx);
         editor::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Asks about unsaved changes first (never while a question is on screen).
+        // Deferred: the key's window is still being updated while its action runs.
+        cx.on_action(|_: &Quit, cx| {
+            cx.defer(|cx| {
+                let windows: Vec<_> = cx
+                    .windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<editor::Editor>())
+                    .collect();
+                let mut may_quit = true;
+                for window in windows {
+                    match window.update(cx, |editor, window, cx| editor.may_leave(true, window, cx)) {
+                        Ok(may_leave) => may_quit &= may_leave,
+                        // Never quit past unsaved text that couldn't be asked about.
+                        Err(err) => {
+                            eprintln!("nevis-gpui: not quitting: {err}");
+                            may_quit = false;
+                        }
+                    }
+                }
+                if may_quit {
+                    cx.quit();
+                }
+            });
+        });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -75,9 +105,15 @@ fn main() {
             options
         };
         let opened = cx.open_window(options, |window, cx| {
-            let editor = cx.new(|cx| editor::Editor::new(path, &text, cx));
+            let editor = cx.new(|cx| editor::Editor::new(path, &text, disk, window, cx));
             let focus = editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
+            let asked = editor.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                asked
+                    .update(cx, |editor, cx| editor.may_leave(false, window, cx))
+                    .unwrap_or(true)
+            });
             editor
         });
         if let Err(err) = opened {

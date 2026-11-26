@@ -23,8 +23,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Open a folder | Ctrl+Shift+O | window, sidebar | #13 | todo | |
 | Go to a file, heading or #tag (quick open) | Ctrl+P | switcher | #13 | todo | |
 | Search in the folder | Ctrl+Shift+F | search | #13 | todo | |
-| Save | Ctrl+S | editor | #04 | todo | |
-| Save as | Ctrl+Shift+S | editor | #04 | todo | |
+| Save | Ctrl+S | editor | editor, file | done | `file::tests` (atomic, mode kept, symlink, failure leaves the note); `04-shots/flow1.sh`, `flow2.sh` (new file, error shown in `24-…png`, save on quit) |
+| Save as | Ctrl+Shift+S | editor | editor | wip | code only: the portal file dialog was not opened (gamescope has none) |
 | Export as PDF | Ctrl+Shift+E | print | #19 | todo | |
 | Export as HTML | palette: `win.export-html` | html | #19 | todo | |
 | Print | Ctrl+Alt+P | print | #19 | todo | |
@@ -33,7 +33,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Note history: go back to an earlier version | palette: `win.history` | history, picker | #20 | todo | |
 | Close window | Ctrl+Shift+W | window | #12 | todo | |
 | Quit, keeping every tab | Ctrl+Q | main, window, core/session | #12 | todo | |
-| Warn when the file changed on disk | — | editor | #04 | todo | |
+| Warn when the file changed on disk | — | editor | editor, file | done | `file::tests`; `04-shots/flow2.sh`: quiet reload when unmodified (`20`), Keep Mine / Reload (`21`, `22`), Overwrite on save (`23`), deleted noted in the title |
 
 ## Tabs
 
@@ -102,13 +102,13 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Undo / redo | Ctrl+Z / Shift+Ctrl+Z | editor | #04 | todo | |
-| Select all | Ctrl+A | editor | #04 | todo | |
-| Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V | editor | #04 | todo | |
+| Undo / redo | Ctrl+Z / Shift+Ctrl+Z | editor | editor, history | done | `history::tests` (GTK word grouping, Persian, Backspace/Delete, saved point); `04-shots/07`–`10` |
+| Select all | Ctrl+A | editor | editor | wip | bound; not driven in a flow yet |
+| Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V | editor | editor | wip | bound, plus Shift+Delete/Ctrl+Insert/Shift+Insert and middle-click primary; in gamescope Ctrl+X cuts but Ctrl+V and middle-click paste nothing (no clipboard there?), `flow4.sh`, `38`; check on the desktop |
 | Emoji | Ctrl+. | editor (GTK built-in) | #04 | todo | |
-| Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | #04 | todo | |
-| Input methods (IME) | — | editor | #04 | todo | |
-| Persian and right-to-left text: direction per paragraph | — | editor, render | #04 | todo | |
+| Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | editor, words | done | `words::tests` (ZWNJ words); `04-shots/01`–`06` (double/triple click, drag, shift-click, Ctrl+← in RTL), `31`–`39` (wheel, Page Up/Down, Ctrl+Home/End, Home/End of a wrapped row, ↓ keeps x) |
+| Input methods (IME) | — | editor | editor | wip | composition is one undo step in code; no real input method used yet |
+| Persian and right-to-left text: direction per paragraph | — | editor, render | editor, lines, bidi | wip | `04-shots/01`–`11`; open bug: digits at the start of an RTL line are not drawn (cosmic-text 0.19, `bidi::leading_digits`, ignored test) |
 | Syntax highlighting of code files | — | editor (GtkSourceView) | #06 | todo | |
 
 ## Rendered view

@@ -15,27 +15,35 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use futures::StreamExt;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ScrollEvent, Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    PromptLevel, ScrollEvent, Style, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use notify::Watcher;
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bench::Bench;
+use crate::file::{self, Disk, Stamp};
+use crate::history::History;
 use crate::lines::Lines;
 use crate::markdown::{self, Look, View};
 use crate::theme::{Theme, hsla};
-use crate::{bidi, fonts};
+use crate::{bidi, fonts, words};
 
 actions!(
     editor,
     [
         Backspace,
         Delete,
+        /// Deletes from the caret to the start of the word before it.
+        DeleteWordBack,
+        /// Deletes from the caret to the end of the word after it.
+        DeleteWordForward,
         Left,
         Right,
         Up,
@@ -44,14 +52,39 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        /// One word left or right on screen (forward in a right-to-left paragraph).
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        /// To the start or end of the paragraph, or of the one before or after.
+        ParagraphUp,
+        ParagraphDown,
+        /// To the start or end of the wrapped row.
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        /// To the start or end of the note.
+        NoteStart,
+        NoteEnd,
+        SelectNoteStart,
+        SelectNoteEnd,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectAll,
         Enter,
+        Tab,
+        Undo,
+        Redo,
         Copy,
         Cut,
         Paste,
         Save,
+        /// Saves under a new name, asked for in the file dialog.
+        SaveAs,
     ]
 );
 
@@ -59,7 +92,10 @@ pub fn bind_keys(cx: &mut App) {
     let context = Some("Editor");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("shift-backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("ctrl-backspace", DeleteWordBack, context),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, context),
         KeyBinding::new("left", Left, context),
         KeyBinding::new("right", Right, context),
         KeyBinding::new("up", Up, context),
@@ -68,14 +104,37 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, context),
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("ctrl-left", WordLeft, context),
+        KeyBinding::new("ctrl-right", WordRight, context),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+        KeyBinding::new("ctrl-up", ParagraphUp, context),
+        KeyBinding::new("ctrl-down", ParagraphDown, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("ctrl-home", NoteStart, context),
+        KeyBinding::new("ctrl-end", NoteEnd, context),
+        KeyBinding::new("ctrl-shift-home", SelectNoteStart, context),
+        KeyBinding::new("ctrl-shift-end", SelectNoteEnd, context),
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
+        KeyBinding::new("shift-pageup", SelectPageUp, context),
+        KeyBinding::new("shift-pagedown", SelectPageDown, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
         KeyBinding::new("enter", Enter, context),
+        KeyBinding::new("tab", Tab, context),
+        KeyBinding::new("ctrl-z", Undo, context),
+        KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-c", Copy, context),
+        KeyBinding::new("ctrl-insert", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
+        KeyBinding::new("shift-delete", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
+        KeyBinding::new("shift-insert", Paste, context),
         KeyBinding::new("ctrl-s", Save, context),
+        KeyBinding::new("ctrl-shift-s", SaveAs, context),
     ]);
 }
 
@@ -119,6 +178,13 @@ pub struct Editor {
     pub sel: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    /// An IME composition under way: where it started, the text it replaced and the selection
+    /// before it, so the committed text is one undo step.
+    compose: Option<(usize, String, Range<usize>)>,
+    history: History,
+    /// The x that ↑ ↓ and Page Up/Down keep, until another move.
+    goal_x: Option<Pixels>,
+    keep_goal: bool,
     /// The paragraph at the top of the view and how far it is scrolled up past the top.
     top_line: usize,
     top_offset: Pixels,
@@ -126,12 +192,18 @@ pub struct Editor {
     pub pending_scroll: Pixels,
     /// Scroll so the caret shows on the next layout.
     reveal: bool,
+    /// Page Up/Down: the screen point the caret goes to once the page has scrolled, and whether
+    /// it selects, and whether it goes down.
+    page_caret: Option<(Point<Pixels>, bool, bool)>,
+    view_height: Pixels,
     /// Wrapped height of each paragraph with its markup hidden, at `heights_width`.
     heights: Vec<Option<Pixels>>,
     heights_width: Pixels,
     shown: Vec<Shown>,
     text_left: Pixels,
     selecting: bool,
+    /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
+    drag: (usize, Range<usize>),
     pub bench: Option<Bench>,
     dev_input_done: bool,
     /// Text size in pixels: the settings' points, at 96 dpi as GTK's.
@@ -139,36 +211,69 @@ pub struct Editor {
     theme: Theme,
     /// Markdown is in Live Preview, in the text font; anything else is source, in the code font.
     markdown: bool,
+    /// The file as last loaded or saved (`None`: not on disk yet).
+    disk: Option<Stamp>,
+    /// The user kept their version over a newer one on disk: not asked again until a save.
+    kept_mine: bool,
+    /// A question is on screen.
+    asking: bool,
+    /// Shown after the name in the title ("new file", "deleted on disk").
+    note: Option<&'static str>,
+    title: String,
+    _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
     _theme_changed: Subscription,
 }
 
+fn is_markdown(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e, "md" | "markdown" | "mdown" | "mkd" | "mkdn"))
+}
+
 impl Editor {
-    pub fn new(path: PathBuf, text: &str, cx: &mut Context<Self>) -> Self {
+    /// `disk`: the file's stamp, taken before `text` was read from it.
+    pub fn new(
+        path: PathBuf,
+        text: &str,
+        disk: Option<Stamp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let rope = Rope::from_str(text);
         let lines = rope.len_lines();
-        Editor {
+        let mut editor = Editor {
             focus: cx.focus_handle(),
             rope,
             sel: 0..0,
             reversed: false,
             marked: None,
+            compose: None,
+            history: History::new(),
+            goal_x: None,
+            keep_goal: false,
             top_line: 0,
             top_offset: px(0.),
             pending_scroll: px(0.),
             reveal: false,
+            page_caret: None,
+            view_height: px(0.),
             heights: vec![None; lines],
             heights_width: px(0.),
             shown: Vec::new(),
             text_left: px(0.),
             selecting: false,
+            drag: (1, 0..0),
             bench: Bench::from_env(),
             dev_input_done: false,
             font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
             theme: cx.global::<Theme>().clone(),
-            markdown: path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e, "md" | "markdown" | "mdown" | "mkd" | "mkdn")),
+            markdown: is_markdown(&path),
+            disk,
+            kept_mine: false,
+            asking: false,
+            note: disk.is_none().then_some("new file"),
+            title: String::new(),
+            _watch: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
                 // The fonts may have changed with it.
@@ -176,8 +281,54 @@ impl Editor {
                 cx.notify();
             }),
             path,
-        }
-        .with_dev_selection()
+        };
+        editor.watch(window, cx);
+        editor.with_dev_selection()
+    }
+
+    /// Follows the file's folder (a file is often replaced by a rename, which a watch on the
+    /// file itself would lose), and looks at the file 200 ms after the last change there.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._watch = None;
+        let target = file::target(&self.path);
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+            return;
+        };
+        let name = name.to_owned();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|e| {
+                !matches!(e.kind, notify::EventKind::Access(_))
+                    && e.paths.iter().any(|p| p.file_name() == Some(&name))
+            }) {
+                // The receiver is gone only with the editor.
+                tx.unbounded_send(()).ok();
+            }
+        });
+        let watcher = watcher.and_then(|mut w| w.watch(dir, notify::RecursiveMode::NonRecursive).map(|()| w));
+        let watcher = match watcher {
+            Ok(watcher) => watcher,
+            Err(err) => {
+                eprintln!("nevis-gpui: {} not followed: {err}", dir.display());
+                return;
+            }
+        };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while rx.next().await.is_some() {
+                // Programs often write a file in several steps; look once they are done.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                while rx.try_recv().is_ok() {}
+                if this
+                    .update_in(cx, |editor, window, cx| editor.check_disk(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._watch = Some((watcher, task));
     }
 
     /// `NEVIS_SELECT=a-b` (debug builds, for screenshots): start with bytes a..b selected (the
@@ -214,7 +365,7 @@ impl Editor {
         if let Ok(text) = std::env::var("NEVIS_TYPE") {
             for ch in text.chars() {
                 let mut buf = [0; 4];
-                self.replace(self.sel.clone(), ch.encode_utf8(&mut buf));
+                self.apply(self.sel.clone(), ch.encode_utf8(&mut buf), true);
             }
             cx.notify();
         }
@@ -311,27 +462,70 @@ impl Editor {
         self.reveal = true;
     }
 
+    /// Replaces `range` with `text` as an undo step, or as part of the last one when `single`
+    /// (one character typed or deleted by a key).
+    pub fn apply(&mut self, range: Range<usize>, text: &str, single: bool) {
+        let len = self.rope.len_bytes();
+        let range = range.start.min(len)..range.end.min(len).max(range.start.min(len));
+        let old = self.rope.byte_slice(range.clone()).to_string();
+        self.history
+            .record(range.start, old, text.to_owned(), self.sel.clone(), single);
+        self.replace(range, text);
+    }
+
+    /// A caret move: ends the undo step and, unless it is ↑ ↓, forgets the goal x.
+    fn moved(&mut self) {
+        self.history.seal();
+        if !std::mem::take(&mut self.keep_goal) {
+            self.goal_x = None;
+        }
+        self.reveal = true;
+    }
+
     /// Puts the caret at `offset` and shows it.
     pub fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        let offset = offset.min(self.rope.len_bytes());
-        self.sel = offset..offset;
-        self.reversed = false;
-        self.reveal = true;
+        self.place(offset, false);
         cx.notify();
     }
 
-    fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+    /// The caret to `offset`, the selection running from its other end when `select`.
+    fn place(&mut self, offset: usize, select: bool) {
         let offset = offset.min(self.rope.len_bytes());
-        if self.reversed {
-            self.sel.start = offset;
+        if !select {
+            self.sel = offset..offset;
+            self.reversed = false;
         } else {
-            self.sel.end = offset;
+            if self.reversed {
+                self.sel.start = offset;
+            } else {
+                self.sel.end = offset;
+            }
+            if self.sel.end < self.sel.start {
+                self.reversed = !self.reversed;
+                self.sel = self.sel.end..self.sel.start;
+            }
         }
-        if self.sel.end < self.sel.start {
-            self.reversed = !self.reversed;
-            self.sel = self.sel.end..self.sel.start;
+        self.moved();
+    }
+
+    fn move_or_select(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        if select {
+            self.select_to(offset, cx);
+            self.own_primary(cx);
+        } else {
+            self.move_to(offset, cx);
         }
-        self.reveal = true;
+    }
+
+    /// The selection becomes the primary selection (middle-click pastes it), as in GTK.
+    fn own_primary(&self, cx: &mut Context<Self>) {
+        if !self.sel.is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(self.selected_text()));
+        }
+    }
+
+    fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.place(offset, true);
         cx.notify();
     }
 
@@ -339,10 +533,10 @@ impl Editor {
         bidi::first_strong_rtl(&self.line_text(self.rope.byte_to_line(self.cursor())))
     }
 
-    /// The offset one visual row up (`-1`) or down (`1`) from the caret, keeping its x.
-    /// shortcut: the x isn't remembered across several moves; keep a goal x when it matters.
-    fn vertical(&self, dir: i32) -> usize {
+    /// The offset one visual row up (`-1`) or down (`1`) from the caret, at the goal x.
+    fn vertical(&mut self, dir: i32) -> usize {
         let caret = self.cursor();
+        self.keep_goal = true;
         let Some((at, line_height)) = self.caret_point(caret) else {
             // The caret is scrolled out of view: move by paragraph.
             let ix = self.rope.byte_to_line(caret);
@@ -354,7 +548,8 @@ impl Editor {
         } else {
             at.y + line_height + px(1.)
         };
-        self.index_at(point(at.x, y))
+        let x = *self.goal_x.get_or_insert(at.x);
+        self.index_at(point(x, y))
     }
 
     /// The caret's top-left corner on screen and its row's height, when it is laid out.
@@ -467,7 +662,7 @@ impl Editor {
     }
 
     /// Lays out the paragraphs in view inside `bounds`; returns what to paint.
-    fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Painted {
+    fn layout(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Painted {
         if let Some(bench) = self.bench.as_mut() {
             bench.layout_started = Some(std::time::Instant::now());
         }
@@ -481,6 +676,7 @@ impl Editor {
         let caret_line = self.rope.byte_to_line(caret);
         let view_top = bounds.top() + PAD;
         let view_height = bounds.size.height - PAD;
+        self.view_height = view_height;
         self.top_offset += std::mem::take(&mut self.pending_scroll);
         self.normalize(caret_line, width, window);
 
@@ -570,6 +766,20 @@ impl Editor {
             ix += 1;
         }
         self.shown = shown;
+        // Page Up/Down: the caret goes where the page has scrolled to (its paragraph shows its
+        // markup from the next frame on).
+        if let Some((at, select, down)) = self.page_caret.take() {
+            let before = self.cursor();
+            let mut to = self.index_at(at);
+            if to == before {
+                to = if down { self.rope.len_bytes() } else { 0 };
+            }
+            self.keep_goal = true;
+            self.place(to, select);
+            self.reveal = false;
+            cx.notify();
+        }
+        let caret = self.cursor();
 
         let selection_color = hsla(self.theme.colors.selection);
         let mut selection = Vec::new();
@@ -594,7 +804,12 @@ impl Editor {
             .is_empty()
             .then(|| self.caret_point(caret))
             .flatten()
-            .map(|(at, h)| fill(Bounds::new(at, size(px(2.), h)), hsla(self.theme.colors.accent)));
+            .map(|(at, h)| {
+                // On the side the text runs to, so it never hides a thin letter (an alef at the
+                // end of a Persian paragraph).
+                let x = if self.caret_rtl() { at.x - px(2.) } else { at.x };
+                fill(Bounds::new(point(x, at.y), size(px(2.), h)), hsla(self.theme.colors.accent))
+            });
         Painted {
             lines: paint,
             selection,
@@ -608,16 +823,241 @@ impl Editor {
         cx.notify();
     }
 
-    fn save(&mut self, _: &Save, _: &mut Window, _: &mut Context<Self>) {
-        // Written beside the file, then renamed over it, so a failed write loses nothing.
-        let tmp = self.path.with_extension("nevis-save");
-        let result = std::fs::File::create(&tmp)
-            .and_then(|f| self.rope.write_to(std::io::BufWriter::new(f)))
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
-        match result {
-            Ok(()) => eprintln!("nevis-gpui: saved {}", self.path.display()),
-            Err(err) => eprintln!("nevis-gpui: not saved: {err}"),
+    fn display_name(&self) -> String {
+        self.path
+            .file_name()
+            .map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// Asks `(message, detail)` with `answers` (in the window), then runs `then` with the one
+    /// picked.
+    fn ask(
+        &mut self,
+        level: PromptLevel,
+        (message, detail): (&str, &str),
+        answers: &[&str],
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.asking = true;
+        let answer = window.prompt(level, message, Some(detail), answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.ok();
+            let done = this.update_in(cx, |editor, window, cx| {
+                editor.asking = false;
+                window.focus(&editor.focus, cx);
+                if let Some(choice) = choice {
+                    then(editor, choice, window, cx);
+                }
+            });
+            if let Err(err) = done {
+                eprintln!("nevis-gpui: no editor for the answer: {err}");
+            }
+        })
+        .detach();
+    }
+
+    fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("nevis-gpui: {message}: {detail}");
+        self.ask(PromptLevel::Critical, (message, detail), &["OK"], |_, _, _, _| {}, window, cx);
+    }
+
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(false, window, cx);
+    }
+
+    /// Saves to the file; true if saved. Asks first if another program changed the file since
+    /// it was loaded or saved (unless `overwrite`); a failed save is shown, and keeps the text.
+    /// shortcut: written on the UI thread (a 1 MB note takes a few ms with the flush); move it
+    /// to the background if slow disks make typing stutter.
+    fn write(&mut self, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.asking {
+            return false;
         }
+        if !overwrite && file::compare(self.disk, file::stamp(&self.path)) == Disk::Changed {
+            self.ask(
+                PromptLevel::Warning,
+                (
+                    "The file changed on disk",
+                    "Saving will overwrite the changes made outside nevis.",
+                ),
+                &["Cancel", "Overwrite"],
+                |editor, choice, window, cx| {
+                    if choice == 1 {
+                        editor.write(true, window, cx);
+                    }
+                },
+                window,
+                cx,
+            );
+            return false;
+        }
+        match file::save(&self.path, &self.rope) {
+            Ok(stamp) => {
+                self.disk = stamp;
+                self.history.mark_saved();
+                self.kept_mine = false;
+                self.note = None;
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                // The reason first: a narrow box cuts the rest.
+                let detail = format!("{err}. Your text is still here, not saved. ({})", self.path.display());
+                self.alert("Could not save the file", &detail, window, cx);
+                false
+            }
+        }
+    }
+
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        let target = file::target(&self.path);
+        let dir = target
+            .parent()
+            .filter(|d| d.is_dir())
+            .map_or_else(|| PathBuf::from("."), |d| d.to_owned());
+        let picked = cx.prompt_for_new_path(&dir, Some(&self.display_name()));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match picked.await {
+                Ok(Ok(Some(path))) => Ok(path),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => Err(err.to_string()),
+            };
+            let done = this.update_in(cx, |editor, window, cx| match picked {
+                Ok(path) => {
+                    // The dialog already asked before replacing a file.
+                    editor.markdown = is_markdown(&path);
+                    editor.heights.fill(None);
+                    editor.path = path;
+                    editor.disk = file::stamp(&editor.path);
+                    editor.kept_mine = false;
+                    if editor.write(true, window, cx) {
+                        editor.watch(window, cx);
+                    }
+                }
+                Err(err) => editor.alert("No file dialog", &err, window, cx),
+            });
+            if let Err(err) = done {
+                eprintln!("nevis-gpui: no editor for the new name: {err}");
+            }
+        })
+        .detach();
+    }
+
+    /// Before the window closes or the app quits: asks about unsaved changes. True if it may go
+    /// now; otherwise it goes (`quit`: the app, else the window) once the user has answered.
+    pub fn may_leave(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.history.is_modified() {
+            return true;
+        }
+        if self.asking {
+            return false;
+        }
+        let message = format!("Save changes to “{}”?", self.display_name());
+        let leave = move |window: &mut Window, cx: &mut Context<Self>| {
+            if quit {
+                cx.quit();
+            } else {
+                window.remove_window();
+            }
+        };
+        self.ask(
+            PromptLevel::Warning,
+            (&message, "Your changes will be lost if you don't save them."),
+            &["Cancel", "Don't Save", "Save"],
+            move |editor, choice, window, cx| match choice {
+                1 => leave(window, cx),
+                2 if editor.write(false, window, cx) => leave(window, cx),
+                _ => {}
+            },
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// Another program may have written or deleted the file: as GTK nevis, a note with no
+    /// unsaved changes reloads, one with changes asks (once, until the next save).
+    fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking {
+            return;
+        }
+        let now = file::stamp(&self.path);
+        match file::compare(self.disk, now) {
+            Disk::Same => {}
+            Disk::Deleted => {
+                self.note = Some("deleted on disk");
+                cx.notify();
+            }
+            Disk::Changed => {
+                let text = match std::fs::read_to_string(&self.path) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        eprintln!("nevis-gpui: {}: {err}", self.path.display());
+                        self.note = Some("changed on disk, unreadable");
+                        cx.notify();
+                        return;
+                    }
+                };
+                if self.rope == text.as_str() {
+                    // Touched, or written with the same text.
+                    self.disk = now;
+                    self.note = None;
+                    cx.notify();
+                } else if !self.history.is_modified() {
+                    self.reload(&text, now, window, cx);
+                } else if !self.kept_mine {
+                    let message = format!("“{}” changed on disk", self.display_name());
+                    self.ask(
+                        PromptLevel::Warning,
+                        (
+                            &message,
+                            "Reload it and lose your unsaved changes here, or keep your version?",
+                        ),
+                        &["Keep Mine", "Reload"],
+                        |editor, choice, window, cx| {
+                            if choice == 1 {
+                                // As it is now, which may be newer than when asked.
+                                let now = file::stamp(&editor.path);
+                                match std::fs::read_to_string(&editor.path) {
+                                    Ok(text) => editor.reload(&text, now, window, cx),
+                                    Err(err) => {
+                                        let detail = format!("{}: {err}", editor.path.display());
+                                        editor.alert("Could not reload the file", &detail, window, cx);
+                                    }
+                                }
+                            } else {
+                                editor.kept_mine = true;
+                            }
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The text replaced by the file's (as GTK nevis: a fresh undo history), the caret and the
+    /// scroll kept about where they were.
+    fn reload(&mut self, text: &str, stamp: Option<Stamp>, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.cursor();
+        self.rope = Rope::from_str(text);
+        let lines = self.rope.len_lines();
+        self.heights = vec![None; lines];
+        self.top_line = self.top_line.min(lines - 1);
+        let caret = self.rope.char_to_byte(self.rope.byte_to_char(caret.min(self.rope.len_bytes())));
+        self.sel = caret..caret;
+        self.reversed = false;
+        self.marked = None;
+        self.compose = None;
+        self.history = History::new();
+        self.disk = stamp;
+        self.kept_mine = false;
+        self.note = None;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -648,7 +1088,7 @@ impl Editor {
         } else {
             self.prev_boundary(self.cursor())
         };
-        self.select_to(to, cx);
+        self.move_or_select(to, true, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
@@ -657,36 +1097,126 @@ impl Editor {
         } else {
             self.next_boundary(self.cursor())
         };
-        self.select_to(to, cx);
+        self.move_or_select(to, true, cx);
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.vertical(-1), cx);
+        let to = self.vertical(-1);
+        self.move_to(to, cx);
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.vertical(1), cx);
+        let to = self.vertical(1);
+        self.move_to(to, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.vertical(-1), cx);
+        let to = self.vertical(-1);
+        self.move_or_select(to, true, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.vertical(1), cx);
+        let to = self.vertical(1);
+        self.move_or_select(to, true, cx);
     }
 
-    fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.line_bounds(self.cursor()).0, cx);
+    /// The end of the next word (`forward`, in reading order) or the start of the one before,
+    /// from `at`; across paragraph ends.
+    fn word_from(&self, at: usize, forward: bool) -> usize {
+        let ix = self.rope.byte_to_line(at);
+        let (start, end) = self.line_bounds(at);
+        if forward {
+            if at >= end {
+                if ix + 1 >= self.rope.len_lines() {
+                    return at;
+                }
+                return self.line_start(ix + 1) + words::next_end(&self.line_text(ix + 1), 0);
+            }
+            start + words::next_end(&self.line_text(ix), at - start)
+        } else {
+            if at <= start {
+                if ix == 0 {
+                    return 0;
+                }
+                let text = self.line_text(ix - 1);
+                return self.line_start(ix - 1) + words::prev_start(&text, text.len());
+            }
+            start + words::prev_start(&self.line_text(ix), at - start)
+        }
     }
 
-    fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.line_bounds(self.cursor()).1, cx);
+    /// Ctrl+← →: by words, following the screen as ← → do (in a right-to-left paragraph ←
+    /// goes forward).
+    fn word_move(&mut self, left: bool, select: bool, cx: &mut Context<Self>) {
+        let forward = left == self.caret_rtl();
+        let to = self.word_from(self.cursor(), forward);
+        self.move_or_select(to, select, cx);
+    }
+
+    /// Ctrl+↑ ↓: the start of the paragraph (or the one before), the end (or the one after).
+    fn paragraph_move(&mut self, down: bool, cx: &mut Context<Self>) {
+        let at = self.cursor();
+        let (start, end) = self.line_bounds(at);
+        let to = match (down, at) {
+            (false, at) if at > start => start,
+            (false, _) => self.line_bounds(start.saturating_sub(1)).0,
+            (true, at) if at < end => end,
+            (true, _) => self.line_bounds((end + 1).min(self.rope.len_bytes())).1,
+        };
+        self.move_to(to, cx);
+    }
+
+    /// Home / End: the start or end of the caret's wrapped row (on a wrapped row, the end is
+    /// before the space it wraps at).
+    fn row_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
+        let caret = self.cursor();
+        let ix = self.rope.byte_to_line(caret);
+        let to = match self.shown.iter().find(|s| s.line == ix) {
+            Some(s) => {
+                let (a, b) = s.lines.row_range(s.view.to_view(caret - s.start));
+                let b = if b < s.view.text.len()
+                    && s.view.text[..b].chars().next_back().is_some_and(char::is_whitespace)
+                {
+                    b - 1
+                } else {
+                    b
+                };
+                s.start + s.view.to_source(if end { b } else { a }).min(s.len)
+            }
+            None => {
+                let (a, b) = self.line_bounds(caret);
+                if end { b } else { a }
+            }
+        };
+        self.move_or_select(to, select, cx);
+    }
+
+    fn note_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
+        let to = if end { self.rope.len_bytes() } else { 0 };
+        self.move_or_select(to, select, cx);
+    }
+
+    /// Page Up/Down: scrolls a page (less a row) and takes the caret along, at the same place on
+    /// screen.
+    fn page(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
+        let row = px(self.font_size * LINE_HEIGHT);
+        let page = (self.view_height - row).max(row);
+        match self.caret_point(self.cursor()) {
+            Some((at, h)) => {
+                let x = *self.goal_x.get_or_insert(at.x);
+                self.page_caret = Some((point(x, at.y + h / 2.), select, down));
+            }
+            None => self.reveal = true,
+        }
+        self.pending_scroll += if down { page } else { -page };
+        cx.notify();
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.sel = 0..self.rope.len_bytes();
         self.reversed = false;
+        self.history.seal();
+        self.own_primary(cx);
         cx.notify();
     }
 
@@ -697,9 +1227,9 @@ impl Editor {
             if prev == at {
                 return window.play_system_bell();
             }
-            self.sel = prev..at;
+            return self.edit(prev..at, "", true, window, cx);
         }
-        self.edit(self.sel.clone(), "", window, cx);
+        self.edit(self.sel.clone(), "", false, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -709,13 +1239,59 @@ impl Editor {
             if next == at {
                 return window.play_system_bell();
             }
-            self.sel = at..next;
+            return self.edit(at..next, "", true, window, cx);
         }
-        self.edit(self.sel.clone(), "", window, cx);
+        self.edit(self.sel.clone(), "", false, window, cx);
+    }
+
+    /// Ctrl+Backspace / Ctrl+Delete: to the word's start before the caret, or its end after it
+    /// (in reading order); a selection is deleted as it is.
+    fn delete_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let range = if self.sel.is_empty() {
+            let at = self.cursor();
+            let to = self.word_from(at, forward);
+            at.min(to)..at.max(to)
+        } else {
+            self.sel.clone()
+        };
+        if range.is_empty() {
+            return window.play_system_bell();
+        }
+        self.edit(range, "", false, window, cx);
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(self.sel.clone(), "\n", window, cx);
+        self.edit(self.sel.clone(), "\n", self.sel.is_empty(), window, cx);
+    }
+
+    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(self.sel.clone(), "\t", self.sel.is_empty(), window, cx);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        let Some(e) = self.history.undo() else {
+            return window.play_system_bell();
+        };
+        self.replace(e.start..e.start + e.new.len(), &e.old);
+        let len = self.rope.len_bytes();
+        self.sel = e.sel_before.start.min(len)..e.sel_before.end.min(len);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        let Some(e) = self.history.redo() else {
+            return window.play_system_bell();
+        };
+        self.replace(e.start..e.start + e.old.len(), &e.new);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
     }
 
     fn selected_text(&self) -> String {
@@ -731,13 +1307,13 @@ impl Editor {
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sel.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text()));
-            self.edit(self.sel.clone(), "", window, cx);
+            self.edit(self.sel.clone(), "", false, window, cx);
         }
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.edit(self.sel.clone(), &text.replace("\r\n", "\n"), window, cx);
+            self.edit(self.sel.clone(), &text.replace("\r\n", "\n"), false, window, cx);
         }
     }
 
@@ -745,33 +1321,90 @@ impl Editor {
         &mut self,
         range: Range<usize>,
         text: &str,
+        single: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(range, text);
+        self.apply(range, text, single);
+        self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+    }
+
+    /// The word or paragraph (with its line break) under `at`, for double and triple clicks.
+    fn unit_at(&self, at: usize, unit: usize) -> Range<usize> {
+        let (start, end) = self.line_bounds(at);
+        match unit {
+            2 => {
+                let r = words::around(&self.line_text(self.rope.byte_to_line(at)), at - start);
+                start + r.start..start + r.end
+            }
+            _ => start..(end + 1).min(self.rope.len_bytes()),
+        }
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.selecting = true;
         let at = self.index_at(e.position);
-        if e.modifiers.shift {
-            self.select_to(at, cx);
+        let unit = e.click_count.clamp(1, 3);
+        if unit == 1 {
+            self.drag = (1, at..at);
+            self.move_or_select(at, e.modifiers.shift, cx);
         } else {
-            self.move_to(at, cx);
+            let range = self.unit_at(at, unit);
+            self.drag = (unit, range.clone());
+            self.sel = range;
+            self.reversed = false;
+            self.moved();
+            cx.notify();
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.selecting = false;
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.selecting) {
+            self.own_primary(cx);
+        }
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting {
-            self.select_to(self.index_at(e.position), cx);
+        if !self.selecting {
+            return;
         }
+        let at = self.index_at(e.position);
+        match &self.drag {
+            (1, _) => self.select_to(at, cx),
+            (unit, first) => {
+                // By whole words or paragraphs, from the first one clicked.
+                let r = self.unit_at(at, *unit);
+                self.reversed = r.start < first.start;
+                self.sel = first.start.min(r.start)..first.end.max(r.end);
+                self.moved();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Middle-click: the primary selection pasted where clicked, as in GTK.
+    fn middle_click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(text) = cx.read_from_primary().and_then(|item| item.text()) else {
+            return;
+        };
+        let at = self.index_at(e.position);
+        self.place(at, false);
+        self.edit(at..at, &text.replace("\r\n", "\n"), false, window, cx);
+    }
+
+    /// The composition stops as it is (or was cancelled): what it left is one undo step.
+    fn end_composition(&mut self) {
+        if let Some((start, old, sel_before)) = self.compose.take() {
+            let now = self.marked.take().map_or(String::new(), |m| {
+                self.rope.byte_slice(m).to_string()
+            });
+            self.history.record(start, old, now, sel_before, false);
+        }
+        self.marked = None;
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -908,7 +1541,7 @@ impl EntityInputHandler for Editor {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
+        self.end_composition();
         cx.notify();
     }
 
@@ -923,7 +1556,21 @@ impl EntityInputHandler for Editor {
             .map(|r| self.range_from_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.sel.clone());
-        self.edit(range, text, window, cx);
+        if self.compose.is_some() && self.marked.as_ref() == Some(&range) {
+            // The composition committed: one undo step from before it started.
+            if let Some((start, old, sel_before)) = self.compose.take() {
+                self.replace(range, text);
+                self.history.record(start, old, text.to_owned(), sel_before, false);
+            }
+            self.goal_x = None;
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+            return;
+        }
+        self.end_composition();
+        // A key typed (one character) may join the typing before it.
+        let single = text.chars().count() == 1;
+        self.edit(range, text, single, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -938,6 +1585,14 @@ impl EntityInputHandler for Editor {
             .map(|r| self.range_from_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.sel.clone());
+        if self.compose.is_some() && self.marked.as_ref() != Some(&range) {
+            self.end_composition();
+        }
+        if self.compose.is_none() {
+            let old = self.rope.byte_slice(range.clone()).to_string();
+            self.compose = Some((range.start, old, self.sel.clone()));
+        }
+        // The text being composed isn't an undo step until it is committed.
         self.replace(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
         if let Some(selected) = new_selected_utf16 {
@@ -1024,7 +1679,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Painted {
         self.editor
-            .update(cx, |editor, _| editor.layout(bounds, window))
+            .update(cx, |editor, cx| editor.layout(bounds, window, cx))
     }
 
     fn paint(
@@ -1071,7 +1726,21 @@ impl Element for EditorElement {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = format!(
+            "{}{}{}",
+            if self.history.is_modified() { "● " } else { "" },
+            self.display_name(),
+            self.note.map(|n| format!(" ({n})")).unwrap_or_default()
+        );
+        if title != self.title {
+            if std::env::var_os("NEVIS_CONTROL").is_some() {
+                // For flow scripts, which can't see the title bar.
+                eprintln!("nevis-gpui: title: {title}");
+            }
+            window.set_window_title(&title);
+            self.title = title;
+        }
         div()
             .id("editor")
             .role(gpui::Role::MultilineTextInput)
@@ -1091,16 +1760,39 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|e, _: &DeleteWordBack, w, cx| e.delete_word(false, w, cx)))
+            .on_action(cx.listener(|e, _: &DeleteWordForward, w, cx| e.delete_word(true, w, cx)))
+            .on_action(cx.listener(|e, _: &WordLeft, _, cx| e.word_move(true, false, cx)))
+            .on_action(cx.listener(|e, _: &WordRight, _, cx| e.word_move(false, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| e.word_move(true, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| e.word_move(false, true, cx)))
+            .on_action(cx.listener(|e, _: &ParagraphUp, _, cx| e.paragraph_move(false, cx)))
+            .on_action(cx.listener(|e, _: &ParagraphDown, _, cx| e.paragraph_move(true, cx)))
+            .on_action(cx.listener(|e, _: &Home, _, cx| e.row_edge(false, false, cx)))
+            .on_action(cx.listener(|e, _: &End, _, cx| e.row_edge(true, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectHome, _, cx| e.row_edge(false, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectEnd, _, cx| e.row_edge(true, true, cx)))
+            .on_action(cx.listener(|e, _: &NoteStart, _, cx| e.note_edge(false, false, cx)))
+            .on_action(cx.listener(|e, _: &NoteEnd, _, cx| e.note_edge(true, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectNoteStart, _, cx| e.note_edge(false, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectNoteEnd, _, cx| e.note_edge(true, true, cx)))
+            .on_action(cx.listener(|e, _: &PageUp, _, cx| e.page(false, false, cx)))
+            .on_action(cx.listener(|e, _: &PageDown, _, cx| e.page(true, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageUp, _, cx| e.page(false, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageDown, _, cx| e.page(true, true, cx)))
             .on_scroll(cx.listener(Self::scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))

@@ -290,7 +290,7 @@ fn type_one(editor: &mut Editor, cx: &mut Context<Editor>) {
     let ch = b.next_char();
     b.pending_key = Some(Instant::now());
     let at = editor.cursor();
-    editor.replace(at..at, ch);
+    editor.apply(at..at, ch, true);
     cx.notify();
 }
 

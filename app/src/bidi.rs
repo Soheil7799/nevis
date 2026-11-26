@@ -350,3 +350,20 @@ pub(crate) mod tests {
         assert_eq!(index_for_x(&l, t, l.width + px(10.)), 3);
     }
 }
+
+#[cfg(test)]
+mod leading_digits {
+    /// Digits (European or Persian) at the start of a right-to-left line get no glyphs from
+    /// cosmic-text 0.19 (GPUI's Linux shaper): "286 سلام" draws as "سلام". Found in ticket 04;
+    /// run with `--ignored` to see if an update fixed it.
+    #[test]
+    #[ignore = "cosmic-text 0.19 drops them; see the doc comment"]
+    fn leading_digits_of_a_right_to_left_line_are_shaped() {
+        for t in ["286 سلام", "۲۸۶ سلام"] {
+            let l = super::tests::shape(t);
+            let first = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.index).min();
+            assert_eq!(first, Some(0), "{t:?}");
+        }
+    }
+}
+
