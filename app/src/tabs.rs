@@ -10,21 +10,25 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Global,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
     KeyBinding, MouseButton, PathBuilder, PathPromptOptions, PromptLevel, Role, ScrollHandle,
-    Subscription, Task, Window, actions, canvas, div, point, prelude::*, px,
+    StyledText, Subscription, Task, TextRun, Window, actions, canvas, div, point, prelude::*, px,
 };
 use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
 
+use crate::commands::{self, About, ShowHelp, ShowOutline, ShowPalette};
 use crate::editor::{self, Editor};
 use crate::folder_search::FolderSearch;
 use crate::quick_open::QuickOpen as QuickOpenPopup;
 use crate::sidebar::Sidebar;
 
 mod folder;
+mod notes;
 use crate::file::{self, Stamp};
 use crate::fonts;
+use crate::help::Help;
+use crate::palette::{self, Picker};
 use crate::theme::{Theme, hsla};
 
 actions!(
@@ -32,6 +36,8 @@ actions!(
     [
         /// A new, empty note in a tab of its own.
         NewTab,
+        /// A named note, in a folder window (asked for); elsewhere a new tab.
+        NewNote,
         /// Closes the tab in front, asking first about unsaved changes.
         CloseTab,
         /// Opens the file of the tab closed last.
@@ -70,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
     let context = Some("Tabs");
     cx.bind_keys([
         KeyBinding::new("ctrl-t", NewTab, context),
+        KeyBinding::new("ctrl-n", NewNote, context),
         KeyBinding::new("ctrl-w", CloseTab, context),
         KeyBinding::new("ctrl-shift-t", ReopenTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
@@ -150,6 +157,8 @@ pub struct Tabs {
     bar: ScrollHandle,
     title: String,
     store_due: Option<Task<()>>,
+    /// The palette, the outline or the shortcut sheet, over the tabs.
+    command_popup: palette::Host,
 }
 
 /// The file's text and stamp (taken before reading, so a change made meanwhile is noticed);
@@ -178,7 +187,23 @@ impl Tabs {
             bar: ScrollHandle::new(),
             title: String::new(),
             store_due: None,
+            command_popup: palette::Host::default(),
         }
+    }
+
+    /// Opens a popup over the tabs: `make` gets where its commands run (the focus before it).
+    fn show_popup<V: Render + Focusable + EventEmitter<palette::Dismissed>>(
+        &mut self,
+        make: impl FnOnce(Option<FocusHandle>, &mut Context<V>) -> V,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.command_popup.view().is_some() || self.popup.is_some();
+        let target = if open { Some(self.focus_handle(cx)) } else { window.focused(cx) };
+        // One popup at a time: quick open or the search goes.
+        self.popup = None;
+        let view = cx.new(|cx| make(target, cx));
+        self.command_popup.show(view, |tabs: &mut Tabs| &mut tabs.command_popup, window, cx);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -262,7 +287,10 @@ impl Tabs {
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
         self.active = ix;
-        window.focus(&tab.editor.focus_handle(cx), cx);
+        // A question being asked keeps the keys (it gives the focus back when answered).
+        if !window.has_active_prompt() {
+            window.focus(&tab.editor.focus_handle(cx), cx);
+        }
         if let (Some((sidebar, _)), Some(path)) = (&self.sidebar, tab.editor.read(cx).path()) {
             let path = path.to_owned();
             sidebar.update(cx, |s, cx| s.select(&path, cx));
@@ -660,6 +688,7 @@ impl Tabs {
         );
         let accent = hsla(c.accent);
         let font = fonts::font(theme.body.clone(), FontWeight::NORMAL);
+        let body = theme.body.clone();
         let count = self.tabs.len();
         let chips = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let editor = tab.editor.read(cx);
@@ -679,6 +708,21 @@ impl Tabs {
             } else {
                 name.clone()
             };
+            // Persian pieces named in Vazirmatn, as the editor's runs: a fallback font garbles them.
+            let weight = if front { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+            let color = if front || self.hovered == Some(id) { text } else { muted };
+            let runs = fonts::by_script(&name)
+                .into_iter()
+                .map(|(len, persian)| TextRun {
+                    len,
+                    font: fonts::font(if persian { fonts::PERSIAN.into() } else { body.clone() }, weight),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            let name = StyledText::new(name).with_runs(runs);
             div()
                 .id(("tab", id.as_u64()))
                 .role(Role::Tab)
@@ -750,7 +794,6 @@ impl Tabs {
                         .py(px(5.))
                         .max_w(px(220.))
                         .truncate()
-                        .when(front, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(name),
                 )
                 .child(
@@ -1096,6 +1139,7 @@ impl Render for Tabs {
             .flex_col()
             .bg(hsla(colors.surface))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
+            .on_action(cx.listener(|this, _: &NewNote, w, cx| this.new_note(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if let Some(id) = this.current().map(|e| e.entity_id()) {
                     this.close(id, w, cx);
@@ -1136,6 +1180,14 @@ impl Render for Tabs {
             .on_action(cx.listener(|this, _: &Tab7, w, cx| this.pick(7, w, cx)))
             .on_action(cx.listener(|this, _: &Tab8, w, cx| this.pick(8, w, cx)))
             .on_action(cx.listener(|this, _: &Tab9, w, cx| this.pick(9, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowPalette, w, cx| this.show_popup(Picker::commands, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowHelp, w, cx| this.show_popup(Help::new, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowOutline, w, cx| {
+                if let Some(editor) = this.current().cloned() {
+                    this.show_popup(|_, cx| Picker::outline(editor, cx), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &About, w, cx| commands::about(w, cx)))
             .on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, _, cx| {
                 if this.alt != e.modifiers.alt {
                     this.alt = e.modifiers.alt;
@@ -1159,6 +1211,7 @@ impl Render for Tabs {
                     ),
             )
             .children(self.popup_view())
+            .children(self.command_popup.view())
     }
 }
 

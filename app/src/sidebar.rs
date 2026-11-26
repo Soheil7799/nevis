@@ -38,6 +38,8 @@ actions!(
         Collapse,
         /// Opens the file, or opens or closes the folder.
         Activate,
+        /// The chosen row's menu: new note here, rename, move to trash.
+        RowMenu,
     ]
 );
 
@@ -50,6 +52,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", Collapse, context),
         KeyBinding::new("enter", Activate, context),
         KeyBinding::new("space", Activate, context),
+        KeyBinding::new("shift-f10", RowMenu, context),
+        KeyBinding::new("menu", RowMenu, context),
     ]);
 }
 
@@ -65,6 +69,8 @@ pub enum Event {
     Open { path: PathBuf, new_tab: bool },
     /// The "+" above the tree: a new note.
     NewNote,
+    /// A row's menu, at the pointer (right-click) or by the row (Shift+F10).
+    Menu { path: PathBuf, is_dir: bool, at: Option<Point<Pixels>> },
 }
 
 #[derive(Clone)]
@@ -263,6 +269,14 @@ impl Sidebar {
         }
     }
 
+    /// Asks for row `ix`'s menu, the row chosen.
+    fn menu(&mut self, ix: usize, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some((_, entry)) = self.rows.get(ix).cloned() else { return };
+        self.chosen = Some(entry.path.clone());
+        cx.emit(Event::Menu { path: entry.path, is_dir: entry.is_dir, at });
+        cx.notify();
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let ix = match self.chosen_row() {
             Some(ix) => (ix as isize + by).clamp(0, self.rows.len() as isize - 1) as usize,
@@ -319,6 +333,7 @@ impl Sidebar {
             .when(!chosen, |d| d.hover(|s| s.bg(hsla(c.text).opacity(0.05))))
             .when(chosen, |d| d.bg(hsla(c.accent).opacity(0.12)))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| s.activate(ix, e.modifiers().control, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| s.menu(ix, Some(e.position), cx)))
             .child(
                 canvas(|_, _, _| {}, move |bounds, _, window, _| lead(bounds.origin, bounds.size.height, depth, is_dir, open, muted, window))
                     .w(px(INDENT * depth as f32 + ARROW))
@@ -479,6 +494,11 @@ impl Render for Sidebar {
             .on_action(cx.listener(|s, _: &RowDown, _, cx| s.step(1, cx)))
             .on_action(cx.listener(|s, _: &Expand, _, cx| s.expand(true, cx)))
             .on_action(cx.listener(|s, _: &Collapse, _, cx| s.expand(false, cx)))
+            .on_action(cx.listener(|s, _: &RowMenu, _, cx| {
+                if let Some(ix) = s.chosen_row() {
+                    s.menu(ix, None, cx);
+                }
+            }))
             .on_action(cx.listener(|s, _: &Activate, _, cx| {
                 if let Some(ix) = s.chosen_row() {
                     s.activate(ix, false, cx);

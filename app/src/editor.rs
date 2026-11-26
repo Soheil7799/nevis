@@ -1550,6 +1550,18 @@ impl Editor {
         .detach();
     }
 
+    /// The file was renamed or moved to `path` (from the sidebar): the tab follows it, unsaved
+    /// changes kept.
+    pub fn moved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.markdown = is_markdown(&path);
+        self.heights.fill(None);
+        self.syntax = Highlights::new(&path, self.rope.len_lines(), self.markdown);
+        self.path = path;
+        self.disk = file::stamp(&self.path);
+        self.watch(window, cx);
+        cx.notify();
+    }
+
     /// Before the window closes or the app quits: asks about unsaved changes. True if it may go
     /// now; otherwise it goes (`quit`: the app, else the window) once the user has answered.
     pub fn may_leave(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {

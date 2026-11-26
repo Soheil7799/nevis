@@ -15,7 +15,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| New note (named, in a folder window) | Ctrl+N | window | #14 (name prompt) | todo | sidebar's "+" opens an unnamed new tab until the prompt exists |
+| New note (named, in a folder window) | Ctrl+N | window | tabs/notes, ask | done | `14-shots/flow3.sh` `41`–`43` (asks with a free name, makes and opens it, a taken name says why); the sidebar's "+" does the same; no templates yet (#20) |
 | New note from a template | palette: `win.new-from-template` | window, core/templates | #20 | todo | |
 | New tab | Ctrl+T | window | tabs | done | `12-shots/flow1.sh` `09` (named by its first line, kept as a draft) |
 | New window | Ctrl+Shift+N | main, window | tabs | wip | code only: headless gamescope shows one window at a time; closing one of several asks once (Save / Don't Save / Cancel) |
@@ -60,10 +60,10 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Keyboard shortcut cheat sheet | Ctrl+?, F1 | help | #14 | todo | |
-| Command palette: run any command by name | Ctrl+Shift+P | palette, help | #14 | todo | |
-| Context menu | Right-click, Shift+F10 | editor, window | #14 | todo | |
-| Prompts (name a note, confirm) | — | prompt | #14 | todo | |
+| Keyboard shortcut cheat sheet | Ctrl+?, F1 | help | help, commands | done | read from the keymap itself: `commands::tests` (every action of the app has a name and a section; a key of an unnamed action still shows; every key of an action listed); `14-shots/flow1.sh` `01`, `02` (Esc closes); About nevis button at its foot; Ctrl+? bound but not driven |
+| Command palette: run any command by name | Ctrl+Shift+P | palette, help | palette, commands | done | `commands::tests` (filtering, keys shown, caret moves left out); `14-shots/flow1.sh` `03`–`07` (keycaps, "tbl" narrows to the table commands, "add col" adds a column, "next tab" switches tab), `10`, `11` (About by name, Enter closes); fuzzy ranking shared in `core/fuzzy` |
+| Context menu | Right-click, Shift+F10 | editor, window | #14 | wip | sidebar rows: done (row below); editor: spelling's menu only (#18), no cut/copy/paste/link menu yet |
+| Prompts (name a note, confirm) | — | prompt | prompt, ask | done | every `window.prompt` is nevis's themed dialog (`cx.set_prompt_builder`): `prompt::tests` (Esc = Cancel or the first answer, Tab and arrows go round); `14-shots/flow2.sh` `20`–`30` (unsaved changes: Save focused, Tab, Esc cancels, ← Enter = Don't Save; a save error in full; changed on disk: Esc keeps mine; overwrite: Esc, then Enter overwrites); name question: `ask::tests`, `flow3.sh` `41`, `43`, `45` |
 
 ## View
 
@@ -72,7 +72,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Rendered view ⇄ source | Ctrl+E | render, window | #11 | todo | |
 | Source and rendered view side by side | Ctrl+Alt+E | window | #11 | todo | |
 | Folder sidebar | Ctrl+B | sidebar, core/listing | sidebar, tabs/folder | done | `sidebar::tests`; `13-shots/flow1.sh` `01`–`04` (folders first, hidden and non-text files left out, open file highlighted with its folders opened, Up/Left keys), `14`–`15` (Ctrl+B), `16` (follows the disk). Fixed width (GTK's pane drags) |
-| Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | #14 (name prompt) | todo | |
+| Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | tabs/notes, menu, core/trash | wip | `14-shots/flow3.sh` `44`–`48` (menu by right-click, rename with the tab following, trash asks and moves it to the freedesktop trash: `core::trash::tests`); Shift+F10 on a row bound, not driven; links don't follow a rename yet; no Show in File Manager |
 | Focus mode: only the paragraph being written | F11 | editor, window | #08 | todo | |
 | Settings | Ctrl+, | prefs | #17 | todo | |
 | About nevis | palette: `win.about` | prefs | #17 | todo | |
@@ -87,7 +87,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Go to a heading (outline) | Ctrl+R | outline, core/outline | #14 | todo | |
+| Go to a heading (outline) | Ctrl+R | outline, core/outline | palette | done | `14-shots/flow1.sh` `08` (headings by level, the caret's heading selected), `09` ("sec" Enter jumps to it) |
 | Today's note (in a folder window) | Ctrl+D | window, core/daily | #20 | todo | |
 | Make a link (or paste an address over words) | Ctrl+K | editor, core/links | editor, aids | done | `aids::tests` (Ctrl+K, pasted address); `07-shots/flow.sh` `12`; the paste half not driven (no clipboard in gamescope) |
 | Paste a screenshot (saved in attachments/) | Ctrl+V | editor, core/attachments | #20 | todo | |

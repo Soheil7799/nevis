@@ -30,5 +30,6 @@ pub mod state;
 pub mod style;
 pub mod tables;
 pub mod templates;
+pub mod trash;
 pub mod vault;
 pub mod words;

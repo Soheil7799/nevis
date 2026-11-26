@@ -30,9 +30,8 @@ impl Tabs {
         let sidebar = cx.new(|cx| Sidebar::new(folder.clone(), cx));
         let subscription = cx.subscribe_in(&sidebar, window, |this, _, event: &sidebar::Event, window, cx| match event {
             sidebar::Event::Open { path, new_tab } => this.open(path.clone(), None, how(*new_tab), window, cx),
-            // shortcut: a new unnamed tab; GTK asks for the note's name in the folder (needs the
-            // name prompt, ticket 14).
-            sidebar::Event::NewNote => this.new_tab(window, cx),
+            sidebar::Event::NewNote => this.new_note(window, cx),
+            sidebar::Event::Menu { path, is_dir, at } => this.row_menu(path.clone(), *is_dir, *at, window, cx),
         });
         if let Some(path) = self.current().and_then(|e| e.read(cx).path().map(Path::to_owned)) {
             sidebar.update(cx, |s, cx| s.select(&path, cx));
@@ -99,6 +98,8 @@ impl Tabs {
                 quick_open::Event::Closed => {}
             }
         });
+        // One popup at a time: the palette, outline or sheet goes.
+        self.command_popup = Default::default();
         self.popup = Some((Popup::Quick(view), subscription));
         cx.notify();
     }
@@ -127,6 +128,8 @@ impl Tabs {
                 this.open_at_hit(path.clone(), *line, in_line.clone(), how(*new_tab), window, cx);
             }
         });
+        // One popup at a time: the palette, outline or sheet goes.
+        self.command_popup = Default::default();
         self.popup = Some((Popup::Search(view), subscription));
         cx.notify();
     }

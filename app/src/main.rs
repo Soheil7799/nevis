@@ -8,9 +8,11 @@
 //! `devhooks.rs`; timing runs: `bench.rs`.
 
 mod aids;
+mod ask;
 mod bench;
 mod bidi;
 mod blocks;
+mod commands;
 mod devhooks;
 mod editor;
 mod field;
@@ -19,9 +21,13 @@ mod finder;
 mod folder_search;
 mod fonts;
 mod gutter;
+mod help;
 mod history;
 mod lines;
 mod markdown;
+mod menu;
+mod palette;
+mod prompt;
 mod quick_open;
 mod sidebar;
 mod syntax;
@@ -46,6 +52,9 @@ fn main() {
         devhooks::start(cx);
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
+        commands::bind_keys(cx);
+        // Every question a window asks, in nevis's own dialog (GPUI's own is white, mouse only).
+        cx.set_prompt_builder(prompt::build);
         finder::bind_keys(cx);
         sidebar::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
