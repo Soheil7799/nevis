@@ -120,6 +120,16 @@ impl Table {
         Some(table)
     }
 
+    /// Its rows of cells, the header first, each as wide as the table.
+    pub fn rows(&self) -> &[Vec<String>] {
+        &self.rows
+    }
+
+    /// How each column is aligned.
+    pub fn aligns(&self) -> &[Align] {
+        &self.aligns
+    }
+
     /// The table written with its columns lined up: a line for each row, the divider second.
     pub fn lines(&self) -> Vec<String> {
         let widths: Vec<usize> = (0..self.aligns.len())

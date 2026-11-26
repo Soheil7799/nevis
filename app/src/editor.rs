@@ -1,7 +1,8 @@
 //! The prose editor: one rope buffer, soft wrap to the window's width, a direction per paragraph,
 //! a caret and selection through mixed Persian and English, IME input, and Live Preview of
 //! Markdown inline (styled as GTK nevis, markup hidden away from the lines being edited, links
-//! followed; `markdown.rs`).
+//! followed; `markdown.rs`) and its blocks (`blocks.rs`): panels behind, marks over the text,
+//! and whole blocks drawn in place of their lines, which keep no height of their own.
 //!
 //! Only the paragraphs in view are shaped and drawn (plus one above and one below, so ↑ and ↓
 //! always land on a laid-out row). Scrolling keeps an anchor (the top paragraph and how far it
@@ -13,8 +14,12 @@
 //! `ui/src/text_input.rs` (loom commit c8f5995; Apache-2.0 for Zed's part, Copyright Zed
 //! Industries, Inc., licence in `vendor/zed/LICENSE-APACHE`).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::EventEmitter;
@@ -31,6 +36,7 @@ use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bench::Bench;
+use crate::blocks::{self, Drawing, Formula, Paint};
 use crate::file::{self, Disk, Stamp};
 use crate::history::History;
 use crate::lines::Lines;
@@ -40,7 +46,7 @@ use crate::theme::{Theme, hsla};
 use crate::{aids, bidi, fonts, gutter, words};
 use nevis_core::color::Rgb;
 use nevis_core::links;
-use nevis_core::style::{self, Kind};
+use nevis_core::style::{self, Block, Kind, Mark};
 use nevis_core::tables;
 
 mod find;
@@ -181,7 +187,7 @@ const LINE_HEIGHT: f32 = 1.6;
 const PAD: Pixels = px(40.);
 
 /// How much larger a heading of each level is drawn (index 0: a paragraph), as GTK nevis's.
-const HEADING_SCALE: [f32; 7] = [1.0, 1.6, 1.3, 1.12, 1.0, 1.0, 0.9];
+pub const HEADING_SCALE: [f32; 7] = [1.0, 1.6, 1.3, 1.12, 1.0, 1.0, 0.9];
 /// Notes up to this size are styled before the frame that shows an edit; larger ones in the
 /// background (a 1 MB note takes about 20 ms to parse), their styling moved along meanwhile.
 const STYLED_AT_ONCE: usize = 128 * 1024;
@@ -197,6 +203,8 @@ struct Shown {
     line_height: Pixels,
     view: View,
     lines: Lines,
+    /// In a block drawn whole: no text shows.
+    drawn: bool,
 }
 
 /// A paragraph shaped for drawing.
@@ -204,12 +212,29 @@ struct Shaped {
     view: View,
     line: WrappedLine,
     line_height: Pixels,
+    /// Room under its text: for the pictures under it, or (with no text) its block's drawing.
+    extra: Pixels,
+    /// The first line of a block drawn whole: the drawing (its other lines have no height).
+    drawing: Option<Rc<Drawing>>,
+    drawn: bool,
+    /// Pictures drawn in a row under its text, as big as they are drawn.
+    pictures: Vec<(Arc<gpui::RenderImage>, gpui::Size<Pixels>)>,
 }
 
 impl Shaped {
     fn height(&self) -> Pixels {
-        self.line.size(self.line_height).height
+        self.line.size(self.line_height).height + self.extra
     }
+}
+
+/// Drawings by a block's kind and source (none where it can't be drawn).
+type Drawings = HashMap<(Block, String), Option<Rc<Drawing>>>;
+
+/// A picture Live Preview shows, loaded in the background (GPUI's image loader).
+enum Picture {
+    Loading,
+    Loaded(Arc<gpui::RenderImage>),
+    Failed,
 }
 
 /// What the editor asks of the window around it (`tabs.rs`).
@@ -288,6 +313,14 @@ pub struct Editor {
     note: Option<&'static str>,
     find: find::FindState,
     spell: spelling::SpellState,
+    /// Live Preview's drawings of blocks by kind and source (none for one that can't be drawn,
+    /// shown as written), the pictures by file, formulas by LaTeX and size; and where each
+    /// checkbox was last drawn, with its "[ ]".
+    drawings: RefCell<Drawings>,
+    pictures: RefCell<HashMap<PathBuf, Picture>>,
+    formulas: RefCell<HashMap<(String, u32), Rc<Formula>>>,
+    dollar_width: Cell<Option<Pixels>>,
+    tasks: blocks::Tasks,
     /// Code colours, line by line (none for Markdown and plain text).
     pub syntax: Highlights,
     /// Line numbers show beside the text.
@@ -353,13 +386,19 @@ impl Editor {
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(cx),
             spell: spelling::SpellState::new(),
+            drawings: RefCell::default(),
+            pictures: RefCell::default(),
+            formulas: RefCell::default(),
+            dollar_width: Cell::new(None),
+            tasks: Vec::new(),
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
             line_numbers: nevis_core::settings::get().line_numbers,
             _watch: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
-                // The fonts may have changed with it.
+                // The fonts may have changed with it, and the drawings' colours.
                 editor.heights.fill(None);
+                editor.forget_drawings();
                 cx.notify();
             }),
             path,
@@ -621,7 +660,12 @@ impl Editor {
     }
 
     fn caret_rtl(&self) -> bool {
-        bidi::first_strong_rtl(&self.line_text(self.rope.byte_to_line(self.cursor())))
+        let ix = self.rope.byte_to_line(self.cursor());
+        // As drawn: a code line reads left to right whatever it holds.
+        match self.shown.iter().find(|s| s.line == ix) {
+            Some(s) => bidi::first_strong_rtl(&s.view.text),
+            None => bidi::first_strong_rtl(&self.line_text(ix)),
+        }
     }
 
     /// The offset one visual row up (`-1`) or down (`1`) from the caret, at the goal x.
@@ -652,7 +696,7 @@ impl Editor {
         }
         let color = hsla(self.theme.colors.search_match);
         let matches = &self.find.matches;
-        for s in &self.shown {
+        for s in self.shown.iter().filter(|s| !s.drawn) {
             let end = s.start + s.len;
             let first = matches.partition_point(|m| m.end <= s.start);
             for m in matches[first..].iter().take_while(|m| m.start < end) {
@@ -667,7 +711,7 @@ impl Editor {
 
     fn caret_point(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let ix = self.rope.byte_to_line(offset);
-        let s = self.shown.iter().find(|s| s.line == ix)?;
+        let s = self.shown.iter().find(|s| s.line == ix && !s.drawn)?;
         let p = s.lines.caret(s.view.to_view(offset - s.start));
         Some((point(self.text_left + p.x, s.top + p.y), s.line_height))
     }
@@ -702,14 +746,35 @@ impl Editor {
 
     fn shape_inner(&self, ix: usize, width: Pixels, window: &Window) -> Shaped {
         let text = self.line_text(ix);
-        let view = match &self.styled {
-            Some(styled) => styled.view(&text, self.rope.line_to_char(ix)),
-            None => View::plain(&text),
+        let first = self.rope.line_to_char(ix);
+        let row = px((self.font_size * LINE_HEIGHT).round());
+        // In a block drawn whole, its first line holds the drawing and the others nothing.
+        let block = self.styled.as_ref().and_then(|styled| {
+            let (range, block) = styled.block_at(first)?.clone();
+            let drawing = self.drawing(block, &range, width, window)?;
+            let (top, bottom) = (self.rope.char_to_line(range.start), self.rope.char_to_line(range.end));
+            Some((top == ix).then(|| {
+                let tall = drawing.size(width).height + blocks::ABOVE + blocks::BELOW;
+                (drawing, tall.max(row * (bottom + 1 - top)))
+            }))
+        });
+        let view = match (&self.styled, &block) {
+            (_, Some(_)) => View::plain(""),
+            (Some(styled), None) => styled.view(&text, first, &|latex| self.formula_keep(latex, window)),
+            (None, None) => View::plain(&text),
+        };
+        let pictures = match (&self.styled, &block) {
+            (Some(styled), None) => self.row_pictures(styled.row_at(first).unwrap_or_default(), width),
+            _ => Vec::new(),
         };
         let scale = HEADING_SCALE[view.heading as usize];
         let font_size = px(self.font_size * scale);
-        // A hidden code fence's line keeps (nearly) no height, as in GTK nevis.
-        let line_height = if view.fence {
+        // A hidden code fence's line keeps (nearly) no height, as in GTK nevis; a drawn block's
+        // lines none (its first has the drawing's). Beside line numbers a fence keeps its height, as
+        // there: its number would sit on the next one's.
+        let line_height = if block.is_some() {
+            px(0.)
+        } else if view.fence && !self.line_numbers {
             px(1.)
         } else {
             px((self.font_size * scale * LINE_HEIGHT).round())
@@ -736,11 +801,144 @@ impl Editor {
             .ok()
             .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
             .unwrap_or_default();
+        let tallest = pictures.iter().map(|(_, s)| s.height).fold(px(0.), Pixels::max);
+        let drawn = block.is_some();
+        let (drawing, extra) = match block {
+            Some(Some((drawing, height))) => (Some(drawing), height),
+            Some(None) => (None, px(0.)),
+            None if !pictures.is_empty() => (None, tallest + blocks::ABOVE + blocks::BELOW),
+            None => (None, px(0.)),
+        };
         Shaped {
             view,
             line,
             line_height,
+            extra,
+            drawn,
+            drawing,
+            pictures,
         }
+    }
+
+    /// The folder the note is in (pictures and embeds are looked for beside it).
+    fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// The drawing of the block at character range `range`, made once; `None` while it can't be
+    /// drawn (a picture still loading, or a block that isn't valid): it shows as written then.
+    fn drawing(&self, block: Block, range: &Range<usize>, width: Pixels, window: &Window) -> Option<Rc<Drawing>> {
+        let end = range.end.min(self.rope.len_chars());
+        let source = self.rope.slice(range.start.min(end)..end).to_string();
+        if block == Block::Image {
+            let (path, asked) = blocks::picture_source(&source, self.folder())?;
+            let image = self.picture(&path)?;
+            let s = image.size(0);
+            let pixels = gpui::Size { width: s.width.0 as f32, height: s.height.0 as f32 };
+            return Some(Rc::new(Drawing::Picture(image, blocks::picture_size(pixels, asked))));
+        }
+        let key = (block, source);
+        if let Some(found) = self.drawings.borrow().get(&key) {
+            return found.clone();
+        }
+        let made = blocks::make(block, &key.1, self.folder(), width, px(self.font_size), &self.theme, window).map(Rc::new);
+        let mut drawings = self.drawings.borrow_mut();
+        // Old versions of edited blocks pile up: start afresh now and then.
+        if drawings.len() > 1024 {
+            drawings.clear();
+        }
+        drawings.insert(key, made.clone());
+        made
+    }
+
+    /// The picture in `path` if it is loaded; else asks for it (`poll_pictures` loads it).
+    fn picture(&self, path: &Path) -> Option<Arc<gpui::RenderImage>> {
+        let mut pictures = self.pictures.borrow_mut();
+        match pictures.get(path) {
+            Some(Picture::Loaded(image)) => Some(image.clone()),
+            Some(_) => None,
+            None => {
+                pictures.insert(path.to_owned(), Picture::Loading);
+                None
+            }
+        }
+    }
+
+    /// The loaded ones of the pictures (`sources`, character ranges) in a line, sized to fit
+    /// in a row `width` wide.
+    fn row_pictures(&self, sources: &[Range<usize>], width: Pixels) -> Vec<(Arc<gpui::RenderImage>, gpui::Size<Pixels>)> {
+        let found: Vec<_> = sources
+            .iter()
+            .filter_map(|range| {
+                let end = range.end.min(self.rope.len_chars());
+                let source = self.rope.slice(range.start.min(end)..end).to_string();
+                let (path, asked) = blocks::picture_source(&source, self.folder())?;
+                let image = self.picture(&path)?;
+                let s = image.size(0);
+                let pixels = gpui::Size { width: s.width.0 as f32, height: s.height.0 as f32 };
+                Some((image, blocks::picture_size(pixels, asked)))
+            })
+            .collect();
+        let sizes: Vec<_> = found.iter().map(|(_, s)| *s).collect();
+        found.into_iter().zip(blocks::row(&sizes, width)).map(|((image, _), s)| (image, s)).collect()
+    }
+
+    /// Pictures asked for go on loading in the background; true once one has loaded or failed
+    /// (the view is drawn again when one does).
+    fn poll_pictures(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let mut changed = false;
+        for (path, picture) in self.pictures.get_mut().iter_mut() {
+            if !matches!(picture, Picture::Loading) {
+                continue;
+            }
+            let resource = gpui::Resource::Path(path.as_path().into());
+            match window.use_asset::<gpui::ImageAssetLoader>(&resource, cx) {
+                None => {}
+                Some(Ok(image)) => (*picture, changed) = (Picture::Loaded(image), true),
+                Some(Err(err)) => {
+                    eprintln!("nevis-gpui: picture {}: {err}", path.display());
+                    (*picture, changed) = (Picture::Failed, true);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Drawings made again (new colours, fonts or width); pictures stay loaded.
+    fn forget_drawings(&mut self) {
+        self.drawings.get_mut().clear();
+        self.formulas.get_mut().clear();
+        self.dollar_width.set(None);
+    }
+
+    /// A formula laid out at `size` (once).
+    fn formula(&self, latex: &str, size: Pixels, window: &Window) -> Rc<Formula> {
+        let key = (latex.to_owned(), f32::from(size).to_bits());
+        if let Some(found) = self.formulas.borrow().get(&key) {
+            return found.clone();
+        }
+        let made = Rc::new(Formula::new(latex, true, size, hsla(self.theme.colors.text), window));
+        let mut formulas = self.formulas.borrow_mut();
+        if formulas.len() > 1024 {
+            formulas.clear();
+        }
+        formulas.insert(key, made.clone());
+        made
+    }
+
+    /// How many characters of a formula's source (from its "$") stay to draw it over: as many as
+    /// it is wide, as GTK nevis's `squeeze_formulas`.
+    fn formula_keep(&self, latex: &str, window: &Window) -> usize {
+        let size = px(self.font_size);
+        let dollar = self.dollar_width.get().unwrap_or_else(|| {
+            let font = fonts::font(self.theme.body.clone(), FontWeight::NORMAL);
+            let run = TextRun { len: 1, font, color: hsla(self.theme.colors.text), background_color: None, underline: None, strikethrough: None };
+            let width = window.text_system().shape_line("$".into(), size, &[run], None).width.max(px(1.));
+            self.dollar_width.set(Some(width));
+            width
+        });
+        let wide = self.formula(latex, size, window).size().width + px(2.);
+        (wide / dollar).ceil().max(1.) as usize
     }
 
     /// Paragraph `ix`'s height (cached until its text or styling changes).
@@ -856,6 +1054,7 @@ impl Editor {
         if width != self.heights_width {
             self.heights.iter_mut().for_each(|h| *h = None);
             self.heights_width = width;
+            self.forget_drawings();
         }
         self.text_left = bounds.left() + PAD + numbers_width;
         let caret = self.cursor();
@@ -914,11 +1113,25 @@ impl Editor {
         let mut shown = Vec::new();
         let mut paint = Vec::new();
         let mut backgrounds = Vec::new();
+        let mut over = Vec::new();
+        let mut tasks = Vec::new();
         let mut below = 0;
         while ix < n && below < 2 {
             let shaped = self.shape(ix, width, window);
             let height = shaped.height();
             self.heights[ix] = Some(height);
+            if let Some(drawing) = &shaped.drawing {
+                let tall = drawing.size(width).height;
+                let top = (y + (height - tall) / 2.).round();
+                over.push(Paint::Drawing(drawing.clone(), point(self.text_left, top), width));
+            }
+            let text_bottom = y + height - shaped.extra;
+            let mut x = self.text_left;
+            for (image, s) in &shaped.pictures {
+                let at = point(x.round(), text_bottom + blocks::ABOVE);
+                over.push(Paint::Picture(image.clone(), Bounds::new(at, *s)));
+                x += s.width + blocks::PICTURE_GAP;
+            }
             let started = std::time::Instant::now();
             let lines = Lines::new(
                 &shaped.view.text,
@@ -929,6 +1142,19 @@ impl Editor {
             crate::bench::part(1, started);
             if self.styled.is_some() {
                 backgrounds.extend(chips(&shaped.view, &lines, point(self.text_left, y), &self.theme));
+            }
+            if !shaped.drawn {
+                let scale = HEADING_SCALE[shaped.view.heading as usize];
+                let para = blocks::Para {
+                    view: &shaped.view,
+                    lines: &lines,
+                    origin: point(self.text_left, y),
+                    width,
+                    font_size: px(self.font_size * scale),
+                };
+                let (marks, boxes) = self.marks(ix, &para, window);
+                over.extend(marks);
+                tasks.extend(boxes);
             }
             let align = lines.paras.first().map_or(TextAlign::Left, |p| p.align);
             let start = self.line_start(ix);
@@ -947,6 +1173,7 @@ impl Editor {
                 line_height: shaped.line_height,
                 view: shaped.view,
                 lines,
+                drawn: shaped.drawn,
             });
             y += height;
             if y >= bottom {
@@ -956,12 +1183,20 @@ impl Editor {
         }
         self.shown = shown;
         self.check_spelling(cx);
+        self.tasks = tasks;
+        let behind = self.panels(bounds, width);
+        if self.poll_pictures(window, cx) {
+            self.heights.fill(None);
+            cx.notify();
+        }
         if let Some(last) = self.shown.last() {
             self.highlight_to(last.line, cx);
         }
         let numbers = if self.line_numbers {
             self.shown
                 .iter()
+                // A drawn block's lines have no height: no numbers for them.
+                .filter(|s| !s.drawn)
                 .map(|s| {
                     let (line, at) = gutter::number(
                         s.line,
@@ -995,7 +1230,7 @@ impl Editor {
 
         let selection_color = hsla(self.theme.colors.selection);
         let mut selection = self.match_quads();
-        for s in &self.shown {
+        for s in self.shown.iter().filter(|s| !s.drawn) {
             let (lo, hi) = (
                 self.sel.start.max(s.start),
                 self.sel.end.min(s.start + s.len),
@@ -1024,12 +1259,84 @@ impl Editor {
             });
         Painted {
             lines: paint,
+            behind,
             chips: backgrounds,
             squiggles: self.squiggles(),
             numbers,
             selection,
+            over,
             cursor,
         }
+    }
+
+    /// The marks over paragraph `ix` (laid out as `para`), and its checkboxes' squares with
+    /// their "[ ]"s' bytes.
+    fn marks(&self, ix: usize, para: &blocks::Para, window: &Window) -> (Vec<Paint>, blocks::Tasks) {
+        let Some(styled) = &self.styled else {
+            return (Vec::new(), Vec::new());
+        };
+        let start = self.line_start(ix);
+        let first = self.rope.line_to_char(ix);
+        let last = first + self.line_text(ix).chars().count();
+        let mut found: Vec<(Range<usize>, &Mark)> = Vec::new();
+        let mut sources = Vec::new();
+        for (range, mark) in styled.marks_in(first..last) {
+            if range.start < first || range.end > last {
+                continue;
+            }
+            let (a, b) = (self.rope.char_to_byte(range.start), self.rope.char_to_byte(range.end));
+            if matches!(mark, Mark::Task(_)) {
+                sources.push(a..b);
+            }
+            // A formula's drawing covers what is kept of its source, the rest being hidden.
+            found.push((para.view.to_view(a - start)..para.view.to_view(b - start), mark));
+        }
+        let (paints, squares) = blocks::marks(para, &found, &self.theme, &|latex, size| self.formula(latex, size, window), window);
+        (paints, squares.into_iter().zip(sources).collect())
+    }
+
+    /// The panels behind the blocks in view (`bounds`, its text column `width` wide): a panel
+    /// running on above or below the paragraphs laid out reaches past the view.
+    fn panels(&self, bounds: Bounds<Pixels>, width: Pixels) -> Vec<Paint> {
+        let (Some(styled), Some(top), Some(bottom)) = (&self.styled, self.shown.first(), self.shown.last()) else {
+            return Vec::new();
+        };
+        let chars = self.rope.len_chars();
+        let first = self.rope.line_to_char(top.line);
+        let last = self.rope.line_to_char(bottom.line) + self.line_text(bottom.line).chars().count();
+        let mut out = Vec::new();
+        for (range, look) in styled.panels.iter().take_while(|(r, _)| r.start <= last) {
+            if range.end < first || range.end > chars {
+                continue;
+            }
+            let (a, b) = (self.rope.char_to_line(range.start), self.rope.char_to_line(range.end));
+            let shown = |line: usize| self.shown.iter().find(|s| s.line == line);
+            let y0 = shown(a).map_or(bounds.top() - px(100.), |s| s.top);
+            let y1 = shown(b).map_or(bounds.bottom() + px(100.), |s| s.top + s.height);
+            // Its direction: its first strong letter's, as Pango's base direction.
+            let rtl = self.rope.slice(range.clone()).chunks().find_map(|c| c.chars().find_map(bidi::strong_dir)) == Some(true);
+            out.push(Paint::Quad(blocks::panel(*look, rtl, y0, y1, self.text_left, width, &self.theme)));
+        }
+        out
+    }
+
+    /// Ticks a task's box or empties it (`task`: its "[ ]"'s bytes), as one undo step, the
+    /// caret staying where it is.
+    fn toggle_task(&mut self, task: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mark) = self.rope.byte_slice(task.start + 1..task.end).chars().next() else {
+            return;
+        };
+        let (range, text) = blocks::tick(mark, task.start + 1);
+        let (sel, reversed) = (self.sel.clone(), self.reversed);
+        self.history.seal();
+        self.apply(range.clone(), text, false);
+        self.history.seal();
+        let moved = |p: usize| if p >= range.end { p + text.len() - range.len() } else { p };
+        self.sel = moved(sel.start)..moved(sel.end);
+        self.reversed = reversed;
+        self.reveal = false;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
     }
 
     /// Lines `changed` got new colours: redrawn if they are in view.
@@ -1053,6 +1360,8 @@ impl Editor {
         self.line_numbers = !self.line_numbers;
         let on = self.line_numbers;
         nevis_core::settings::change(|s| s.line_numbers = on);
+        // Fence lines keep their height beside numbers, and lose it without.
+        self.heights.fill(None);
         cx.notify();
     }
 
@@ -1822,6 +2131,14 @@ impl Editor {
         if e.click_count == 1
             && !e.modifiers.shift
             && !e.modifiers.alt
+            && !e.modifiers.control
+            && let Some(task) = blocks::task_at(&self.tasks, e.position)
+        {
+            return self.toggle_task(task, window, cx);
+        }
+        if e.click_count == 1
+            && !e.modifiers.shift
+            && !e.modifiers.alt
             && let Some(at) = self.followable_at(e.position, e.modifiers.control)
         {
             return self.follow(at, e.modifiers.control, cx);
@@ -1852,7 +2169,8 @@ impl Editor {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
-            let hand = self.followable_at(e.position, e.modifiers.control).is_some();
+            let hand = blocks::task_at(&self.tasks, e.position).is_some()
+                || self.followable_at(e.position, e.modifiers.control).is_some();
             if hand != self.hand {
                 self.hand = hand;
                 cx.notify();
@@ -1921,7 +2239,7 @@ impl Editor {
 /// kinds overlap, the later one's look wins, as tag priority does there): Persian in
 /// Vazirmatn (named per run, so bold stays bold), the rest in the text font, code in the code
 /// font (all of a file that isn't Markdown); the IME's `marked` range underlined.
-fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdown: bool) -> Vec<TextRun> {
+pub fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdown: bool) -> Vec<TextRun> {
     let c = &theme.colors;
     let mut out = Vec::new();
     let mut at = 0;
@@ -1952,7 +2270,8 @@ fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdown: 
                 Kind::Marker => color = c.marker,
             }
         }
-        let color = hsla(color);
+        // Drawn over (`markdown::CLEAR`): there, unseen.
+        let color = if kinds & markdown::CLEAR != 0 { gpui::transparent_black() } else { hsla(color) };
         let mut piece_at = at;
         for (piece, persian) in fonts::by_script(&view.text[at..at + len]) {
             let family = match (persian, mono) {
@@ -2173,12 +2492,15 @@ impl EntityInputHandler for Editor {
 /// height; the chips behind code and tags; the selection; the caret.
 struct Painted {
     lines: Vec<(WrappedLine, Point<Pixels>, TextAlign, Pixels)>,
+    /// Panels behind blocks, under everything; marks and drawings over the text.
+    behind: Vec<Paint>,
     chips: Vec<PaintQuad>,
     /// Misspelled words' wavy underlines: where each starts, its width and look.
     squiggles: Vec<(Point<Pixels>, Pixels, UnderlineStyle)>,
     /// Line numbers, with their line's row height.
     numbers: Vec<(ShapedLine, Point<Pixels>, Pixels)>,
     selection: Vec<PaintQuad>,
+    over: Vec<Paint>,
     cursor: Option<PaintQuad>,
 }
 
@@ -2241,6 +2563,9 @@ impl Element for EditorElement {
             cx,
         );
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for item in &painted.behind {
+                item.paint(window, cx);
+            }
             for quad in painted.chips.drain(..).chain(painted.selection.drain(..)) {
                 window.paint_quad(quad);
             }
@@ -2252,6 +2577,9 @@ impl Element for EditorElement {
                 {
                     eprintln!("nevis-gpui: paint: {err}");
                 }
+            }
+            for item in &painted.over {
+                item.paint(window, cx);
             }
             for (origin, width, style) in &painted.squiggles {
                 window.paint_underline(*origin, *width, style);

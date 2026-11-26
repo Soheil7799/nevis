@@ -32,10 +32,13 @@ pub fn first_strong_rtl(text: &str) -> bool {
     text.chars().find_map(strong_dir).unwrap_or(false)
 }
 
-fn strong_dir(c: char) -> Option<bool> {
+pub fn strong_dir(c: char) -> Option<bool> {
     let u = c as u32;
     // Letters only: Persian/Arabic digits (۱۲۳) and punctuation (، ؟) are weak or neutral in bidi.
-    if c.is_alphabetic() && matches!(u, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF) {
+    // nevis: the left-to-right mark code lines start with (`markdown::View`) is strong.
+    if c == '\u{200E}' {
+        Some(false)
+    } else if c.is_alphabetic() && matches!(u, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF) {
         Some(true)
     } else if c.is_alphabetic() {
         Some(false)

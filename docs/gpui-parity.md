@@ -122,8 +122,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Fold or unfold a callout | Click its title | render, paper | #11 | todo | |
 | Copy a code block | Click | render | #11 | todo | |
 | Edit the source | Double-click | render, window | #11 | todo | |
-| Embeds (`![[Note]]`, `![[Note#Heading]]`) | — | render, core/markdown | #11 | todo | |
-| Coloured code blocks | — | render (GtkSourceView) | #11 | todo | |
+| Embeds (`![[Note]]`, `![[Note#Heading]]`) | — | render, core/markdown | blocks (Live Preview), #11 | wip | Live Preview: bar, name and the note's paragraphs styled (`09-shots/08`); blocks inside it, and the rendered view: #11 |
+| Coloured code blocks | — | render (GtkSourceView) | #11 | todo | Live Preview: box and left to right done (`09-shots/08`); colours not yet (`syntax.rs` colours whole code files only) |
 
 ## Markdown and Live Preview
 
@@ -133,11 +133,11 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Markup hidden except on the lines being edited | — | style, core/style | markdown, editor | done | `style::hidden`/`fences` themselves; `markdown::tests` (selection lines, code block, RTL caret and clicks); `08-shots/flow1.sh` `03`–`08`; gates in `08-shots/gates.jsonl` |
 | Links, tags and colour chips styled | — | style, paper, core/style | markdown, editor | done | `markdown::tests`; `08-shots/02-…png`. Following a link: `flow1.sh` `09`–`10` (Ctrl+click, asks to save first), `flow2.sh` `20`–`22` (click off the caret's line, lands on the heading); found through the folder's vault by path, name or alias (`core::vault` `find` test; `13-shots/flow2.sh` `21`–`22`: `[[Sicily]]` opens `Trips/Sicily.md`, Ctrl+click in a new tab); a #tag click opens the folder search on it (`flow2.sh` `23`) |
 | Obsidian comments and block ids | — | core/obsidian | markdown | done | `08-shots/02-…png` (`%%comment%%` dim italic, `^block-id` hidden) |
-| Callouts and quotes drawn (box, bar, title) | — | paper, core/style | #09 | todo | |
-| Checkboxes, bullets and rules drawn | — | paper, core/style | #09 | todo | |
-| Tables drawn | — | paper, render, core/tables | #09 | todo | |
-| Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | #09 | todo | |
-| Formulas (`$…$`, `$$…$$`) | — | math via core/math, paper | #09 | todo | |
+| Callouts and quotes drawn (box, bar, title) | — | paper, core/style | blocks, markdown, editor | done | `09-shots/flow1.sh` `01` (callout box and bold title, quote bar, a Persian quote's bar on the right); `flow2.sh` `07` (caret in the callout: its source shows); gates in `09-shots/gates.jsonl` |
+| Checkboxes, bullets and rules drawn | — | paper, core/style | blocks, markdown, editor | done | `blocks::tests` (box on its brackets in either direction, hit-testing, the tick); `09-shots/flow2.sh` `02`–`05`: a click toggles, the caret stays, each toggle one undo step. A ticked Persian task reads left to right, as in GTK (`20-gtk-persian-tasks.png`) |
+| Tables drawn | — | paper, render, core/tables | blocks, editor | done | `blocks::tests::table_columns_…` (widths, column alignment, Persian cells to the right); `09-shots/01` (bold header, rules), `06` (caret in the table: source). Cells show formulas and pictures as written (#11) |
+| Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | blocks, editor | done | `blocks::tests::pictures_…` (720 px cap, `\|300`, `\|WxH`, shrunk in a row, web pictures not loaded, as GTK); `09-shots/01`, `08` (a block picture, a picture under its line). Loaded off the UI thread (GPUI's image loader); found beside the note only (vault: #13) |
+| Formulas (`$…$`, `$$…$$`) | — | math via core/math, paper | blocks, markdown, editor | done | `09-shots/01` (inline, its source squeezed to the drawing's width; a centred formula block), raised and lowered runs from `core/math` |
 | Mermaid flowcharts and state diagrams | — | flowchart, core/flowchart, core/state | #10 | todo | |
 | Mermaid sequence diagrams | — | sequence, core/sequence | #10 | todo | |
 | Mermaid Gantt charts | — | gantt, core/gantt | #10 | todo | |
