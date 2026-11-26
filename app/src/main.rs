@@ -7,6 +7,7 @@ mod bench;
 mod bidi;
 mod devhooks;
 mod editor;
+mod field;
 mod file;
 mod fonts;
 mod history;

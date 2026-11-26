@@ -23,6 +23,8 @@ nevis-core = { path = "../core" }
 # Follows the themes folder (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"
+# The find bar (Unicode word boundaries and case folding).
+regex = "1"
 
 [dev-dependencies]
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }

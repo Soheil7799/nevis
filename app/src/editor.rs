@@ -35,6 +35,8 @@ use crate::markdown::{self, Look, View};
 use crate::theme::{Theme, hsla};
 use crate::{bidi, fonts, words};
 
+mod find;
+
 actions!(
     editor,
     [
@@ -89,6 +91,7 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    find::bind_keys(cx);
     let context = Some("Editor");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
@@ -220,6 +223,9 @@ pub struct Editor {
     /// Shown after the name in the title ("new file", "deleted on disk").
     note: Option<&'static str>,
     title: String,
+    /// Counts the changes to the text (the find bar searches again after one).
+    revision: u64,
+    find: find::FindState,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
     _theme_changed: Subscription,
 }
@@ -273,6 +279,8 @@ impl Editor {
             asking: false,
             note: disk.is_none().then_some("new file"),
             title: String::new(),
+            revision: 0,
+            find: find::FindState::new(cx),
             _watch: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
@@ -446,6 +454,7 @@ impl Editor {
         let start = self.rope.char_to_byte(from);
         self.rope.remove(from..to);
         self.rope.insert(from, text);
+        self.revision += 1;
         let added = text.bytes().filter(|&b| b == b'\n').count();
         self.heights
             .splice(first..=last, std::iter::repeat_n(None, added + 1));
@@ -553,6 +562,27 @@ impl Editor {
     }
 
     /// The caret's top-left corner on screen and its row's height, when it is laid out.
+    /// The find bar's matches in the paragraphs laid out, drawn under the selection.
+    fn match_quads(&self) -> Vec<PaintQuad> {
+        let mut out = Vec::new();
+        if !self.find.open {
+            return out;
+        }
+        let color = hsla(self.theme.colors.search_match);
+        let matches = &self.find.matches;
+        for s in &self.shown {
+            let end = s.start + s.len;
+            let first = matches.partition_point(|m| m.end <= s.start);
+            for m in matches[first..].iter().take_while(|m| m.start < end) {
+                let (lo, hi) = (m.start.max(s.start) - s.start, m.end.min(end) - s.start);
+                for b in s.lines.spans(s.view.to_view(lo), s.view.to_view(hi)) {
+                    out.push(fill(Bounds::new(point(self.text_left, s.top) + b.origin, b.size), color));
+                }
+            }
+        }
+        out
+    }
+
     fn caret_point(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let ix = self.rope.byte_to_line(offset);
         let s = self.shown.iter().find(|s| s.line == ix)?;
@@ -782,7 +812,7 @@ impl Editor {
         let caret = self.cursor();
 
         let selection_color = hsla(self.theme.colors.selection);
-        let mut selection = Vec::new();
+        let mut selection = self.match_quads();
         for s in &self.shown {
             let (lo, hi) = (
                 self.sel.start.max(s.start),
@@ -1044,6 +1074,7 @@ impl Editor {
     fn reload(&mut self, text: &str, stamp: Option<Stamp>, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.cursor();
         self.rope = Rope::from_str(text);
+        self.revision += 1;
         let lines = self.rope.len_lines();
         self.heights = vec![None; lines];
         self.top_line = self.top_line.min(lines - 1);
@@ -1741,7 +1772,8 @@ impl Render for Editor {
             window.set_window_title(&title);
             self.title = title;
         }
-        div()
+        self.refresh_find(cx);
+        let note = div()
             .id("editor")
             .role(gpui::Role::MultilineTextInput)
             .aria_label("Note")
@@ -1798,7 +1830,8 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .child(EditorElement {
                 editor: cx.entity(),
-            })
+            });
+        self.with_find_bar(note, window, cx)
     }
 }
 

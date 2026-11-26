@@ -50,11 +50,11 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Find | Ctrl+F | find | #05 | todo | |
-| Replace | Ctrl+H | find | #05 | todo | |
-| Next match | F3, Ctrl+G, Enter | find | #05 | todo | |
-| Previous match | Shift+F3, Ctrl+Shift+G, Shift+Enter | find | #05 | todo | |
-| Close the find bar | Esc | find | #05 | todo | |
+| Find | Ctrl+F | find | editor/find | done | `editor::find::tests` (Persian, whole words with the ZWNJ, case, regex errors); `05-shots/flow1.sh`: matches highlighted in English and RTL Persian paragraphs, count, match case / whole words / regex toggles (Alt+C/W/R), regex error shown; `flow2.sh`: the 1 MB note (searched off the UI thread) |
+| Replace | Ctrl+H | find | editor/find | done | `editor::find::tests` (Replace All is one undo step); `05-shots/flow1.sh`: Replace (Enter), Replace All, one Ctrl+Z takes it back; `flow2.sh`: Replace All on 1 MB, one undo gives the file back byte for byte |
+| Next match | F3, Ctrl+G, Enter | find | editor/find | done | `05-shots/flow1.sh` (Enter, F3 twice), `flow3.sh` (Ctrl+G); wraps around (`editor::find::tests`) |
+| Previous match | Shift+F3, Ctrl+Shift+G, Shift+Enter | find | editor/find | done | `05-shots/flow1.sh` (Shift+Enter), `flow3.sh` (Shift+F3, Ctrl+Shift+G) |
+| Close the find bar | Esc | find | editor/find | done | `05-shots/flow1.sh`: the focus goes back to the note (text typed after Esc lands there) |
 
 ## Help
 
