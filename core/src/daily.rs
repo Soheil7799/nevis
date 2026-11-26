@@ -58,7 +58,14 @@ pub fn written(format: &str, (year, month, day): (i32, u32, u32)) -> Option<Stri
             ('M', 3) => out.push_str(&MONTHS.get(month as usize - 1)?[..3]),
             ('M', 4) => out.push_str(MONTHS.get(month as usize - 1)?),
             ('d', 3 | 4) => {
-                if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+                let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+                let last = match month {
+                    2 if leap => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                if !(1..=12).contains(&month) || !(1..=last).contains(&day) {
                     return None;
                 }
                 // 1970-01-01 was a Thursday.
@@ -91,6 +98,14 @@ pub fn setting(json: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weekday_is_not_written_for_a_date_that_does_not_exist() {
+        assert_eq!(written("dddd", (2026, 2, 30)), None);
+        assert_eq!(written("dddd", (2025, 2, 29)), None);
+        assert_eq!(written("dddd", (2024, 2, 29)).as_deref(), Some("Thursday"));
+        assert_eq!(written("dddd", (2026, 4, 31)), None);
+    }
 
     #[test]
     fn month_and_weekday_names_are_written_in_english() {
