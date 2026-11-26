@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use futures::StreamExt;
+use gpui::EventEmitter;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
@@ -209,9 +210,20 @@ impl Shaped {
     }
 }
 
+/// What the editor asks of the window around it (`tabs.rs`).
+pub enum Event {
+    /// Show another note (a link was followed): in a tab of its own when `new_tab`.
+    Open { path: PathBuf, heading: Option<String>, new_tab: bool },
+    /// The tab may close now (its unsaved changes were saved or let go).
+    Close,
+}
+
+impl EventEmitter<Event> for Editor {}
+
 pub struct Editor {
     focus: FocusHandle,
     pub rope: Rope,
+    /// Empty for a note not saved yet (no file).
     path: PathBuf,
     pub sel: Range<usize>,
     reversed: bool,
@@ -269,7 +281,6 @@ pub struct Editor {
     asking: bool,
     /// Shown after the name in the title ("new file", "deleted on disk").
     note: Option<&'static str>,
-    title: String,
     find: find::FindState,
     /// Code colours, line by line (none for Markdown and plain text).
     pub syntax: Highlights,
@@ -322,7 +333,8 @@ impl Editor {
             dev_input_done: false,
             font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
             theme: cx.global::<Theme>().clone(),
-            markdown: is_markdown(&path),
+            // A new note is a Markdown note.
+            markdown: is_markdown(&path) || path.as_os_str().is_empty(),
             live: nevis_core::settings::get().live_preview,
             styled: None,
             version: 0,
@@ -332,8 +344,7 @@ impl Editor {
             disk,
             kept_mine: false,
             asking: false,
-            note: disk.is_none().then_some("new file"),
-            title: String::new(),
+            note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(cx),
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
             line_numbers: nevis_core::settings::get().line_numbers,
@@ -1042,10 +1053,62 @@ impl Editor {
         cx.notify();
     }
 
-    fn display_name(&self) -> String {
+    /// The file's name; for a note not saved yet, its first line (`names::of_text`).
+    pub fn display_name(&self) -> String {
+        if self.path.as_os_str().is_empty() {
+            let head = self.rope.line_to_byte(self.rope.len_lines().min(6));
+            return nevis_core::names::of_text(&self.rope.byte_slice(..head).to_string());
+        }
         self.path
             .file_name()
             .map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// "● notes.md (new file)": the name, whether it has unsaved changes, and any note.
+    pub fn title(&self) -> String {
+        format!(
+            "{}{}{}",
+            if self.history.is_modified() { "● " } else { "" },
+            self.display_name(),
+            self.note.map(|n| format!(" ({n})")).unwrap_or_default()
+        )
+    }
+
+    /// The file shown; `None` for a note not saved yet.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        Some(self.path.as_path()).filter(|p| !p.as_os_str().is_empty())
+    }
+
+    /// The text differs from the file's (or a new note has text).
+    pub fn is_modified(&self) -> bool {
+        self.history.is_modified()
+    }
+
+    /// Counted up by every change of the text.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Text that isn't the file's (a draft brought back): unsaved until saved.
+    pub fn set_unsaved(&mut self) {
+        self.history.forget_saved();
+    }
+
+    /// The caret's line and column (in characters), as GTK nevis keeps them.
+    pub fn caret_place(&self) -> (u32, u32) {
+        let caret = self.cursor();
+        let line = self.rope.byte_to_line(caret);
+        let column = self.rope.byte_to_char(caret) - self.rope.line_to_char(line);
+        (line as u32, column as u32)
+    }
+
+    /// The caret to `line`, `column` (clamped to the note), and shown.
+    pub fn go_to_place(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
+        let line = (line as usize).min(self.rope.len_lines() - 1);
+        let (start, end) = self.line_bounds(self.line_start(line));
+        let chars = self.rope.byte_to_char(start) + column as usize;
+        let at = self.rope.char_to_byte(chars.min(self.rope.byte_to_char(end)));
+        self.move_to(at, cx);
     }
 
     /// Asks `(message, detail)` with `answers` (in the window), then runs `then` with the one
@@ -1092,6 +1155,10 @@ impl Editor {
     /// to the background if slow disks make typing stutter.
     fn write(&mut self, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.asking {
+            return false;
+        }
+        if self.path.as_os_str().is_empty() {
+            self.save_as(&SaveAs, window, cx);
             return false;
         }
         if !overwrite && file::compare(self.disk, file::stamp(&self.path)) == Disk::Changed {
@@ -1181,6 +1248,17 @@ impl Editor {
         )
     }
 
+    /// Saves now (Save as for a new note); true if saved.
+    pub fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.write(false, window, cx)
+    }
+
+    /// Before the tab closes: true if it may close now; otherwise asks about the unsaved
+    /// changes and sends `Event::Close` once they are saved or let go.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.unless_unsaved(|_, _, cx| cx.emit(Event::Close), window, cx)
+    }
+
     /// True if nothing is unsaved; otherwise asks to save, and runs `then` once the changes are
     /// saved or let go.
     fn unless_unsaved(
@@ -1227,10 +1305,11 @@ impl Editor {
     }
 
     /// Follows the link at byte `at`: web addresses in the browser, a heading of this note
-    /// there, other notes here (in this window: tabs are to come), other files in their app.
+    /// there, other notes in a tab (a new one with `new_tab`: Ctrl+click), other files in their
+    /// app.
     /// shortcut: a note is looked for beside this one only, not through the vault as GTK nevis
     /// does; upgrade with the folder sidebar (ticket 13).
-    fn follow(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, at: usize, new_tab: bool, cx: &mut Context<Self>) {
         let Some(url) = links::at(&self.rope.to_string(), at) else {
             return;
         };
@@ -1250,15 +1329,11 @@ impl Editor {
         if !text {
             return cx.open_with_system(&path);
         }
-        let heading = target.heading;
-        let (later, then) = (path.clone(), heading.clone());
-        if self.unless_unsaved(move |editor, window, cx| editor.open(later, then, window, cx), window, cx) {
-            self.open(path, heading, window, cx);
-        }
+        cx.emit(Event::Open { path, heading: target.heading, new_tab });
     }
 
     /// Shows `path` in this editor instead (a new note if it isn't there yet), at `heading`.
-    fn open(&mut self, path: PathBuf, heading: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, path: PathBuf, heading: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let disk = file::stamp(&path);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -1283,7 +1358,7 @@ impl Editor {
 
     /// The caret to the heading a `#heading` link names, that heading at the top of the view.
     /// shortcut: not `#^block` ids yet (GTK nevis follows them too).
-    fn jump_to_heading(&mut self, target: &str, cx: &mut Context<Self>) {
+    pub fn jump_to_heading(&mut self, target: &str, cx: &mut Context<Self>) {
         let headings = nevis_core::outline::headings(&self.rope.to_string());
         if let Some(heading) = headings.iter().find(|h| nevis_core::anchors::points_at(target, &h.text)) {
             (self.top_line, self.top_offset) = (heading.line, px(0.));
@@ -1732,7 +1807,7 @@ impl Editor {
             && !e.modifiers.alt
             && let Some(at) = self.followable_at(e.position, e.modifiers.control)
         {
-            return self.follow(at, window, cx);
+            return self.follow(at, e.modifiers.control, cx);
         }
         self.selecting = true;
         let at = self.index_at(e.position);
@@ -2182,20 +2257,6 @@ impl Element for EditorElement {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = format!(
-            "{}{}{}",
-            if self.history.is_modified() { "● " } else { "" },
-            self.display_name(),
-            self.note.map(|n| format!(" ({n})")).unwrap_or_default()
-        );
-        if title != self.title {
-            if std::env::var_os("NEVIS_CONTROL").is_some() {
-                // For flow scripts, which can't see the title bar.
-                eprintln!("nevis-gpui: title: {title}");
-            }
-            window.set_window_title(&title);
-            self.title = title;
-        }
         self.refresh_find(cx);
         let note = div()
             .id("editor")

@@ -17,9 +17,9 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | New note (named, in a folder window) | Ctrl+N | window | #13 | todo | |
 | New note from a template | palette: `win.new-from-template` | window, core/templates | #20 | todo | |
-| New tab | Ctrl+T | window | #12 | todo | |
-| New window | Ctrl+Shift+N | main, window | #12 | todo | |
-| Open a file | Ctrl+O | window | #12 | todo | |
+| New tab | Ctrl+T | window | tabs | done | `12-shots/flow1.sh` `09` (named by its first line, kept as a draft) |
+| New window | Ctrl+Shift+N | main, window | tabs | wip | code only: headless gamescope shows one window at a time; closing one of several asks once (Save / Don't Save / Cancel) |
+| Open a file | Ctrl+O | window | tabs | wip | code only: the portal file dialog was not opened (gamescope has none) |
 | Open a folder | Ctrl+Shift+O | window, sidebar | #13 | todo | |
 | Go to a file, heading or #tag (quick open) | Ctrl+P | switcher | #13 | todo | |
 | Search in the folder | Ctrl+Shift+F | search | #13 | todo | |
@@ -28,23 +28,23 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Export as PDF | Ctrl+Shift+E | print | #19 | todo | |
 | Export as HTML | palette: `win.export-html` | html | #19 | todo | |
 | Print | Ctrl+Alt+P | print | #19 | todo | |
-| Close tab | Ctrl+W | window | #12 | todo | |
-| Reopen closed tab | Ctrl+Shift+T | window | #12 | todo | |
+| Close tab | Ctrl+W | window | tabs | done | `12-shots/flow1.sh` `12`, `13` (asks, Cancel keeps it); `flow2.sh` `24`, `25` (Don't Save: file untouched, draft removed); × and middle click (`10`) |
+| Reopen closed tab | Ctrl+Shift+T | window | tabs | done | `12-shots/flow1.sh` `11` |
 | Note history: go back to an earlier version | palette: `win.history` | history, picker | #20 | todo | |
-| Close window | Ctrl+Shift+W | window | #12 | todo | |
-| Quit, keeping every tab | Ctrl+Q | main, window, core/session | #12 | todo | |
+| Close window | Ctrl+Shift+W | window | tabs | wip | code only: same path as the window's close button (last window keeps everything, one of several asks) |
+| Quit, keeping every tab | Ctrl+Q | main, window, core/session | tabs, core/session | done | `12-shots/flow1.sh`: Ctrl+Q asks nothing, session and drafts written (shown in its output), restart `14`, `15` |
 | Warn when the file changed on disk | — | editor | editor, file | done | `file::tests`; `04-shots/flow2.sh`: quiet reload when unmodified (`20`), Keep Mine / Reload (`21`, `22`), Overwrite on save (`23`), deleted noted in the title |
 
 ## Tabs
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Next / previous tab | Ctrl+Tab, Ctrl+Page Down / Ctrl+Shift+Tab, Ctrl+Page Up | window | #12 | todo | |
-| Tab 1 … 8, last tab | Alt+1 … Alt+8, Alt+9 | window | #12 | todo | |
-| Move tab left / right | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down | window | #12 | todo | |
-| Unsaved notes kept as drafts across restarts | — | window, core/session | #12 | todo | |
-| Session restore (windows, tabs, views, cursor) | — | window, core/session | #12 | todo | |
-| Cursor position remembered per file | — | editor, core/positions | #12 | todo | |
+| Next / previous tab | Ctrl+Tab, Ctrl+Page Down / Ctrl+Shift+Tab, Ctrl+Page Up | window | tabs | done | `12-shots/flow1.sh` `02` (Ctrl+Tab wraps), `03` (Ctrl+Page Up); Ctrl+Shift+Tab and Ctrl+Page Down bound, not run |
+| Tab 1 … 8, last tab | Alt+1 … Alt+8, Alt+9 | window | tabs | done | `12-shots/flow1.sh` `04` (Alt+2), Alt+1 throughout; Alt+9 and the numbers shown while Alt is held: code only |
+| Move tab left / right | Ctrl+Shift+Page Up / Ctrl+Shift+Page Down | window | tabs | done | `12-shots/flow1.sh` `05` (Ctrl+Shift+Page Up), `06` (dragged along the bar) |
+| Unsaved notes kept as drafts across restarts | — | window, core/session | tabs, core/session | done | `tabs::tests` (written once per change, let go once saved); `12-shots/flow1.sh`: a modified file and a new note back after a restart, the file on disk untouched (`15`); `flow2.sh`: draft removed on save and on Don't Save |
+| Session restore (windows, tabs, views, cursor) | — | window, core/session | tabs, core/session | wip | tabs, tab in front, cursor: `12-shots/flow1.sh` `14`–`16` (files given join the session), `flow2.sh` `23` (scrolled to the caret); same file format as GTK; several windows come back as one (as GTK); rendered / side-by-side views kept in the file but not shown (#11); sidebar folder kept, not shown (#13) |
+| Cursor position remembered per file | — | editor, core/positions | tabs, core/positions | wip | written on close and quit (`12-shots/flow2.sh` output); recalled when a file opens: code only |
 
 ## Find
 

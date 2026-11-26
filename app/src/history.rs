@@ -133,6 +133,11 @@ impl History {
         self.sealed = true;
     }
 
+    /// The buffer no longer matches the file, whatever is undone, until the next save.
+    pub fn forget_saved(&mut self) {
+        self.saved = None;
+    }
+
     /// The buffer differs from what was last loaded or saved.
     pub fn is_modified(&self) -> bool {
         self.saved != Some(self.undo.len())

@@ -1,0 +1,1181 @@
+//! A window: notes and files in tabs (each an `Editor`), the tab bar over them, and keeping it
+//! all from one run to the next (`nevis_core::session`), as GTK nevis's `window.rs`.
+//!
+//! Quitting (Ctrl+Q, or closing the last window) asks nothing: every tab is kept, unsaved text
+//! included (in a draft file, written atomically), and comes back the next time nevis opens.
+//! Closing a single tab with unsaved changes asks first, as does closing one window of several.
+//! In measurement runs, where no session is kept (`session::enabled`), quitting asks instead.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Global,
+    KeyBinding, MouseButton, PathBuilder, PathPromptOptions, PromptLevel, Role, ScrollHandle,
+    Subscription, Task, Window, actions, canvas, div, point, prelude::*, px,
+};
+use nevis_core::session::{self, Session, TabState, WindowState};
+use nevis_core::{positions, settings};
+
+use crate::editor::{self, Editor};
+use crate::file::{self, Stamp};
+use crate::fonts;
+use crate::theme::{Theme, hsla};
+
+actions!(
+    tabs,
+    [
+        /// A new, empty note in a tab of its own.
+        NewTab,
+        /// Closes the tab in front, asking first about unsaved changes.
+        CloseTab,
+        /// Opens the file of the tab closed last.
+        ReopenTab,
+        NextTab,
+        PrevTab,
+        MoveTabLeft,
+        MoveTabRight,
+        /// Opens files in tabs, picked in the file dialog.
+        Open,
+        CloseWindow,
+        /// A new window, with an empty note.
+        NewWindow,
+        /// Alt+1 … Alt+8: that tab; Alt+9: the last.
+        Tab1,
+        Tab2,
+        Tab3,
+        Tab4,
+        Tab5,
+        Tab6,
+        Tab7,
+        Tab8,
+        Tab9,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some("Tabs");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-t", NewTab, context),
+        KeyBinding::new("ctrl-w", CloseTab, context),
+        KeyBinding::new("ctrl-shift-t", ReopenTab, context),
+        KeyBinding::new("ctrl-tab", NextTab, context),
+        KeyBinding::new("ctrl-pagedown", NextTab, context),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, context),
+        KeyBinding::new("ctrl-pageup", PrevTab, context),
+        KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, context),
+        KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, context),
+        KeyBinding::new("ctrl-o", Open, context),
+        KeyBinding::new("ctrl-shift-w", CloseWindow, context),
+        KeyBinding::new("ctrl-shift-n", NewWindow, context),
+        KeyBinding::new("alt-1", Tab1, context),
+        KeyBinding::new("alt-2", Tab2, context),
+        KeyBinding::new("alt-3", Tab3, context),
+        KeyBinding::new("alt-4", Tab4, context),
+        KeyBinding::new("alt-5", Tab5, context),
+        KeyBinding::new("alt-6", Tab6, context),
+        KeyBinding::new("alt-7", Tab7, context),
+        KeyBinding::new("alt-8", Tab8, context),
+        KeyBinding::new("alt-9", Tab9, context),
+    ]);
+}
+
+/// Where a file opens.
+#[derive(Clone, Copy, PartialEq)]
+pub enum How {
+    /// In a tab of its own.
+    NewTab,
+    /// In place of the tab in front, when that has no unsaved changes.
+    Replace,
+}
+
+/// The last session's windows, set aside while files opened from outside show on their own
+/// (Settings: files from outside in a window): kept for next time meanwhile.
+pub struct Dormant(pub Vec<WindowState>);
+
+impl Global for Dormant {}
+
+struct Tab {
+    editor: Entity<Editor>,
+    /// The draft keeping its unsaved text (a name in the drafts folder), and the text's
+    /// version last written there.
+    draft: Option<String>,
+    drafted: Option<u64>,
+    /// GTK nevis's views (rendered, side by side), kept as the session had them until this
+    /// app has them (ticket 11).
+    reading: bool,
+    side_by_side: bool,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A tab being dragged along the bar.
+struct Dragged(EntityId);
+
+pub struct Tabs {
+    tabs: Vec<Tab>,
+    active: usize,
+    /// The folder the session had in the sidebar, kept for it (ticket 13).
+    folder: Option<PathBuf>,
+    /// Files of tabs closed lately, for Ctrl+Shift+T.
+    closed: Vec<PathBuf>,
+    hovered: Option<EntityId>,
+    /// Alt is held: the tabs' numbers show.
+    alt: bool,
+    bar: ScrollHandle,
+    title: String,
+    store_due: Option<Task<()>>,
+}
+
+/// The file's text and stamp (taken before reading, so a change made meanwhile is noticed);
+/// a file not there yet is a new, empty note.
+fn read(path: &Path) -> Result<(String, Option<Stamp>), String> {
+    let disk = file::stamp(path);
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok((text, disk)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), None)),
+        Err(err) => Err(format!("{err} ({})", path.display())),
+    }
+}
+
+impl Tabs {
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        Tabs {
+            tabs: Vec::new(),
+            active: 0,
+            folder,
+            closed: Vec::new(),
+            hovered: None,
+            alt: false,
+            bar: ScrollHandle::new(),
+            title: String::new(),
+            store_due: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// The tab in front once the window shows (`open_window` brings it forward).
+    pub fn set_active(&mut self, ix: usize) {
+        self.active = ix.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn current(&self) -> Option<&Entity<Editor>> {
+        self.tabs.get(self.active).map(|tab| &tab.editor)
+    }
+
+    fn index_of(&self, id: EntityId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.editor.entity_id() == id)
+    }
+
+    fn add(
+        &mut self,
+        editor: Entity<Editor>,
+        draft: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let subscriptions = [
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, editor, event, window, cx| match event {
+                    editor::Event::Open {
+                        path,
+                        heading,
+                        new_tab,
+                    } => {
+                        let how = if *new_tab { How::NewTab } else { How::Replace };
+                        this.open(path.clone(), heading.clone(), how, window, cx);
+                    }
+                    editor::Event::Close => this.remove(editor.entity_id(), window, cx),
+                },
+            ),
+            // Edits, caret moves and scrolls: the session (and drafts) are written soon.
+            cx.observe(&editor, |this, _, cx| this.store_soon(cx)),
+        ];
+        let drafted = draft.as_ref().map(|_| editor.read(cx).version());
+        self.tabs.push(Tab {
+            editor,
+            draft,
+            drafted,
+            reading: false,
+            side_by_side: false,
+            _subscriptions: subscriptions,
+        });
+        self.store_soon(cx);
+        self.tabs.len() - 1
+    }
+
+    /// A note in a new tab: `path`'s (empty for a new note), with `text`.
+    fn add_note(
+        &mut self,
+        path: PathBuf,
+        text: &str,
+        disk: Option<Stamp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let editor = cx.new(|cx| Editor::new(path, text, disk, window, cx));
+        self.add(editor, None, window, cx)
+    }
+
+    /// Brings the tab at `ix` to the front, its text focused.
+    fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        self.active = ix;
+        window.focus(&tab.editor.focus_handle(cx), cx);
+        self.bar.scroll_to_item(ix);
+        self.store_soon(cx);
+        cx.notify();
+    }
+
+    /// A new, empty note in a tab of its own.
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.add_note(PathBuf::new(), "", None, window, cx);
+        self.select(ix, window, cx);
+    }
+
+    /// Shows `path` in a tab (or brings forward the tab that already has it), at `heading`.
+    /// shortcut: looks through this window's tabs only, not every window's as GTK nevis does.
+    pub fn open(
+        &mut self,
+        path: PathBuf,
+        heading: Option<String>,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let found = self
+            .tabs
+            .iter()
+            .position(|tab| tab.editor.read(cx).path() == Some(path.as_path()));
+        let ix = match found {
+            Some(ix) => ix,
+            None => {
+                let replace = how == How::Replace
+                    && self.current().is_some_and(|e| !e.read(cx).is_modified())
+                    && self
+                        .tabs
+                        .get(self.active)
+                        .is_some_and(|t| t.draft.is_none());
+                let place = positions::recall(&path.to_string_lossy());
+                if replace && let Some(editor) = self.current().cloned() {
+                    editor.update(cx, |e, cx| {
+                        e.open(path, None, window, cx);
+                        if let Some((line, column)) = place {
+                            e.go_to_place(line, column, cx);
+                        }
+                    });
+                    self.active
+                } else {
+                    let (text, disk) = match read(&path) {
+                        Ok(read) => read,
+                        Err(err) => return self.alert("Could not open the file", &err, window, cx),
+                    };
+                    let ix = self.add_note(path, &text, disk, window, cx);
+                    if let Some((line, column)) = place {
+                        self.tabs[ix]
+                            .editor
+                            .update(cx, |e, cx| e.go_to_place(line, column, cx));
+                    }
+                    ix
+                }
+            }
+        };
+        if let Some(heading) = heading {
+            self.tabs[ix]
+                .editor
+                .update(cx, |e, cx| e.jump_to_heading(&heading, cx));
+        }
+        self.select(ix, window, cx);
+    }
+
+    /// A tab of the last session: its unsaved text from its draft, else its file. False if
+    /// there is nothing to show (its file and draft are gone).
+    pub fn restore(
+        &mut self,
+        state: TabState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let unsaved = state.draft.as_deref().and_then(session::read_draft);
+        let (text, disk) = match (&state.path, &unsaved) {
+            (Some(path), Some(text)) => (text.clone(), file::stamp(path)),
+            (Some(path), None) => match read(path) {
+                Ok(read) => read,
+                Err(err) => {
+                    eprintln!("nevis-gpui: not restored: {err}");
+                    return false;
+                }
+            },
+            (None, Some(text)) => (text.clone(), None),
+            (None, None) => return false,
+        };
+        let path = state.path.clone().unwrap_or_default();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(path, &text, disk, window, cx);
+            if unsaved.is_some() {
+                editor.set_unsaved();
+            }
+            editor.go_to_place(state.line, state.column, cx);
+            editor
+        });
+        let draft = unsaved.and(state.draft);
+        let ix = self.add(editor, draft, window, cx);
+        self.tabs[ix].reading = state.reading;
+        self.tabs[ix].side_by_side = state.side_by_side;
+        true
+    }
+
+    /// Asks the tab with `id` to close (its unsaved changes asked about first).
+    fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let editor = self.tabs[ix].editor.clone();
+        if editor.update(cx, |e, cx| e.may_close(window, cx)) {
+            self.remove(id, window, cx);
+        } else {
+            // The question shows over the tab it is about.
+            self.select(ix, window, cx);
+        }
+    }
+
+    /// The tab with `id` goes (its draft with it); the window goes with its last tab.
+    fn remove(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let tab = self.tabs.remove(ix);
+        if let Some(path) = tab.editor.read(cx).path() {
+            remember_place(&tab.editor, cx);
+            self.closed.push(path.to_owned());
+        }
+        if let Some(name) = &tab.draft {
+            session::remove_draft(name);
+        }
+        if self.tabs.is_empty() {
+            self.store_due = None;
+            let me = cx.entity_id();
+            if windows(cx).iter().any(|w| w.entity_id() != me) {
+                // Once this window is gone: the others' tabs.
+                cx.defer(store);
+            } else if session::enabled() {
+                // nevis goes with its last window: nothing is left open (bar windows set aside).
+                let dormant = cx
+                    .try_global::<Dormant>()
+                    .map(|d| d.0.clone())
+                    .unwrap_or_default();
+                session::store(&Session { windows: dormant });
+            }
+            window.remove_window();
+            return;
+        }
+        if ix < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        let active = self.active;
+        self.select(active, window, cx);
+    }
+
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len() as isize;
+        if count > 1 {
+            let ix = (self.active as isize + by).rem_euclid(count) as usize;
+            self.select(ix, window, cx);
+        }
+    }
+
+    /// Moves the tab with `id` to place `target` (the last, if past it).
+    fn move_tab(
+        &mut self,
+        id: EntityId,
+        target: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.index_of(id) else { return };
+        let target = target.min(self.tabs.len() - 1);
+        if target == ix {
+            return;
+        }
+        let front = self.tabs[self.active].editor.entity_id();
+        let tab = self.tabs.remove(ix);
+        self.tabs.insert(target, tab);
+        self.active = self.index_of(front).unwrap_or(0);
+        self.bar.scroll_to_item(target);
+        self.store_soon(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn move_current(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.current().map(|e| e.entity_id()) else {
+            return;
+        };
+        let target = (self.active as isize + by).max(0) as usize;
+        self.move_tab(id, target, window, cx);
+    }
+
+    /// Alt+`n`: tab `n`, Alt+9 the last.
+    fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = if n == 9 {
+            self.tabs.len().saturating_sub(1)
+        } else {
+            n - 1
+        };
+        if ix < self.tabs.len() {
+            self.select(ix, window, cx);
+        }
+    }
+
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.closed.pop() {
+            self.open(path, None, How::NewTab, window, cx);
+        }
+    }
+
+    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match picked.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let err = err.to_string();
+                    this.update_in(cx, |tabs, window, cx| {
+                        tabs.alert("No file dialog", &err, window, cx)
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            this.update_in(cx, |tabs, window, cx| {
+                for path in paths {
+                    tabs.open(path, None, How::NewTab, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("nevis-gpui: {message}: {detail}");
+        drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
+    }
+
+    /// Writes the session (and drafts) soon: edits and tab changes come in bursts.
+    fn store_soon(&mut self, cx: &mut Context<Self>) {
+        if self.store_due.is_some() || !session::enabled() {
+            return;
+        }
+        self.store_due = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            if this.update(cx, |tabs, _| tabs.store_due = None).is_ok() {
+                cx.update(store);
+            }
+        }));
+    }
+
+    /// The tabs as they are now, for the session: the unsaved text of each written to its
+    /// draft first (when it changed since), drafts of tabs saved since let go.
+    fn keep(&mut self, cx: &mut Context<Self>) -> WindowState {
+        let mut tabs = Vec::new();
+        let mut kept = Vec::new();
+        for tab in &mut self.tabs {
+            let editor = tab.editor.read(cx);
+            update_draft(
+                (&mut tab.draft, &mut tab.drafted),
+                editor.is_modified().then(|| editor.version()),
+                |name| session::write_draft(name, &editor.rope.to_string()),
+                session::remove_draft,
+            );
+            let (line, column) = editor.caret_place();
+            let path = editor.path().map(Path::to_owned);
+            // An empty new note isn't kept (nor is it in GTK nevis).
+            kept.push(path.is_some() || tab.draft.is_some());
+            if path.is_some() || tab.draft.is_some() {
+                tabs.push(TabState {
+                    path,
+                    draft: tab.draft.clone(),
+                    line,
+                    column,
+                    reading: tab.reading,
+                    side_by_side: tab.side_by_side,
+                });
+            }
+        }
+        WindowState {
+            folder: self.folder.clone(),
+            active: kept_active(&kept, self.active),
+            tabs,
+        }
+    }
+
+    /// Before quitting: the cursor of every file remembered.
+    fn remember_places(&self, cx: &App) {
+        for tab in &self.tabs {
+            remember_place(&tab.editor, cx);
+        }
+    }
+
+    /// The unsaved tabs, when this window closes and others stay: asked about all at once.
+    /// False if the window may not close yet.
+    fn may_leave_alone(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved: Vec<Entity<Editor>> = self
+            .tabs
+            .iter()
+            .map(|t| t.editor.clone())
+            .filter(|e| e.read(cx).is_modified())
+            .collect();
+        if unsaved.is_empty() {
+            self.forget_all(cx);
+            return true;
+        }
+        let message = match unsaved.as_slice() {
+            [one] => format!("Save changes to “{}”?", one.read(cx).display_name()),
+            many => format!("Save changes to {} notes?", many.len()),
+        };
+        let detail = "Your changes will be lost if you don't save them.";
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(detail),
+            &["Cancel", "Don't Save", "Save"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await.ok();
+            let gone = this.update_in(cx, |tabs, window, cx| {
+                match choice {
+                    Some(2) => {
+                        for editor in &unsaved {
+                            // A new note opens the file dialog instead: the window stays.
+                            if !editor.update(cx, |e, cx| e.save_now(window, cx)) {
+                                return false;
+                            }
+                        }
+                    }
+                    Some(1) => {}
+                    _ => return false,
+                }
+                tabs.forget_all(cx);
+                window.remove_window();
+                true
+            });
+            if gone.unwrap_or(false) {
+                cx.update(|_, cx| store(cx)).ok();
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// The window goes for good: its files' cursors remembered, its tabs (and drafts) let go.
+    fn forget_all(&mut self, cx: &mut Context<Self>) {
+        self.remember_places(cx);
+        for tab in self.tabs.drain(..) {
+            if let Some(name) = &tab.draft {
+                session::remove_draft(name);
+            }
+        }
+        self.store_due = None;
+    }
+
+    /// "● notes.md — ~/Documents"
+    fn window_title(&self, cx: &App) -> String {
+        let Some(editor) = self.current().map(|e| e.read(cx)) else {
+            return "nevis".to_owned();
+        };
+        let mut title = editor.title();
+        if let Some(folder) = editor
+            .path()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .or_else(|| self.folder.clone())
+        {
+            title.push_str(&format!(" — {}", tilde(&folder)));
+        }
+        title
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        let c = &theme.colors;
+        let (text, surface) = (hsla(c.text), hsla(c.surface));
+        // Secondary text, as GTK nevis's: the text at about two thirds, readable on both.
+        let muted = hsla(
+            c.text
+                .mix(c.surface, 0.32)
+                .readable_on(c.surface, 4.5)
+                .readable_on(c.background, 4.5),
+        );
+        let accent = hsla(c.accent);
+        let font = fonts::font(theme.body.clone(), FontWeight::NORMAL);
+        let count = self.tabs.len();
+        let chips = self.tabs.iter().enumerate().map(|(ix, tab)| {
+            let editor = tab.editor.read(cx);
+            let id = tab.editor.entity_id();
+            let name = editor.display_name();
+            let front = ix == self.active;
+            let unsaved = editor.is_modified();
+            let dot = unsaved && self.hovered != Some(id);
+            // Alt+1…8 pick the first eight tabs and Alt+9 the last, so those are the numbers shown.
+            let number = if ix < 8 {
+                Some(ix + 1)
+            } else {
+                (ix == count - 1).then_some(9)
+            };
+            let label = if unsaved {
+                format!("{name}, unsaved")
+            } else {
+                name.clone()
+            };
+            div()
+                .id(("tab", id.as_u64()))
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(front)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .mr(px(4.))
+                .rounded(px(8.))
+                .text_color(muted)
+                .hover(|s| s.text_color(text).bg(text.opacity(0.05)))
+                .when(front, |d| d.text_color(text).bg(text.opacity(0.12)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(ix) = this.index_of(id) {
+                            this.select(ix, window, cx);
+                        }
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
+                )
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    let now = if *hovered {
+                        Some(id)
+                    } else {
+                        this.hovered.filter(|h| *h != id)
+                    };
+                    if this.hovered != now {
+                        this.hovered = now;
+                        cx.notify();
+                    }
+                }))
+                .on_drag(Dragged(id), |_, _, _, cx| cx.new(|_| gpui::Empty))
+                // A tab dragged along the bar takes the place of each one whose middle it passes.
+                .on_drag_move(cx.listener(
+                    move |this, e: &gpui::DragMoveEvent<Dragged>, window, cx| {
+                        let dragged = e.drag(cx).0;
+                        let (Some(from), Some(to)) = (this.index_of(dragged), this.index_of(id))
+                        else {
+                            return;
+                        };
+                        let x = e.event.position.x;
+                        let middle = e.bounds.center().x;
+                        let inside = e.bounds.top() <= e.event.position.y
+                            && e.event.position.y <= e.bounds.bottom();
+                        if inside && ((from < to && x > middle) || (from > to && x < middle)) {
+                            this.move_tab(dragged, to, window, cx);
+                        }
+                    },
+                ))
+                .when(self.alt, |d| {
+                    d.children(number.map(|n| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(muted)
+                            .mr(px(2.))
+                            .child(n.to_string())
+                    }))
+                })
+                .child(
+                    div()
+                        .py(px(5.))
+                        .max_w(px(220.))
+                        .truncate()
+                        .when(front, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .id(("close", id.as_u64()))
+                        .role(Role::Button)
+                        .aria_label("Close tab")
+                        .min_w(px(10.))
+                        .px(px(6.))
+                        .my(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_color(if dot {
+                            accent
+                        } else if front || self.hovered == Some(id) {
+                            muted
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(dot, |d| d.text_size(px(9.)))
+                        .hover(|s| s.text_color(text).bg(text.opacity(0.1)))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
+                        )
+                        .child(if dot { "●" } else { "×" }),
+                )
+        });
+        let new_tab = div()
+            .id("new-tab")
+            .role(Role::Button)
+            .aria_label("New tab")
+            .flex_none()
+            .my(px(2.))
+            .ml(px(2.))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(8.))
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(|s| s.text_color(text).bg(text.opacity(0.08)))
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+            .child("+");
+        div()
+            .id("tab-bar")
+            .role(Role::TabList)
+            .flex()
+            .flex_none()
+            .items_center()
+            .bg(surface)
+            .font(font)
+            .text_size(px(13.))
+            .child(
+                div()
+                    .id("tab-strip")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .pt(px(6.))
+                    .px(px(6.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.bar)
+                    .children(chips)
+                    .child(new_tab),
+            )
+            .child(gear(muted, text))
+    }
+}
+
+/// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
+/// of the "+" beside it. Settings are ticket 17: until then it opens nothing.
+fn gear(muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
+    div()
+        .id("settings")
+        .role(Role::Button)
+        .aria_label("Settings")
+        .flex_none()
+        .mt(px(8.))
+        .mb(px(2.))
+        .mr(px(8.))
+        .ml(px(4.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .text_color(muted)
+        .hover(|s| s.text_color(text).bg(text.opacity(0.08)))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let at = |r: f32, angle: f32| {
+                        point(
+                            center.x + px(r * angle.cos()),
+                            center.y + px(r * angle.sin()),
+                        )
+                    };
+                    // Eight teeth around a ring.
+                    let mut teeth = PathBuilder::stroke(px(2.6));
+                    for tooth in 0..8 {
+                        let angle = tooth as f32 * std::f32::consts::FRAC_PI_4;
+                        teeth.move_to(at(4.0, angle));
+                        teeth.line_to(at(7.3, angle));
+                    }
+                    let mut ring = PathBuilder::stroke(px(2.4));
+                    for step in 0..=32 {
+                        let angle = step as f32 * std::f32::consts::TAU / 32.;
+                        if step == 0 {
+                            ring.move_to(at(4.3, angle));
+                        } else {
+                            ring.line_to(at(4.3, angle));
+                        }
+                    }
+                    for path in [teeth, ring] {
+                        match path.build() {
+                            Ok(path) => window.paint_path(path, muted),
+                            Err(err) => eprintln!("nevis-gpui: gear: {err}"),
+                        }
+                    }
+                },
+            )
+            .size(px(16.)),
+        )
+}
+
+/// A tab's draft as its text stands (`unsaved`: the version of text differing from the
+/// file's): named and written whenever that text changed since last written; let go once
+/// the text is saved (or back to the file's).
+fn update_draft(
+    (draft, drafted): (&mut Option<String>, &mut Option<u64>),
+    unsaved: Option<u64>,
+    write: impl FnOnce(&str),
+    remove: impl FnOnce(&str),
+) {
+    match unsaved {
+        Some(version) => {
+            let name = draft.get_or_insert_with(session::new_draft_name);
+            if *drafted != Some(version) {
+                write(name);
+                *drafted = Some(version);
+            }
+        }
+        None => {
+            if let Some(name) = draft.take() {
+                remove(&name);
+            }
+            *drafted = None;
+        }
+    }
+}
+
+/// Where the tab in front (`active`) is among the tabs kept (`kept`: whether each is): the
+/// next kept one if it isn't, else the last.
+fn kept_active(kept: &[bool], active: usize) -> usize {
+    let before = kept.iter().take(active).filter(|k| **k).count();
+    before.min(kept.iter().filter(|k| **k).count().saturating_sub(1))
+}
+
+/// "~/Documents" for a folder in the home folder.
+fn tilde(path: &Path) -> String {
+    match std::env::home_dir().and_then(|home| path.strip_prefix(&home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn remember_place(editor: &Entity<Editor>, cx: &App) {
+    let editor = editor.read(cx);
+    if let Some(path) = editor.path() {
+        let (line, column) = editor.caret_place();
+        positions::keep(&path.to_string_lossy(), line, column);
+    }
+}
+
+/// Every window's tabs, as entities: a window being updated is out of `cx.windows()` meanwhile,
+/// and a session written without it would drop its drafts.
+#[derive(Default)]
+struct Registry(Vec<gpui::WeakEntity<Tabs>>);
+
+impl Global for Registry {}
+
+/// The windows of tabs, oldest first (one closing may have none left).
+fn windows(cx: &App) -> Vec<Entity<Tabs>> {
+    let open = cx
+        .try_global::<Registry>()
+        .map_or(&[][..], |o| o.0.as_slice());
+    open.iter().filter_map(|w| w.upgrade()).collect()
+}
+
+/// Writes every window's tabs (and the windows set aside) as the session, and their drafts.
+pub fn store(cx: &mut App) {
+    if !session::enabled() {
+        return;
+    }
+    let mut kept: Vec<WindowState> = windows(cx)
+        .into_iter()
+        .map(|w| w.update(cx, |tabs, cx| tabs.keep(cx)))
+        .collect();
+    kept.extend(
+        cx.try_global::<Dormant>()
+            .map(|d| d.0.clone())
+            .unwrap_or_default(),
+    );
+    session::store(&Session { windows: kept });
+}
+
+/// Ctrl+Q: everything kept for next time, nothing asked; then nevis quits. Where no session
+/// is kept (measurement runs), the unsaved changes are asked about instead.
+/// shortcut: there, only the first window's tab with unsaved changes is asked about.
+pub fn quit(cx: &mut App) {
+    if session::enabled() {
+        for tabs in windows(cx) {
+            tabs.read(cx).remember_places(cx);
+        }
+        store(cx);
+        return cx.quit();
+    }
+    for window in cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Tabs>())
+    {
+        let asked = window.update(cx, |tabs, window, cx| {
+            let ix = tabs
+                .tabs
+                .iter()
+                .position(|t| t.editor.read(cx).is_modified())?;
+            tabs.select(ix, window, cx);
+            let editor = tabs.tabs[ix].editor.clone();
+            Some(editor.update(cx, |e, cx| e.may_leave(true, window, cx)))
+        });
+        if let Ok(Some(false)) = asked {
+            return;
+        }
+    }
+    cx.quit();
+}
+
+/// A new window of tabs (`fill` adds them), its title following the tab in front.
+pub fn open_window(
+    folder: Option<PathBuf>,
+    fill: impl FnOnce(&mut Tabs, &mut Window, &mut Context<Tabs>),
+    cx: &mut App,
+) -> Result<gpui::WindowHandle<Tabs>, String> {
+    let app_id = std::env::var("NEVIS_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned());
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(900.), px(1000.)), cx);
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("nevis".into()),
+            ..Default::default()
+        }),
+        app_id: Some(app_id),
+        ..Default::default()
+    };
+    // Timing runs are unfocused windows: keep their full frame rate, or the numbers measure
+    // GPUI's 30 fps cap for inactive windows.
+    let options = if std::env::var_os("NEVIS_BENCH").is_some() {
+        gpui::WindowOptions {
+            inactive_frame_interval: None,
+            low_power_frame_interval: None,
+            ..options
+        }
+    } else {
+        options
+    };
+    let handle = cx
+        .open_window(options, |window, cx| {
+            cx.new(|cx| {
+                let mut tabs = Tabs::new(folder);
+                fill(&mut tabs, window, cx);
+                if tabs.is_empty() {
+                    tabs.new_tab(window, cx);
+                }
+                let active = tabs.active;
+                tabs.select(active, window, cx);
+                tabs
+            })
+        })
+        .map_err(|err| err.to_string())?;
+    handle
+        .update(cx, |_, window, cx| {
+            let tabs = cx.entity().downgrade();
+            let open = &mut cx.default_global::<Registry>().0;
+            open.retain(|w| w.upgrade().is_some());
+            open.push(tabs.clone());
+            window.on_window_should_close(cx, move |window, cx| {
+                tabs.upgrade()
+                    .is_none_or(|tabs| may_close_window(&tabs, window, cx))
+            });
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(handle)
+}
+
+/// The window is asked to close: true if it may now. The last window keeps everything for
+/// next time and asks nothing; one of several asks about its unsaved tabs, which then go.
+fn may_close_window(tabs: &Entity<Tabs>, window: &mut Window, cx: &mut App) -> bool {
+    if !session::enabled() {
+        let editor = tabs
+            .read(cx)
+            .tabs
+            .iter()
+            .map(|t| t.editor.clone())
+            .find(|e| e.read(cx).is_modified());
+        return editor.is_none_or(|e| e.update(cx, |e, cx| e.may_leave(false, window, cx)));
+    }
+    if windows(cx).iter().any(|w| w != tabs) {
+        let may = tabs.update(cx, |tabs, cx| tabs.may_leave_alone(window, cx));
+        if may {
+            store(cx);
+        }
+        return may;
+    }
+    tabs.read(cx).remember_places(cx);
+    store(cx);
+    true
+}
+
+impl Render for Tabs {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.window_title(cx);
+        if title != self.title {
+            if std::env::var_os("NEVIS_CONTROL").is_some() {
+                // For flow scripts, which can't see the title bar.
+                eprintln!("nevis-gpui: title: {title}");
+            }
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        // A single tab needs no tab bar, unless the settings say otherwise.
+        let bar = self.tabs.len() > 1 || settings::get().tab_bar_always;
+        let colors = &cx.global::<Theme>().colors;
+        div()
+            .key_context("Tabs")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(hsla(colors.surface))
+            .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
+                if let Some(id) = this.current().map(|e| e.entity_id()) {
+                    this.close(id, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, w, cx| this.reopen(w, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step(1, w, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, w, cx| this.move_current(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, w, cx| this.move_current(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Open, w, cx| this.open_dialog(w, cx)))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, cx| {
+                let tabs = cx.entity();
+                // Outside this update: closing reads every window's tabs.
+                window.defer(cx, move |window, cx| {
+                    if may_close_window(&tabs, window, cx) {
+                        window.remove_window();
+                    }
+                });
+            }))
+            .on_action(cx.listener(|_, _: &NewWindow, _, cx| {
+                cx.defer(|cx| {
+                    if let Err(err) = open_window(None, |_, _, _| {}, cx) {
+                        eprintln!("nevis-gpui: no window: {err}");
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &Tab1, w, cx| this.pick(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab2, w, cx| this.pick(2, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab3, w, cx| this.pick(3, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab4, w, cx| this.pick(4, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab5, w, cx| this.pick(5, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab6, w, cx| this.pick(6, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab7, w, cx| this.pick(7, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab8, w, cx| this.pick(8, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab9, w, cx| this.pick(9, w, cx)))
+            .on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, _, cx| {
+                if this.alt != e.modifiers.alt {
+                    this.alt = e.modifiers.alt;
+                    cx.notify();
+                }
+            }))
+            .when(bar, |d| d.child(self.tab_bar(cx)))
+            .child(
+                div()
+                    .id("page")
+                    .flex_1()
+                    .min_h_0()
+                    .role(Role::TabPanel)
+                    .children(self.current().cloned()),
+            )
+    }
+}
+
+impl Focusable for Tabs {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.current() {
+            Some(editor) => editor.focus_handle(cx),
+            None => cx.focus_handle(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The draft name, and what was written and removed, after each step.
+    fn run(
+        steps: &[Option<u64>],
+        start: (Option<String>, Option<u64>),
+    ) -> (Option<String>, Vec<String>, Vec<String>) {
+        let (mut draft, mut drafted) = start;
+        let (mut written, mut removed) = (Vec::new(), Vec::new());
+        for unsaved in steps {
+            update_draft(
+                (&mut draft, &mut drafted),
+                *unsaved,
+                |name| written.push(name.to_owned()),
+                |name| removed.push(name.to_owned()),
+            );
+        }
+        (draft, written, removed)
+    }
+
+    #[test]
+    fn unsaved_text_gets_a_draft_written_once_per_change() {
+        // Typed (version 3), the caret moved (still 3), typed again (4).
+        let (draft, written, removed) = run(&[None, Some(3), Some(3), Some(4)], (None, None));
+        let name = draft.expect("a draft");
+        assert!(session::is_draft_name(&name));
+        assert_eq!(written, [name.clone(), name]);
+        assert!(removed.is_empty());
+    }
+
+    #[test]
+    fn a_saved_note_lets_its_draft_go() {
+        let (draft, written, removed) = run(&[Some(1), None], (None, None));
+        assert_eq!(draft, None);
+        assert_eq!(removed, written);
+    }
+
+    #[test]
+    fn a_draft_brought_back_is_written_again_only_once_its_text_changes() {
+        let (draft, written, _) = run(&[Some(0)], (Some("77".into()), Some(0)));
+        assert_eq!((draft.as_deref(), written.len()), (Some("77"), 0));
+        let (_, written, _) = run(&[Some(0), Some(1)], (Some("77".into()), Some(0)));
+        assert_eq!(written, ["77"]);
+    }
+
+    #[test]
+    fn the_tab_in_front_is_counted_among_the_tabs_kept() {
+        // a, an empty new note (not kept), b.
+        assert_eq!(kept_active(&[true, false, true], 0), 0);
+        assert_eq!(kept_active(&[true, false, true], 2), 1);
+        // The empty note in front: the tab after it, or the last.
+        assert_eq!(kept_active(&[true, false, true], 1), 1);
+        assert_eq!(kept_active(&[true, true, false], 2), 1);
+        assert_eq!(kept_active(&[false], 0), 0);
+        assert_eq!(kept_active(&[], 0), 0);
+    }
+}
