@@ -51,6 +51,22 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   run backgrounds have the same order problem (and negative widths in right-to-left text):
   nevis draws its backgrounds itself instead. Carry it to loom; upstream it as a PR.
 
+## cosmic-text 0.19.0, vendored with one local fix (nevis only)
+
+`cosmic-text/` is cosmic-text 0.19.0 (MIT OR Apache-2.0, both license files kept) as published on
+crates.io, copied from the cargo registry with only `src/`, the licenses, README and CHANGELOG;
+the `[[test]]`, `[[bench]]` and dev-dependency entries are cut from its `Cargo.toml` because their
+files are left out. The root `Cargo.toml` swaps it in with `[patch.crates-io]`.
+
+The fix, marked `// nevis:` in `src/shape.rs` `ShapeLine::layout_spans`: a line laid out without a
+start position (GPUI always uses `Wrap::None`, so every line) still treated span 0 as "the span
+the line resumes in", at word 0. When span 0 runs against the paragraph direction (the digits of
+"286. سلام" or "۲۸۶ سلام", an LTR span opening an RTL line), its range became the empty
+`ZERO..ZERO`, so those glyphs were never drawn. Both places now require `start_opt.is_some()`.
+Tested by `app/src/bidi.rs` `leading_digits`. Not reported upstream (local patch by decision);
+drop this folder and the `[patch.crates-io]` line once a cosmic-text release lays out "286 سلام"
+with all its glyphs (run those tests against it first). If loom re-vendors GPUI, carry it there too.
+
 ## Not applied (kept in `prs/` for reference)
 
 - #67197: another fix of the same function as #67098; conflicts with it.

@@ -353,17 +353,37 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod leading_digits {
-    /// Digits (European or Persian) at the start of a right-to-left line get no glyphs from
-    /// cosmic-text 0.19 (GPUI's Linux shaper): "286 سلام" draws as "سلام". Found in ticket 04;
-    /// run with `--ignored` to see if an update fixed it.
-    #[test]
-    #[ignore = "cosmic-text 0.19 drops them; see the doc comment"]
-    fn leading_digits_of_a_right_to_left_line_are_shaped() {
-        for t in ["286 سلام", "۲۸۶ سلام"] {
-            let l = super::tests::shape(t);
-            let first = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.index).min();
-            assert_eq!(first, Some(0), "{t:?}");
+    /// Every digit of `t` has a glyph. cosmic-text 0.19 dropped the left-to-right span that
+    /// opens a right-to-left line (digits before Persian), so "286 سلام" drew as "سلام"; nevis
+    /// patches it in `vendor/cosmic-text` (vendor/PATCHES.md).
+    fn assert_digits_drawn(t: &str) {
+        let l = super::tests::shape(t);
+        let drawn: Vec<usize> = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.index).collect();
+        for (i, c) in t.char_indices().filter(|(_, c)| c.is_numeric()) {
+            assert!(drawn.contains(&i), "{t:?}: {c:?} at byte {i} has no glyph");
         }
     }
-}
 
+    #[test]
+    fn digits_opening_a_right_to_left_line_are_drawn() {
+        assert_digits_drawn("286 سلام");
+        assert_digits_drawn("۲۸۶ سلام");
+    }
+
+    #[test]
+    fn numbered_persian_list_lines_keep_their_numbers() {
+        assert_digits_drawn("286. سلام");
+        assert_digits_drawn("۲۸۶. سلام دنیا");
+        assert_digits_drawn("1. یک\u{a0}۲. دو");
+    }
+
+    #[test]
+    fn digits_in_the_middle_of_lines_are_drawn() {
+        // Right-to-left paragraph, digits mid-line; left-to-right paragraph with Persian and
+        // Arabic-Indic digits mid-line.
+        assert_digits_drawn("سلام 286 دنیا");
+        assert_digits_drawn("سلام ۲۸۶ دنیا");
+        assert_digits_drawn("page ۲۸۶ and ٢٨٦ of 300");
+        assert_digits_drawn("hello سلام 286 world");
+    }
+}
