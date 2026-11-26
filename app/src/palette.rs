@@ -32,7 +32,7 @@ pub struct Item {
 }
 
 /// Runs the picked item (its index in the items given), after the popup has closed.
-type Pick = Box<dyn Fn(usize, &mut Window, &mut App)>;
+pub type Pick = Box<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub struct Picker {
     /// What a screen reader calls the popup, and its list.
@@ -104,6 +104,12 @@ impl Picker {
             }
         });
         Self::new(("Command palette", "Commands", "Run a command", "No commands"), 520., items, None, pick, cx)
+    }
+
+    /// A list of `names` to pick one of, as GTK nevis shows its templates in the palette.
+    pub fn choices(title: &'static str, name: &str, names: Vec<String>, pick: Pick, cx: &mut Context<Self>) -> Self {
+        let items = names.into_iter().map(|n| Item { label: n.into(), keys: Vec::new(), indent: 0, strong: false }).collect();
+        Self::new((title, name, title, "Nothing to pick"), 480., items, None, pick, cx)
     }
 
     /// The outline of `editor`'s note: its headings, the one the caret is in selected.

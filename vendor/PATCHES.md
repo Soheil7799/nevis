@@ -50,6 +50,11 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   kept the last run's colour. It now starts the walk over when a glyph goes back. GPUI's own
   run backgrounds have the same order problem (and negative widths in right-to-left text):
   nevis draws its backgrounds itself instead. Carry it to loom; upstream it as a PR.
+- Files dropped after typing (nevis ticket 20). `gpui/src/window.rs` `dispatch_event` left the
+  input modality at keyboard for a file drag (Wayland sends no pointer motion during one), so
+  `Hitbox::is_hovered` said no to every hitbox and `on_drop` never ran once a key had been
+  pressed. A `FileDrop` event now counts as the pointer's. Checked in a test flow: a drop right
+  after typing. Carry it to loom; upstream it as a PR.
 
 ## cosmic-text 0.19.0, vendored with one local fix (nevis only)
 

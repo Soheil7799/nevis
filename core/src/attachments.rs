@@ -1,7 +1,9 @@
-//! Pasted images: saved as PNG files in `attachments/` beside the note, and linked from it.
+//! Pasted images (saved as PNG files) and dropped files (copied): in `attachments/` beside the
+//! note, and linked from it.
 //! A note with no file yet keeps them aside until its first save brings them beside it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use crate::{links, positions};
 
@@ -20,11 +22,38 @@ pub fn starts(aside: &str) -> (String, &'static str) {
 /// numbered when `taken` says that name is in use.
 pub fn name(when: (i32, u32, u32, u32, u32, u32), taken: impl Fn(&str) -> bool) -> String {
     let (year, month, day, hour, minute, second) = when;
-    let stem = format!("Pasted image {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}-{second:02}");
+    free(&format!("Pasted image {year:04}-{month:02}-{day:02} {hour:02}-{minute:02}-{second:02}.png"), taken)
+}
+
+/// `name`, or once it is `taken` "name 2.ext", "name 3.ext" and on, as Obsidian numbers them.
+pub fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, extension) = match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
+        Some((stem, extension)) => (stem, format!(".{extension}")),
+        None => (name, String::new()),
+    };
     (1..)
-        .map(|n| if n == 1 { format!("{stem}.png") } else { format!("{stem} {n}.png") })
+        .map(|n| if n == 1 { name.to_owned() } else { format!("{stem} {n}{extension}") })
         .find(|name| !taken(name))
         .unwrap_or_default()
+}
+
+/// Copies `file` (dropped on a note) into `folder`, made if need be, under its own name or a
+/// free one; that name.
+pub fn copy_in(file: &Path, folder: &Path) -> io::Result<String> {
+    let own = file.file_name().ok_or_else(|| io::Error::other("not a file"))?.to_string_lossy().into_owned();
+    fs::create_dir_all(folder)?;
+    let name = free(&own, |name| folder.join(name).exists());
+    fs::copy(file, folder.join(&name))?;
+    Ok(name)
+}
+
+/// The Markdown for an attachment at `path`: a picture for an image, else a link by its name.
+pub fn file_link(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let picture = name
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].contains(&extension.to_lowercase().as_str()));
+    if picture { link(path) } else { format!("[{name}]({})", encode(path)) }
 }
 
 /// The Markdown for the image at `path` (relative to the note, or absolute), with spaces and
@@ -80,6 +109,22 @@ mod tests {
     fn a_pasted_image_is_named_by_when_and_numbered_if_taken() {
         assert_eq!(name(WHEN, |_| false), "Pasted image 2026-10-08 16-20-11.png");
         assert_eq!(name(WHEN, |name| name == "Pasted image 2026-10-08 16-20-11.png"), "Pasted image 2026-10-08 16-20-11 2.png");
+    }
+
+    #[test]
+    fn a_dropped_file_is_copied_in_under_a_free_name_and_linked_by_kind() {
+        let root = std::env::temp_dir().join(format!("nevis-attach-{}", std::process::id()));
+        let (outside, folder) = (root.join("outside"), root.join("note/attachments"));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("plan (v2).pdf"), "pdf").unwrap();
+        assert_eq!(copy_in(&outside.join("plan (v2).pdf"), &folder).unwrap(), "plan (v2).pdf");
+        assert_eq!(copy_in(&outside.join("plan (v2).pdf"), &folder).unwrap(), "plan (v2) 2.pdf");
+        assert_eq!(fs::read_to_string(folder.join("plan (v2) 2.pdf")).unwrap(), "pdf");
+        assert!(outside.join("plan (v2).pdf").exists());
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(file_link("attachments/plan (v2).pdf"), "[plan (v2).pdf](attachments/plan%20%28v2%29.pdf)");
+        assert_eq!(file_link("attachments/Sea.JPG"), "![](attachments/Sea.JPG)");
+        assert_eq!(free("README", |name| name == "README"), "README 2");
     }
 
     #[test]

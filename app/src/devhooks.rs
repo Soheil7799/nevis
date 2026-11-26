@@ -9,8 +9,12 @@
 //!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
 //!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
 //!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
-//!   negative), `action:<namespace::Name>` (any action, as a key bound to it would). Input
-//!   goes to the first window, or after `window:settings` to Settings (`window:main` back).
+//!   negative), `action:<namespace::Name>` (any action, as a key bound to it would),
+//!   `drag-file:x,y,<file>` then `drop-file:x,y` (a file dragged in from a file manager and
+//!   dropped there; a frame apart, so the drop finds what is under it) and `clip-image:<file.png>`
+//!   (that picture is what the next paste gets, as a screenshot copied; headless gamescope
+//!   hands an app nothing it put on the clipboard itself). Input goes to the first window, or
+//!   after `window:settings` to Settings (`window:main` back).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
@@ -88,6 +92,15 @@ pub fn start(cx: &mut App) {
         })
         .detach();
     }
+}
+
+thread_local! {
+    static PASTED: std::cell::Cell<Option<gpui::ClipboardItem>> = const { std::cell::Cell::new(None) };
+}
+
+/// What `clip-image:` left for the next paste, taken.
+pub fn pasted() -> Option<gpui::ClipboardItem> {
+    PASTED.take()
 }
 
 /// A control line's input, given to the first window.
@@ -173,13 +186,27 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 other => other,
             });
         }
+        "drag-file" if numbers.len() >= 2 => {
+            let file = args.splitn(3, ',').nth(2).ok_or("drag-file:x,y,<file>")?;
+            let paths = gpui::ExternalPaths([PathBuf::from(file.trim())].into_iter().collect());
+            events.push(PlatformInput::FileDrop(gpui::FileDropEvent::Entered { position: at(0), paths }));
+        }
+        "drop-file" if numbers.len() >= 2 => {
+            events.push(PlatformInput::FileDrop(gpui::FileDropEvent::Submit { position: at(0) }));
+        }
+        "clip-image" => {
+            let bytes = std::fs::read(args.trim()).map_err(|e| format!("{}: {e}", args.trim()))?;
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+            PASTED.set(Some(gpui::ClipboardItem::new_image(&image)));
+            return Ok(());
+        }
         "action" => {
             let action = cx.build_action(args.trim(), None).map_err(|e| e.to_string())?;
             return window
                 .update(cx, |_, window, cx| window.dispatch_action(action, cx))
                 .map_err(|e| e.to_string());
         }
-        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, action, window)".to_owned()),
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, drag-file, drop-file, clip-image, action, window)".to_owned()),
     }
     window
         .update(cx, move |_, window, cx| {

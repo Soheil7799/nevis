@@ -19,8 +19,10 @@
 //! own paragraph. Right after an edit the word at the caret isn't underlined until the caret
 //! leaves it (libspelling's "not while typing").
 //!
-//! Right-click on a word, or Shift+F10 / the Menu key at the caret: corrections, Add to
-//! Dictionary, Ignore, and the languages installed. A correction is one undo step.
+//! Right-click, or Shift+F10 / the Menu key at the caret, opens the note's menu, as GTK nevis's:
+//! on a misspelled word its corrections, Add to Dictionary and Ignore first; then Cut, Copy,
+//! Paste, Select All and Make Link, the window's file commands, and with spell checking on the
+//! languages installed. A correction is one undo step.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -46,7 +48,7 @@ actions!(
     [
         /// Turns spell checking on or off (Settings → Check spelling).
         ToggleSpellCheck,
-        /// Corrections for the word at the caret, and the languages.
+        /// The note's menu at the caret: corrections for its word, editing and file commands.
         SpellMenu,
         SpellMenuUp,
         SpellMenuDown,
@@ -128,7 +130,52 @@ enum Item {
     Correct(String),
     Add,
     Ignore,
+    /// A command: its label, its action's name, and its group (a line between groups).
+    Run(&'static str, &'static str, u8),
     Language(String),
+}
+
+impl Item {
+    /// Items of one group are listed together, a line between groups.
+    fn group(&self) -> u8 {
+        match self {
+            Item::Correct(_) => 0,
+            Item::Add | Item::Ignore => 1,
+            Item::Run(_, _, group) => *group,
+            Item::Language(_) => 9,
+        }
+    }
+}
+
+/// The menu's commands, as GTK nevis's text menu and its extra items have them.
+/// shortcut: Export, Print and the reading views join once nevis-gpui has them (#11, #19).
+const COMMANDS: [(&str, &str, u8); 13] = [
+    ("Cut", "editor::Cut", 2),
+    ("Copy", "editor::Copy", 2),
+    ("Paste", "editor::Paste", 2),
+    ("Select All", "editor::SelectAll", 2),
+    ("Make Link", "editor::MakeLink", 2),
+    ("New Tab", "tabs::NewTab", 3),
+    ("Open…", "tabs::Open", 3),
+    ("Open Folder…", "tabs::OpenFolder", 3),
+    ("Save", "editor::Save", 3),
+    ("Save As…", "editor::SaveAs", 3),
+    ("Find…", "find::Find", 4),
+    ("Keyboard Shortcuts", "commands::ShowHelp", 5),
+    ("About nevis", "commands::About", 5),
+];
+
+/// The commands the menu offers: Cut and Copy only with a selection, Make Link in Markdown.
+/// shortcut: left out rather than shown greyed as GTK does.
+fn commands(selected: bool, markdown: bool) -> impl Iterator<Item = Item> {
+    COMMANDS
+        .into_iter()
+        .filter(move |(label, _, _)| match *label {
+            "Cut" | "Copy" => selected,
+            "Make Link" => markdown,
+            _ => true,
+        })
+        .map(|(label, action, group)| Item::Run(label, action, group))
 }
 
 pub struct SpellState {
@@ -389,9 +436,6 @@ impl Editor {
 
     /// Right-click: the caret goes there (unless it is in a selection), and the menu opens.
     fn spell_click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.spell.on || self.spell.dictionaries.is_none() {
-            return;
-        }
         window.focus(&self.focus, cx);
         let at = self.index_at(e.position);
         if self.sel.is_empty() {
@@ -402,20 +446,17 @@ impl Editor {
 
     /// Shift+F10 / Menu: the menu for the word at the caret, under it.
     fn spell_menu_key(&mut self, _: &SpellMenu, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.spell.on || self.spell.dictionaries.is_none() {
-            return;
-        }
         let caret = self.cursor();
         let Some((at, height)) = self.caret_point(caret) else { return };
         self.open_spell_menu(caret, point(at.x, at.y + height), cx);
     }
 
     fn open_spell_menu(&mut self, at: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(dictionaries) = self.spell.dictionaries.clone() else { return };
+        let dictionaries = self.spell.dictionaries.clone().filter(|_| self.spell.on);
         let ix = self.rope.byte_to_line(at);
         let start = self.line_start(ix);
         let text = self.line_text(ix);
-        let word = self.spell_skip(ix, &text).and_then(|skip| {
+        let word = dictionaries.clone().zip(self.spell_skip(ix, &text)).and_then(|(dictionaries, skip)| {
             let local = at - start;
             words(&text)
                 .find(|r| r.start <= local && local <= r.end)
@@ -423,7 +464,7 @@ impl Editor {
                 .filter(|r| !dictionaries.check(&text[r.clone()], &self.spell.known))
                 .map(|r| (start + r.start..start + r.end, text[r].to_owned()))
         });
-        let looking = word.clone().map(|(_, word)| {
+        let looking = word.clone().zip(dictionaries).map(|((_, word), dictionaries)| {
             cx.spawn(async move |this, cx| {
                 let corrections = cx
                     .background_spawn(async move {
@@ -462,12 +503,15 @@ impl Editor {
 
     /// The open menu's items, in order.
     fn spell_items(&self) -> Vec<Item> {
-        let (Some(menu), Some(d)) = (&self.spell.menu, &self.spell.dictionaries) else { return Vec::new() };
+        let Some(menu) = &self.spell.menu else { return Vec::new() };
         let mut items: Vec<Item> = menu.corrections.iter().flatten().cloned().map(Item::Correct).collect();
         if menu.word.is_some() {
             items.extend([Item::Add, Item::Ignore]);
         }
-        items.extend(d.installed.iter().cloned().map(Item::Language));
+        items.extend(commands(!self.sel.is_empty(), self.markdown));
+        if let Some(d) = self.spell.dictionaries.as_ref().filter(|_| self.spell.on) {
+            items.extend(d.installed.iter().cloned().map(Item::Language));
+        }
         items
     }
 
@@ -514,6 +558,10 @@ impl Editor {
                 self.spell.known = Arc::new(known);
                 self.spell.forget();
             }
+            Item::Run(_, action, _) => match cx.build_action(action, None) {
+                Ok(action) => window.dispatch_action(action, cx),
+                Err(err) => eprintln!("nevis-gpui: no command {action}: {err}"),
+            },
             Item::Language(language) => {
                 if let Err(err) = save_language(&language) {
                     eprintln!("nevis-gpui: spell language not kept: {err}");
@@ -553,7 +601,7 @@ impl Editor {
         let mut list = div()
             .id("spell-menu")
             .role(gpui::Role::Menu)
-            .aria_label("Spelling")
+            .aria_label("Note")
             .flex()
             .flex_col()
             .min_w(px(200.))
@@ -577,15 +625,16 @@ impl Editor {
                 Some(_) => {}
             }
         }
-        for (id, item) in self.spell_items().into_iter().enumerate() {
+        let items = self.spell_items();
+        for (id, item) in items.iter().cloned().enumerate() {
             let label = match &item {
                 Item::Correct(word) => word.clone(),
                 Item::Add => "Add to Dictionary".to_owned(),
                 Item::Ignore => "Ignore".to_owned(),
+                Item::Run(label, ..) => (*label).to_owned(),
                 Item::Language(name) => name.clone(),
             };
-            let first_language = matches!(item, Item::Language(_)) && !matches!(self.spell_items().get(id.wrapping_sub(1)), Some(Item::Language(_)));
-            if (item == Item::Add || first_language) && id > 0 {
+            if id.checked_sub(1).and_then(|before| items.get(before)).is_some_and(|before| before.group() != item.group()) {
                 list = list.child(separator());
             }
             let row = match &item {

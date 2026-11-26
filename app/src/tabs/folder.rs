@@ -36,6 +36,9 @@ impl Tabs {
         if let Some(path) = self.current().and_then(|e| e.read(cx).path().map(Path::to_owned)) {
             sidebar.update(cx, |s, cx| s.select(&path, cx));
         }
+        for tab in &self.tabs {
+            tab.editor.update(cx, |e, _| e.window_folder = Some(folder.clone()));
+        }
         self.folder = Some(folder);
         self.sidebar = Some((sidebar, subscription));
         self.sidebar_shown = true;

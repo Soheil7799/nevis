@@ -23,6 +23,7 @@ use crate::folder_search::FolderSearch;
 use crate::quick_open::QuickOpen as QuickOpenPopup;
 use crate::sidebar::Sidebar;
 
+mod extras;
 mod folder;
 mod notes;
 pub mod outside;
@@ -39,6 +40,10 @@ actions!(
         NewTab,
         /// A named note, in a folder window (asked for); elsewhere a new tab.
         NewNote,
+        /// A named note from one of the folder's templates (picked, then the name asked for).
+        NewFromTemplate,
+        /// Today's note in the folder (made if need be), as Obsidian's daily notes.
+        DailyNote,
         /// Closes the tab in front, asking first about unsaved changes.
         CloseTab,
         /// Opens the file of the tab closed last.
@@ -78,6 +83,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-t", NewTab, context),
         KeyBinding::new("ctrl-n", NewNote, context),
+        KeyBinding::new("ctrl-d", DailyNote, context),
         KeyBinding::new("ctrl-w", CloseTab, context),
         KeyBinding::new("ctrl-shift-t", ReopenTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
@@ -259,6 +265,7 @@ impl Tabs {
             cx.observe(&editor, |this, _, cx| this.store_soon(cx)),
         ];
         let drafted = draft.as_ref().map(|_| editor.read(cx).version());
+        editor.update(cx, |e, _| e.window_folder = self.folder.clone());
         self.tabs.push(Tab {
             editor,
             draft,
@@ -1145,6 +1152,8 @@ impl Render for Tabs {
             .capture_any_mouse_down(|_, _, cx| crate::prefs::close(cx))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
             .on_action(cx.listener(|this, _: &NewNote, w, cx| this.new_note(w, cx)))
+            .on_action(cx.listener(|this, _: &NewFromTemplate, w, cx| this.pick_template(w, cx)))
+            .on_action(cx.listener(|this, _: &DailyNote, w, cx| this.daily_note(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if let Some(id) = this.current().map(|e| e.entity_id()) {
                     this.close(id, w, cx);
