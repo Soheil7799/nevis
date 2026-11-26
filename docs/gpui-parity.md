@@ -152,6 +152,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | System theme: follows the GTK colours | — | theme, core/gtkcolors | theme | done | `theme::tests`; `03-shots/3-system-gtk.png`, `4d-system-gtk-rewritten.png` (live) |
 | User themes in `~/.config/nevis/themes`, followed live | — | theme, core/palettes | theme | done | `theme::tests`; `03-shots/4a`–`4c` (rewritten by rename, added, chosen) |
 | Body and code fonts from settings | — | theme | theme, editor | done | `theme::tests`; `03-shots/1-nord-serif.png`, `2-txt-mono.png` |
+| The page as a rounded panel in the frame (0.3.0's look) | — | theme, window | tabs | done | `16-shots/look.sh`: `01-gtk-0.3.0` beside `02-gpui-island`; `smoke.sh` `27` (Gruvbox Dark), `30c` (find bar side by side) |
 
 ## Settings: Appearance
 
