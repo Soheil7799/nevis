@@ -21,9 +21,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, PromptLevel, ScrollEvent, StrikethroughStyle, Style, Subscription, Task,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill,
-    point, prelude::*, px, relative, size,
+    Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Subscription,
+    Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div,
+    fill, point, prelude::*, px, relative, size,
 };
 use notify::Watcher;
 use ropey::Rope;
@@ -34,8 +34,9 @@ use crate::file::{self, Disk, Stamp};
 use crate::history::History;
 use crate::lines::Lines;
 use crate::markdown::{self, Styling, View};
+use crate::syntax::Highlights;
 use crate::theme::{Theme, hsla};
-use crate::{aids, bidi, fonts, words};
+use crate::{aids, bidi, fonts, gutter, words};
 use nevis_core::color::Rgb;
 use nevis_core::links;
 use nevis_core::style::{self, Kind};
@@ -110,6 +111,8 @@ actions!(
         Save,
         /// Saves under a new name, asked for in the file dialog.
         SaveAs,
+        /// Shows or hides the line numbers (Settings → Line numbers).
+        ToggleLineNumbers,
     ]
 );
 
@@ -166,6 +169,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-insert", Paste, context),
         KeyBinding::new("ctrl-s", Save, context),
         KeyBinding::new("ctrl-shift-s", SaveAs, context),
+        KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, context),
     ]);
 }
 
@@ -267,6 +271,10 @@ pub struct Editor {
     note: Option<&'static str>,
     title: String,
     find: find::FindState,
+    /// Code colours, line by line (none for Markdown and plain text).
+    pub syntax: Highlights,
+    /// Line numbers show beside the text.
+    line_numbers: bool,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
     _theme_changed: Subscription,
 }
@@ -327,6 +335,8 @@ impl Editor {
             note: disk.is_none().then_some("new file"),
             title: String::new(),
             find: find::FindState::new(cx),
+            syntax: Highlights::new(&path, lines, is_markdown(&path)),
+            line_numbers: nevis_core::settings::get().line_numbers,
             _watch: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
@@ -511,6 +521,7 @@ impl Editor {
         let added = text.bytes().filter(|&b| b == b'\n').count();
         self.heights
             .splice(first..=last, std::iter::repeat_n(None, added + 1));
+        self.syntax.edited(first, last, added);
         if self.top_line > last {
             self.top_line = self.top_line - (last - first) + added;
         } else if self.top_line > first {
@@ -691,7 +702,10 @@ impl Editor {
             (m.start >= start && m.end <= start + text.len())
                 .then(|| view.to_view(m.start - start)..view.to_view(m.end - start))
         });
-        let runs = runs_for(&view, marked, &self.theme, self.markdown);
+        let runs = match self.syntax.tokens(ix) {
+            Some(tokens) => crate::syntax::runs(&view.text, tokens, marked, &self.theme),
+            None => runs_for(&view, marked, &self.theme, self.markdown),
+        };
         let line = window
             .text_system()
             .shape_text(
@@ -810,12 +824,22 @@ impl Editor {
         if let Some(bench) = self.bench.as_mut() {
             bench.layout_started = Some(std::time::Instant::now());
         }
-        let width = (bounds.size.width - PAD * 2.).max(px(80.));
+        let numbers_family = if self.markdown {
+            self.theme.body.clone()
+        } else {
+            self.theme.mono.clone()
+        };
+        let numbers_width = if self.line_numbers {
+            gutter::width(self.rope.len_lines(), &numbers_family, px(self.font_size), window)
+        } else {
+            px(0.)
+        };
+        let width = (bounds.size.width - PAD * 2. - numbers_width).max(px(80.));
         if width != self.heights_width {
             self.heights.iter_mut().for_each(|h| *h = None);
             self.heights_width = width;
         }
-        self.text_left = bounds.left() + PAD;
+        self.text_left = bounds.left() + PAD + numbers_width;
         let caret = self.cursor();
         let caret_line = self.rope.byte_to_line(caret);
         self.restyle(cx);
@@ -913,6 +937,28 @@ impl Editor {
             ix += 1;
         }
         self.shown = shown;
+        if let Some(last) = self.shown.last() {
+            self.highlight_to(last.line, cx);
+        }
+        let numbers = if self.line_numbers {
+            self.shown
+                .iter()
+                .map(|s| {
+                    let (line, at) = gutter::number(
+                        s.line,
+                        s.line == caret_line,
+                        self.text_left,
+                        s.top,
+                        (&numbers_family, px(self.font_size)),
+                        &self.theme,
+                        window,
+                    );
+                    (line, at, s.line_height)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Page Up/Down: the caret goes where the page has scrolled to (its paragraph shows its
         // markup from the next frame on).
         if let Some((at, select, down)) = self.page_caret.take() {
@@ -960,9 +1006,34 @@ impl Editor {
         Painted {
             lines: paint,
             chips: backgrounds,
+            numbers,
             selection,
             cursor,
         }
+    }
+
+    /// Lines `changed` got new colours: redrawn if they are in view.
+    pub fn highlighted(&mut self, changed: Range<usize>, cx: &mut Context<Self>) {
+        if changed.is_empty() {
+            return;
+        }
+        // Bold or italic may wrap differently.
+        if let Some(heights) = self.heights.get_mut(changed.clone()) {
+            heights.fill(None);
+        }
+        let in_view = self.shown.first().zip(self.shown.last()).is_some_and(|(first, last)| {
+            changed.start <= last.line && changed.end > first.line
+        });
+        if in_view {
+            cx.notify();
+        }
+    }
+
+    fn toggle_line_numbers(&mut self, _: &ToggleLineNumbers, _: &mut Window, cx: &mut Context<Self>) {
+        self.line_numbers = !self.line_numbers;
+        let on = self.line_numbers;
+        nevis_core::settings::change(|s| s.line_numbers = on);
+        cx.notify();
     }
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1077,6 +1148,7 @@ impl Editor {
                     // The dialog already asked before replacing a file.
                     editor.markdown = is_markdown(&path);
                     editor.heights.fill(None);
+                    editor.syntax = Highlights::new(&path, editor.rope.len_lines(), editor.markdown);
                     editor.path = path;
                     editor.disk = file::stamp(&editor.path);
                     editor.kept_mine = false;
@@ -1291,6 +1363,7 @@ impl Editor {
         self.parsing = None;
         let lines = self.rope.len_lines();
         self.heights = vec![None; lines];
+        self.syntax = Highlights::new(&self.path, lines, self.markdown);
         self.top_line = self.top_line.min(lines - 1);
         let caret = self.rope.char_to_byte(self.rope.byte_to_char(caret.min(self.rope.len_bytes())));
         self.sel = caret..caret;
@@ -2009,6 +2082,8 @@ impl EntityInputHandler for Editor {
 struct Painted {
     lines: Vec<(WrappedLine, Point<Pixels>, TextAlign, Pixels)>,
     chips: Vec<PaintQuad>,
+    /// Line numbers, with their line's row height.
+    numbers: Vec<(ShapedLine, Point<Pixels>, Pixels)>,
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
 }
@@ -2084,6 +2159,13 @@ impl Element for EditorElement {
                     eprintln!("nevis-gpui: paint: {err}");
                 }
             }
+            for (number, origin, line_height) in &painted.numbers {
+                if let Err(err) =
+                    number.paint(*origin, *line_height, TextAlign::Left, None, window, cx)
+                {
+                    eprintln!("nevis-gpui: paint: {err}");
+                }
+            }
             if focus.is_focused(window)
                 && let Some(cursor) = painted.cursor.take()
             {
@@ -2141,6 +2223,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::toggle_line_numbers))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::outdent))
             .on_action(cx.listener(Self::newline))

@@ -25,6 +25,8 @@ notify = "8.2"
 futures = "0.3"
 # The find bar (Unicode word boundaries and case folding).
 regex = "1"
+# Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 
 [dev-dependencies]
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }

@@ -77,7 +77,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Settings | Ctrl+, | prefs | #17 | todo | |
 | About nevis | palette: `win.about` | prefs | #17 | todo | |
 | Pick a theme | palette: `win.theme` | window, picker | #17 | todo | |
-| Line numbers | Ctrl+Shift+L | editor | #06 | todo | |
+| Line numbers | Ctrl+Shift+L | editor | gutter, editor | done | setting read at start, Ctrl+Shift+L toggles and saves it: `06-shots/09`, `10`; numbers on every file as in GTK: `06`, `07` |
 | Word wrap | Alt+Z | editor | #04 | todo | |
 | Larger text | Ctrl++, Ctrl+=, Ctrl+scroll | window, core/settings | #03 | todo | |
 | Smaller text | Ctrl+− | window, core/settings | #03 | todo | |
@@ -110,7 +110,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | editor, words | done | `words::tests` (ZWNJ words); `04-shots/01`–`06` (double/triple click, drag, shift-click, Ctrl+← in RTL), `31`–`39` (wheel, Page Up/Down, Ctrl+Home/End, Home/End of a wrapped row, ↓ keeps x); Ctrl+← → follow the screen in RTL as GtkSourceView 5.22's `move_cursor_words` does (checked in its source) |
 | Input methods (IME) | — | editor | editor | wip | composition is one undo step in code; no real input method used yet |
 | Persian and right-to-left text: direction per paragraph | — | editor, render | editor, lines, bidi | wip | `04-shots/01`–`11`; open bug: digits at the start of an RTL line are not drawn (cosmic-text 0.19, `bidi::leading_digits`, ignored test) |
-| Syntax highlighting of code files | — | editor (GtkSourceView) | #06 | todo | |
+| Syntax highlighting of code files | — | editor (GtkSourceView) | syntax | done | `syntax::tests`; `06-shots/01`–`08` (5 languages, 5 themes, a user theme), `11`–`12` (typing), `15`–`16` (large files); typing, scrolling and open gates on a 1 MB `.rs`: `06-shots/gates.jsonl`. No TOML grammar in syntect's set; TypeScript is read as JavaScript |
 
 ## Rendered view
 
