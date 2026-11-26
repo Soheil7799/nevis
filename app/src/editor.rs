@@ -49,6 +49,8 @@ use nevis_core::links;
 use nevis_core::style::{self, Block, Kind, Mark};
 use nevis_core::tables;
 
+mod attach;
+mod complete;
 mod find;
 mod spelling;
 
@@ -180,6 +182,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, context),
     ]);
     spelling::bind_keys(cx);
+    complete::bind_keys(cx);
 }
 
 const LINE_HEIGHT: f32 = 1.6;
@@ -313,6 +316,9 @@ pub struct Editor {
     note: Option<&'static str>,
     find: find::FindState,
     spell: spelling::SpellState,
+    complete: complete::CompleteState,
+    /// The folder the window shows (its sidebar's), if any: links complete in its vault.
+    pub window_folder: Option<PathBuf>,
     /// Live Preview's drawings of blocks by kind and source (none for one that can't be drawn,
     /// shown as written), the pictures by file, formulas by LaTeX and size; and where each
     /// checkbox was last drawn, with its "[ ]".
@@ -392,6 +398,8 @@ impl Editor {
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(cx),
             spell: spelling::SpellState::new(),
+            complete: complete::CompleteState::default(),
+            window_folder: None,
             drawings: RefCell::default(),
             pictures: RefCell::default(),
             formulas: RefCell::default(),
@@ -1602,9 +1610,13 @@ impl Editor {
                     editor.markdown = is_markdown(&path);
                     editor.heights.fill(None);
                     editor.syntax = Highlights::new(&path, editor.rope.len_lines(), editor.markdown);
+                    let first = editor.path.as_os_str().is_empty();
                     editor.path = path;
                     editor.disk = file::stamp(&editor.path);
                     editor.kept_mine = false;
+                    if first {
+                        editor.settle_attachments(window, cx);
+                    }
                     if editor.write(true, window, cx) {
                         editor.watch(window, cx);
                     }
@@ -2171,7 +2183,11 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let item = crate::devhooks::pasted().or_else(|| cx.read_from_clipboard());
+        if item.as_ref().is_some_and(|item| self.paste_attachment(item, window, cx)) {
+            return;
+        }
+        if let Some(text) = item.and_then(|item| item.text()) {
             if self.markdown
                 && let Some(change) = aids::paste_link(&self.selected_text(), &text, self.sel.clone())
             {
@@ -2762,9 +2778,11 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_drop(cx.listener(Self::drop_files))
             .child(EditorElement {
                 editor: cx.entity(),
             });
+        let note = self.with_completion(note, window, cx);
         let note = self.with_spelling(note, window, cx);
         self.with_find_bar(note, window, cx)
     }

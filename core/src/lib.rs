@@ -7,6 +7,7 @@ pub mod attachments;
 pub mod backlinks;
 pub mod classes;
 pub mod color;
+pub mod complete;
 pub mod daily;
 pub mod flowchart;
 pub mod fuzzy;

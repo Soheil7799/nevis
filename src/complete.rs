@@ -7,47 +7,7 @@ use std::rc::Rc;
 
 use gtk::{glib, prelude::*};
 
-/// What is being typed where the cursor is.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Context {
-    /// A link's note: `[[pla`.
-    Link(String),
-    /// A heading of the note before the `#`: `[[Plans#bud` (an empty note: this one).
-    Heading(String, String),
-    /// A tag: `#proj`.
-    Tag(String),
-    /// A callout type: `> [!war`.
-    Callout(String),
-}
-
-/// What is being typed at the end of `before` (the line up to the cursor), and how many
-/// characters back it starts: those a choice replaces.
-pub fn context(before: &str) -> Option<(Context, usize)> {
-    if let Some(open) = before.rfind("[[") {
-        let inside = &before[open + 2..];
-        if !inside.contains("]]") && !inside.contains('|') {
-            return Some(match inside.split_once('#') {
-                Some((note, heading)) => (Context::Heading(note.to_owned(), heading.to_owned()), heading.chars().count()),
-                None => (Context::Link(inside.to_owned()), inside.chars().count()),
-            });
-        }
-    }
-    let quoted = before.trim_start();
-    if quoted.starts_with('>') {
-        let marker = quoted.trim_start_matches(['>', ' ']);
-        if let Some(kind) = marker.strip_prefix("[!")
-            && !kind.contains(']')
-            && kind.chars().all(|c| c.is_alphanumeric() || c == '-')
-        {
-            return Some((Context::Callout(kind.to_owned()), kind.chars().count()));
-        }
-    }
-    let hash = before.rfind('#')?;
-    let word = &before[hash + 1..];
-    let after_space = before[..hash].chars().last().is_none_or(char::is_whitespace);
-    let tag_like = word.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '\u{200C}'));
-    (after_space && !word.is_empty() && tag_like).then(|| (Context::Tag(word.to_owned()), word.chars().count()))
-}
+pub use nevis_core::complete::{CALLOUTS, Context, ROWS, context};
 
 /// One choice: what is shown (Pango markup) and what it puts in.
 pub struct Offer {
@@ -61,9 +21,6 @@ pub struct Completion {
     list: gtk::ListBox,
     offers: RefCell<Vec<Offer>>,
 }
-
-/// Most rows shown.
-pub const ROWS: usize = 10;
 
 impl Completion {
     pub fn new() -> Rc<Self> {
@@ -147,10 +104,3 @@ pub fn markup(name: &str, hint: &str) -> String {
     let name = glib::markup_escape_text(name);
     if hint.is_empty() { name.to_string() } else { format!("{name}  <span alpha=\"55%\">{}</span>", glib::markup_escape_text(hint)) }
 }
-
-/// The callout types Obsidian knows, and their other names.
-pub const CALLOUTS: [&str; 27] = [
-    "note", "abstract", "summary", "tldr", "info", "todo", "tip", "hint", "important", "success", "check", "done",
-    "question", "help", "faq", "warning", "caution", "attention", "failure", "fail", "missing", "danger", "error",
-    "bug", "example", "quote", "cite",
-];

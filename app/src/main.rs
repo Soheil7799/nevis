@@ -14,6 +14,7 @@ mod ask;
 mod bench;
 mod bidi;
 mod blocks;
+mod clock;
 mod commands;
 mod devhooks;
 mod editor;

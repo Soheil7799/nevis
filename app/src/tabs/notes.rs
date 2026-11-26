@@ -1,14 +1,12 @@
 //! Notes made, renamed and trashed from the window, as GTK nevis's: Ctrl+N (and the sidebar's
 //! "+") asks for a new note's name in a folder window; a sidebar row's menu (right-click or
-//! Shift+F10) has New Note Here, Rename and Move to Trash.
-//!
-//! shortcut: a rename doesn't offer to update the links to the note (GTK nevis's
-//! `update_links`); add it with the backlinks work.
+//! Shift+F10) has New Note Here, Rename, Move to Trash and Show in File Manager. A renamed
+//! note's links are offered to follow it (`extras.rs`).
 
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Pixels, Point, PromptLevel, Window, point, px};
-use nevis_core::names;
+use nevis_core::{listing, names};
 
 use super::{How, Tabs};
 use crate::ask::Ask;
@@ -51,6 +49,12 @@ impl Tabs {
 
     /// Asks for a new note's name, makes it (empty) in `folder` and opens it.
     pub(super) fn ask_new_note(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_new_note_from(folder, None, window, cx);
+    }
+
+    /// Asks for a new note's name, makes it in `folder` (empty, or from `template`) and opens
+    /// it, the caret at the template's `{{cursor}}`.
+    pub(super) fn ask_new_note_from(&mut self, folder: PathBuf, template: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let suggestion = names::new_note(&child_names(&folder));
         let this = cx.entity().downgrade();
         let checked = folder.clone();
@@ -60,9 +64,29 @@ impl Tabs {
         };
         let done = move |name: String, window: &mut Window, cx: &mut App| {
             let path = folder.join(&name);
-            let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+            let (text, caret) = match &template {
+                Some(template) => match std::fs::read_to_string(template) {
+                    Ok(text) => super::extras::from_template(&text, &name, crate::clock::local(0)),
+                    Err(err) => {
+                        let detail = format!("{err} ({})", template.display());
+                        this.update(cx, |tabs, cx| tabs.alert("Could not read the template", &detail, window, cx)).ok();
+                        return;
+                    }
+                },
+                None => (String::new(), None),
+            };
+            let made = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
             this.update(cx, |tabs, cx| match made {
-                Ok(_) => tabs.open(path, None, How::NewTab, window, cx),
+                Ok(()) => {
+                    tabs.open(path, None, How::NewTab, window, cx);
+                    if let (Some((line, column)), Some(editor)) = (caret, tabs.current()) {
+                        editor.update(cx, |e, cx| e.go_to_place(line, column, cx));
+                    }
+                }
                 Err(err) => tabs.alert("Could not create the note", &format!("{err} ({})", path.display()), window, cx),
             })
             .ok();
@@ -86,7 +110,12 @@ impl Tabs {
             let Some(parent) = parent.as_ref().filter(|_| name != unchanged) else { return };
             let to = parent.join(&name);
             this.update(cx, |tabs, cx| match std::fs::rename(&path, &to) {
-                Ok(()) => tabs.follow_move(&path, &to, window, cx),
+                Ok(()) => {
+                    tabs.follow_move(&path, &to, window, cx);
+                    if !is_dir && listing::is_note(&unchanged) {
+                        tabs.offer_relink(&path, &to, window, cx);
+                    }
+                }
                 Err(err) => tabs.alert("Could not rename", &format!("{err} ({})", path.display()), window, cx),
             })
             .ok();
@@ -131,8 +160,8 @@ impl Tabs {
         .detach();
     }
 
-    /// A sidebar row's menu: new note there, rename, move to trash. At `at`, or (from the
-    /// keyboard) under the sidebar's header.
+    /// A sidebar row's menu: new note there, rename, move to trash, show in the file manager.
+    /// At `at`, or (from the keyboard) under the sidebar's header.
     /// shortcut: Shift+F10 puts it at the sidebar's top, not by the row; anchor it to the row's
     /// bounds if it reads as lost.
     pub(super) fn row_menu(&mut self, path: PathBuf, is_dir: bool, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -144,21 +173,59 @@ impl Tabs {
                 this.update(cx, |tabs, cx| run(tabs, target.clone(), window, cx)).ok();
             })
         };
-        let here = if is_dir { Some(path.clone()) } else { path.parent().map(Path::to_owned) };
-        let mut items = Vec::new();
-        if let Some(here) = here {
-            items.push(("New Note Here…", item(Tabs::ask_new_note, here)));
-        }
-        items.push(("Rename…", item(Tabs::ask_rename, path.clone())));
-        items.push(("Move to Trash", item(Tabs::ask_trash, path)));
+        let items = row_items(&path, is_dir)
+            .into_iter()
+            .map(|(label, row)| {
+                let run = match row {
+                    Row::NewHere(here) => item(Tabs::ask_new_note, here),
+                    Row::Rename(path) => item(Tabs::ask_rename, path),
+                    Row::Trash(path) => item(Tabs::ask_trash, path),
+                    // The portal's file manager opens the folder with the row's file selected.
+                    Row::Reveal(path) => Box::new(move |_: &mut Window, cx: &mut App| cx.reveal_path(&path)),
+                };
+                (label, run)
+            })
+            .collect();
         let at = at.unwrap_or(point(px(24.), px(40.)));
         self.show_popup(move |_, cx| Menu::new("File", at, items, cx), window, cx);
     }
 }
 
+/// What a sidebar row's menu item does, to the path it carries.
+#[derive(Debug, PartialEq)]
+enum Row {
+    NewHere(PathBuf),
+    Rename(PathBuf),
+    Trash(PathBuf),
+    Reveal(PathBuf),
+}
+
+/// A sidebar row's menu, as GTK nevis's: a new note in the folder (the row's, or the one it is
+/// in), rename, trash, and the row shown in the file manager.
+fn row_items(path: &Path, is_dir: bool) -> Vec<(&'static str, Row)> {
+    let here = if is_dir { Some(path.to_owned()) } else { path.parent().map(Path::to_owned) };
+    let mut items: Vec<(&'static str, Row)> = here.map(|here| ("New Note Here…", Row::NewHere(here))).into_iter().collect();
+    items.push(("Rename…", Row::Rename(path.to_owned())));
+    items.push(("Move to Trash", Row::Trash(path.to_owned())));
+    items.push(("Show in File Manager", Row::Reveal(path.to_owned())));
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_in_file_manager_reveals_the_row_itself() {
+        let note = Path::new("/n/Trips/a.md");
+        let items = row_items(note, false);
+        assert_eq!(items[0], ("New Note Here…", Row::NewHere(PathBuf::from("/n/Trips"))));
+        assert_eq!(items.last(), Some(&("Show in File Manager", Row::Reveal(note.to_owned()))));
+        let folder = Path::new("/n/Trips");
+        let items = row_items(folder, true);
+        assert_eq!(items[0].1, Row::NewHere(folder.to_owned()));
+        assert_eq!(items.last().map(|i| &i.1), Some(&Row::Reveal(folder.to_owned())));
+    }
 
     #[test]
     fn tabs_under_a_moved_folder_follow_it() {

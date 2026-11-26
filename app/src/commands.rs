@@ -90,6 +90,8 @@ use Section::*;
 /// Each action's name for people, and its section; in the order listed.
 const NAMES: &[(&str, &str, Section)] = &[
     ("tabs::NewNote", "New note (named, in a folder window)", File),
+    ("tabs::NewFromTemplate", "New note from a template", File),
+    ("tabs::DailyNote", "Today's note (in a folder window)", File),
     ("tabs::NewTab", "New tab", File),
     ("tabs::NewWindow", "New window", File),
     ("tabs::Open", "Open a file", File),
@@ -140,7 +142,7 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("editor::Paste", "Paste", Edit),
     ("editor::SelectAll", "Select all", Edit),
     ("editor::MakeLink", "Make a link", Edit),
-    ("spelling::SpellMenu", "Spelling corrections and languages", Edit),
+    ("spelling::SpellMenu", "The note's menu: corrections, cut, copy, paste, link", Edit),
     ("editor::MoveLinesUp", "Move lines up", Edit),
     ("editor::MoveLinesDown", "Move lines down", Edit),
     ("editor::Outdent", "Outdent, or the previous table cell", Edit),
@@ -161,7 +163,7 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("sidebar::Expand", "Open the folder, or go into it", Sidebar),
     ("sidebar::Collapse", "Close the folder, or go up", Sidebar),
     ("sidebar::Activate", "Open the file, or open or close the folder", Sidebar),
-    ("sidebar::RowMenu", "The row's menu: new note, rename, trash", Sidebar),
+    ("sidebar::RowMenu", "The row's menu: new note, rename, trash, show in the file manager", Sidebar),
     ("editor::Left", "Left", Moving),
     ("editor::Right", "Right", Moving),
     ("editor::Up", "Up", Moving),
@@ -201,6 +203,7 @@ const INTERNAL: &[&str] = &[
     "spelling::SpellMenuDown",
     "spelling::SpellMenuPick",
     "spelling::SpellMenuClose",
+    "complete::",
 ];
 
 /// A command as the palette lists it.
