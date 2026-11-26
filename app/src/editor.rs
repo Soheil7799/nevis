@@ -2809,7 +2809,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .cursor(if self.hand { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .size_full()
-            .bg(hsla(self.theme.colors.background))
+            // No background of its own: the page under it is a rounded panel in that colour.
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

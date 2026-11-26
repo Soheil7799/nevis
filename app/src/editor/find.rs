@@ -445,9 +445,11 @@ impl Editor {
             .gap_1()
             .px_3()
             .py_2()
-            .bg(hsla(c.surface))
+            // As GTK nevis's: a tint of the page, rounded at the top as the page is.
+            .bg(hsla(c.text).opacity(0.035))
+            .rounded_t(px(crate::tabs::PAGE_RADIUS))
             .border_b_1()
-            .border_color(hsla(c.border))
+            .border_color(hsla(c.text).opacity(0.07))
             .text_size(px(14.))
             .font_family(self.theme.body.clone())
             // A click on the bar's background keeps the focus where it is.
