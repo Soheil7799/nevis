@@ -133,7 +133,7 @@ impl Picker {
         let lines: Vec<usize> = headings.iter().map(|h| h.line).collect();
         let pick: Pick = Box::new(move |ix, _, cx| {
             if let Some(&line) = lines.get(ix) {
-                editor.update(cx, |editor, cx| editor.go_to_place(line as u32, 0, cx));
+                editor.update(cx, |editor, cx| editor.go_to_heading_line(line, cx));
             }
         });
         let empty = "No headings here. Lines starting with # are headings.";

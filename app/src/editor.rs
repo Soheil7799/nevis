@@ -1845,9 +1845,14 @@ impl Editor {
     pub fn jump_to_heading(&mut self, target: &str, cx: &mut Context<Self>) {
         let headings = nevis_core::outline::headings(&self.rope.to_string());
         if let Some(heading) = headings.iter().find(|h| nevis_core::anchors::points_at(target, &h.text)) {
-            (self.top_line, self.top_offset) = (heading.line, px(0.));
-            self.move_to(self.line_start(heading.line), cx);
+            self.go_to_heading_line(heading.line, cx);
         }
+    }
+
+    /// The caret to the start of the heading on `line`, that line at the top of the view.
+    pub fn go_to_heading_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        (self.top_line, self.top_offset) = (line, px(0.));
+        self.move_to(self.line_start(line), cx);
     }
 
     /// Another program may have written or deleted the file: as GTK nevis, a note with no
