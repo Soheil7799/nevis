@@ -37,6 +37,14 @@ Local edits, each marked `// loom:` in the code:
   `rust-toolchain.toml` for loom until then.
 - `gpui/examples/image/black-cat-typing.gif` (4.5 MB) left out: only that example uses it.
 
+nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy yet:
+- cosmic-text's per-word shaping cache, trimmed (nevis ticket 04). `gpui_wgpu/Cargo.toml` turns
+  on cosmic-text's `shape-run-cache` feature (an edit reshapes one word, not the whole
+  paragraph: the GPUI typing gate fails without it), and `gpui_wgpu/src/cosmic_text_system.rs`
+  `layout_line` calls `shape_run_cache.trim(1)` every 256 lines laid out, so words not shaped in
+  the last 256 to 512 layouts are forgotten and the cache stays bounded. Carry it to loom when
+  loom re-vendors (loom's typing gains the cache too); drop it if GPUI gets its own trimming.
+
 ## Not applied (kept in `prs/` for reference)
 
 - #67197: another fix of the same function as #67098; conflicts with it.

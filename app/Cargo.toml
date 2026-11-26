@@ -23,11 +23,6 @@ nevis-core = { path = "../core" }
 # Follows the themes folder (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"
-# Not used directly: turns on cosmic-text's per-word shaping cache inside GPUI's Linux text
-# system (feature unification), so an edit reshapes one word, not the whole paragraph.
-# shortcut: GPUI never trims that cache, so it grows with every distinct word shaped; trim it
-# (or ask upstream to) before daily use.
-cosmic-text = { version = "0.19", default-features = false, features = ["shape-run-cache"] }
 
 [dev-dependencies]
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }

@@ -628,6 +628,10 @@ impl CosmicTextSystemState {
 
     #[profiling::function]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+        // nevis: keep the shaping cache bounded: every 256 lines laid out, forget the words not
+        // shaped in the last 256 to 512.
+        static LAID_OUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if LAID_OUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 256 == 255 { self.font_system.shape_run_cache.trim(1); }
         if contains_paragraph_separator(text) {
             self.layout_line_with_separators(text, font_size, font_runs)
         } else {

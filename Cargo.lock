@@ -3209,7 +3209,6 @@ dependencies = [
 name = "nevis-gpui"
 version = "0.3.0"
 dependencies = [
- "cosmic-text",
  "futures",
  "gpui",
  "gpui_platform",
