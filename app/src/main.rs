@@ -17,6 +17,7 @@ mod blocks;
 mod clock;
 mod commands;
 mod devhooks;
+mod diagrams;
 mod editor;
 mod field;
 mod file;

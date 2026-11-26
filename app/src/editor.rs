@@ -772,7 +772,9 @@ impl Editor {
             let (top, bottom) = (self.rope.char_to_line(range.start), self.rope.char_to_line(range.end));
             Some((top == ix).then(|| {
                 let tall = drawing.size(width).height + blocks::ABOVE + blocks::BELOW;
-                (drawing, tall.max(row * (bottom + 1 - top)))
+                // A diagram takes its own height only, as in GTK nevis (its source is often longer).
+                let written = if block == Block::Chart { px(0.) } else { row * (bottom + 1 - top) };
+                (drawing, tall.max(written))
             }))
         });
         let view = match (&self.styled, &block) {
@@ -1334,6 +1336,10 @@ impl Editor {
             }
             let (a, b) = (self.rope.char_to_line(range.start), self.rope.char_to_line(range.end));
             let shown = |line: usize| self.shown.iter().find(|s| s.line == line);
+            // A code block drawn whole (a Mermaid diagram) has no box behind it, as in GTK nevis.
+            if matches!(look, crate::markdown::Panel::Code) && self.shown.iter().any(|s| s.drawn && (a..=b).contains(&s.line)) {
+                continue;
+            }
             let y0 = shown(a).map_or(bounds.top() - px(100.), |s| s.top);
             let y1 = shown(b).map_or(bounds.bottom() + px(100.), |s| s.top + s.height);
             // Its direction: its first strong letter's, as Pango's base direction.
