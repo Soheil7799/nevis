@@ -3,10 +3,11 @@
 //! among the vault's, and follow a renamed note.
 
 use std::ops::Range;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use pulldown_cmark::{Event, Tag};
 
-use crate::{links, markdown};
+use crate::{links, listing, markdown, obsidian, outline};
 
 /// Which of the vault's `files` a link opens. `target` is the link's path part, decoded
 /// (`Plans`, `Trips/Sicily.md`, `Figure 1.png`); `from` is the folder of the note holding the
@@ -130,6 +131,112 @@ fn renamed_in(source: &str, name: &str) -> Option<String> {
     Some(format!("{}{written}{after})", &source[..open]))
 }
 
+/// Notes bigger than this aren't read for the index (nobody writes a 4 MB note by hand).
+const BIGGEST: u64 = 4 << 20;
+
+/// A note's headings and tags, to go to (Ctrl+P) and to complete as they are typed.
+pub struct Note {
+    pub path: String,
+    pub headings: Vec<String>,
+    pub tags: Vec<String>,
+    /// Other names links may call it by (its front matter's `aliases`).
+    pub aliases: Vec<String>,
+}
+
+/// More files than this aren't listed (a vault that big is someone's home folder).
+const MOST: usize = 50_000;
+
+/// The vault a note in `note_folder` belongs to: the nearest folder holding `.obsidian`, else
+/// the window's folder when the note is inside it, else the note's own folder.
+pub fn root_of(note_folder: &Path, window_folder: Option<&Path>) -> PathBuf {
+    note_folder
+        .ancestors()
+        .find(|folder| folder.join(".obsidian").is_dir())
+        .or_else(|| window_folder.filter(|folder| note_folder.starts_with(folder)))
+        .unwrap_or(note_folder)
+        .to_path_buf()
+}
+
+/// Each note's headings and tags, read on a few threads.
+pub fn read_notes(root: &Path, notes: &[String]) -> Vec<Note> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let share = notes.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let running: Vec<_> = notes
+            .chunks(share)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .filter_map(|path| {
+                            let on_disk = root.join(path);
+                            if std::fs::metadata(&on_disk).is_ok_and(|m| m.len() > BIGGEST) {
+                                return None;
+                            }
+                            let text = std::fs::read_to_string(&on_disk).ok()?;
+                            let headings = outline::headings(&text).into_iter().map(|heading| heading.text).collect();
+                            let mut tags: Vec<String> = obsidian::tags(&text).into_iter().map(|range| text[range].to_owned()).collect();
+                            tags.sort();
+                            tags.dedup();
+                            let aliases = obsidian::aliases(&text);
+                            Some(Note { path: path.clone(), headings, tags, aliases })
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        running.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
+    })
+}
+
+/// Every file in the vault at `root`, relative to it with `/` between folders, hidden ones
+/// left out, links to folders not followed.
+pub fn files_in(root: &Path) -> Vec<String> {
+    let (mut files, mut folders) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            // Links to folders aren't followed: they could loop.
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(_) => {
+                    if let Ok(relative) = entry.path().strip_prefix(root) {
+                        files.push(relative.to_string_lossy().replace(MAIN_SEPARATOR, "/"));
+                    }
+                }
+                Err(_) => {}
+            }
+            if files.len() >= MOST {
+                return files;
+            }
+        }
+    }
+    files
+}
+
+/// The note `target` (a link's path, its `.md` aside) is another name of, by `notes`' aliases,
+/// case aside: for a link no file's name matches, as Obsidian falls back to aliases.
+pub fn by_alias(target: &str, notes: &[Note]) -> Option<String> {
+    let name = target.strip_suffix(".md").unwrap_or(target).to_lowercase();
+    notes.iter().find(|note| note.aliases.iter().any(|alias| alias.to_lowercase() == name)).map(|note| note.path.clone())
+}
+
+/// The file a link's `target` names, the way Obsidian finds it, for a note in `note_folder`
+/// (`window_folder`: the one the window shows): in its vault by path or name, else by a note's
+/// aliases. Reads the disk, so call it off the UI thread.
+pub fn find(target: &str, note_folder: &Path, window_folder: Option<&Path>) -> Option<PathBuf> {
+    let root = root_of(note_folder, window_folder);
+    let from = note_folder.strip_prefix(&root).ok()?.to_string_lossy().replace(MAIN_SEPARATOR, "/");
+    let files = files_in(&root);
+    let found = resolve(target, &from, &files).or_else(|| {
+        let notes: Vec<String> = files.iter().filter(|path| listing::is_note(path)).cloned().collect();
+        by_alias(target, &read_notes(&root, &notes))
+    })?;
+    Some(root.join(found))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +309,36 @@ mod tests {
         assert_eq!(resolve("../Plans.md", "Daily", &vault).as_deref(), Some("Plans.md"));
         assert_eq!(resolve("./Trips/Sicily.md", "Daily", &vault).as_deref(), Some("Daily/Trips/Sicily.md"));
         assert_eq!(resolve("Nowhere", "Daily", &vault), None);
+    }
+
+    fn note(path: &str, aliases: &[&str]) -> Note {
+        Note { path: path.to_owned(), headings: Vec::new(), tags: Vec::new(), aliases: aliases.iter().map(|alias| alias.to_string()).collect() }
+    }
+
+    #[test]
+    fn a_name_no_file_has_is_looked_for_among_aliases() {
+        let notes = vec![note("Other.md", &[]), note("Trips/Plan.md", &["Sicily trip", "Trip 2026"])];
+        assert_eq!(by_alias("sicily TRIP", &notes).as_deref(), Some("Trips/Plan.md"));
+        assert_eq!(by_alias("Trip 2026.md", &notes).as_deref(), Some("Trips/Plan.md"));
+        assert_eq!(by_alias("Nowhere", &notes), None);
+    }
+
+    #[test]
+    fn find_follows_a_link_through_the_vault_and_its_aliases() {
+        let root = std::env::temp_dir().join(format!("nevis-find-{}", std::process::id()));
+        let daily = root.join("Daily");
+        std::fs::create_dir_all(root.join("Trips")).unwrap();
+        std::fs::create_dir_all(&daily).unwrap();
+        std::fs::write(root.join("Trips/Sicily.md"), "---\naliases: [Summer trip]\n---\n# Sicily\n").unwrap();
+        std::fs::write(daily.join("Today.md"), "[[Sicily]]").unwrap();
+        std::fs::write(root.join("یادداشت.md"), "سلام").unwrap();
+        // From a note in a subfolder: anywhere in the window's folder, by name, alias or Persian name.
+        assert_eq!(find("Sicily", &daily, Some(&root)), Some(root.join("Trips/Sicily.md")));
+        assert_eq!(find("summer trip", &daily, Some(&root)), Some(root.join("Trips/Sicily.md")));
+        assert_eq!(find("یادداشت", &daily, Some(&root)), Some(root.join("یادداشت.md")));
+        assert_eq!(find("Nowhere", &daily, Some(&root)), None);
+        // Without the window's folder the vault is the note's own folder.
+        assert_eq!(find("Sicily", &daily, None), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
