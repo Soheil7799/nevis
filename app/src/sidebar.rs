@@ -487,7 +487,8 @@ impl Render for Sidebar {
             .font(fonts::font(theme.body.clone(), FontWeight::NORMAL))
             .text_size(px(13.5))
             .border_r_1()
-            .border_color(text.opacity(0.07))
+            // No line between the sidebar and the frame (GTK nevis's separator is the frame's colour).
+            .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(accent.opacity(0.7)))
             .on_mouse_down(MouseButton::Left, cx.listener(|s, _, window, cx| window.focus(&s.focus, cx)))
             .on_action(cx.listener(|s, _: &RowUp, _, cx| s.step(-1, cx)))

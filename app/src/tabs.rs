@@ -347,7 +347,7 @@ impl Tabs {
                     editor.update(cx, |e, cx| {
                         e.open(path, None, window, cx);
                         if let Some((line, column)) = place {
-                            e.go_to_place(line, column, cx);
+                            e.go_to_place_on_top(line, column, cx);
                         }
                     });
                     self.active
@@ -360,7 +360,7 @@ impl Tabs {
                     if let Some((line, column)) = place {
                         self.tabs[ix]
                             .editor
-                            .update(cx, |e, cx| e.go_to_place(line, column, cx));
+                            .update(cx, |e, cx| e.go_to_place_on_top(line, column, cx));
                     }
                     ix
                 }
@@ -403,13 +403,16 @@ impl Tabs {
             if unsaved.is_some() {
                 editor.set_unsaved();
             }
-            editor.go_to_place(state.line, state.column, cx);
             editor
         });
         let draft = unsaved.and(state.draft);
         let ix = self.add(editor, draft, window, cx);
         let reading = state.reading && !state.side_by_side;
-        self.tabs[ix].editor.update(cx, |e, cx| e.set_reading(reading, cx));
+        // The caret after the view is set: leaving the rendered view keeps the scroll, not the caret's.
+        self.tabs[ix].editor.update(cx, |e, cx| {
+            e.set_reading(reading, cx);
+            e.go_to_place_on_top(state.line, state.column, cx);
+        });
         if state.side_by_side {
             self.set_side_by_side(ix, true, window, cx);
         }
@@ -905,6 +908,10 @@ impl Tabs {
     }
 }
 
+/// The page panel's margin in the frame and its corners (GTK nevis's `.nevis-island`).
+const PAGE_MARGIN: f32 = 6.;
+pub(crate) const PAGE_RADIUS: f32 = 12.;
+
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
 fn gear(muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
@@ -1339,6 +1346,7 @@ impl Render for Tabs {
         // A single tab needs no tab bar, unless the settings say otherwise.
         let bar = self.tabs.len() > 1 || settings::get().tab_bar_always;
         let colors = &cx.global::<Theme>().colors;
+        let page_color = hsla(colors.background);
         div()
             .key_context("Tabs")
             .relative()
@@ -1408,20 +1416,32 @@ impl Render for Tabs {
                     cx.notify();
                 }
             }))
-            .when(bar, |d| d.child(self.tab_bar(cx)))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .children(self.sidebar_view())
+                    // The frame, as GTK nevis's: the tab bar, then the page as a rounded panel.
                     .child(
                         div()
-                            .id("page")
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .role(Role::TabPanel)
-                            .children(self.page(cx)),
+                            .when(bar, |d| d.child(self.tab_bar(cx)))
+                            .child(
+                                div()
+                                    .id("page")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .m(px(PAGE_MARGIN))
+                                    .rounded(px(PAGE_RADIUS))
+                                    .overflow_hidden()
+                                    .bg(page_color)
+                                    .role(Role::TabPanel)
+                                    .children(self.page(cx)),
+                            ),
                     ),
             )
             .children(self.popup_view())

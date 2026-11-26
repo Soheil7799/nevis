@@ -90,7 +90,7 @@ impl Render for Help {
         let (c, body) = (theme.colors.clone(), theme.body.clone());
         let (backdrop, card) = card("help", 860., &c, cx);
         let column = |sections: &Vec<(&'static str, Vec<Row>)>| {
-            div().flex_1().flex().flex_col().gap_1().children(sections.iter().enumerate().map(|(n, (title, rows))| {
+            div().flex_1().min_w_0().flex().flex_col().gap_1().children(sections.iter().enumerate().map(|(n, (title, rows))| {
                 div()
                     .id(*title)
                     .role(Role::Group)
@@ -118,7 +118,7 @@ impl Render for Help {
                             .role(Role::Row)
                             .aria_label(row.label.clone())
                             .aria_keyshortcuts(row.keys.join(" "))
-                            .child(div().flex_1().child(row.label.clone()))
+                            .child(div().flex_1().min_w_0().child(row.label.clone()))
                             .children(row.keys.iter().map(|k| palette::keycap(k.clone(), &c)))
                     }))
             }))

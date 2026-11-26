@@ -411,7 +411,8 @@ impl Editor {
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .when(on, |b| b.bg(hsla(c.selection)))
         };
-        let row = || div().flex().flex_row().items_center().gap_1();
+        // Wrapping, so a narrow half (side by side) keeps its buttons inside it.
+        let row = || div().flex().flex_row().flex_wrap().items_center().gap_1();
         let find_row = row()
             .child(self.find.query.clone())
             .child(button("find-previous", "↑", "Previous match", "Shift+Enter Shift+F3").on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
@@ -445,9 +446,11 @@ impl Editor {
             .gap_1()
             .px_3()
             .py_2()
-            .bg(hsla(c.surface))
+            // As GTK nevis's: a tint of the page, rounded at the top as the page is.
+            .bg(hsla(c.text).opacity(0.035))
+            .rounded_t(px(crate::tabs::PAGE_RADIUS))
             .border_b_1()
-            .border_color(hsla(c.border))
+            .border_color(hsla(c.text).opacity(0.07))
             .text_size(px(14.))
             .font_family(self.theme.body.clone())
             // A click on the bar's background keeps the focus where it is.
