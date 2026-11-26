@@ -97,7 +97,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | editor, aids | done | `aids::tests` (continue, end, outdent nested, off in code and front matter, setting off); `07-shots/01`–`04`, `08` (Persian), one undo step (`03`) |
 | GtkSourceView aids: auto-indent, Tab to a stop / indent lines, Shift+Tab, smart Backspace and Ctrl+Backspace, Alt+↑ ↓ move lines, Shift+Enter plain break | Enter, Tab, Shift+Tab, Backspace, Alt+↑ ↓ | editor (GtkSourceView) | editor, aids | done | `aids::tests`; `07-shots/04`, `09`–`11`; Alt+← → (move words), Ctrl+Shift+A/X (numbers), Ctrl+% (bracket) not ported |
 | Backlinks under the rendered note | — | render, core/backlinks | #11 | todo | |
-| Spell checking, corrections and language on right-click | right-click a word | spelling, style | #18 | todo | |
+| Spell checking, corrections and language on right-click | right-click a word, Shift+F10, Menu | spelling, style | editor/spelling (#18) | done | `editor::spelling::tests`, `style::tests::spell_checking_skips_code_addresses_and_persian`; `18-shots/flow1.sh` (code, addresses, front matter, tags skipped; Persian with a test `fa_IR`), `flow2.sh` (menu, correction is one undo step, Add to Dictionary, comments and strings in code), `flow3.sh` (no dictionary message) |
 
 ## Editing
 
@@ -172,7 +172,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Wrap long lines | Settings | prefs, core/settings | #17 | todo | |
 | Line numbers | Settings | prefs, core/settings | #17 | todo | |
 | Continue lists on Enter | Settings | prefs, core/settings | #17 | todo | |
-| Check spelling | Settings | prefs, spelling | #17, #18 | todo | |
+| Check spelling | Settings | prefs, spelling | #17, #18 | wip | `spelling::ToggleSpellCheck` and `Editor::set_spell_check` (`18-shots/flow1.sh` `02`, `03`); the Settings switch is #17 |
 | Save automatically | Settings | prefs, editor | #17 | todo | |
 | Files open: rendered or as source | Settings | prefs, core/settings | #17 | todo | |
 | Edit as: Live Preview or source | Settings | prefs, core/settings | #17 | todo | |

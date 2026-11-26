@@ -72,7 +72,7 @@ pub const ALL: [Kind; KINDS] = [
 /// written-out ones, front matter, HTML and Arabic-script words; character ranges, sorted and
 /// merged.
 pub fn unspelled(text: &str, spans: &Spans) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = [Kind::Code, Kind::CodeBlock, Kind::Url, Kind::Frontmatter, Kind::Html, Kind::Tag]
+    let mut ranges: Vec<Range<usize>> = UNSPELLED
         .iter()
         .flat_map(|&kind| spans.of(kind).iter().cloned())
         .collect();
@@ -92,7 +92,26 @@ pub fn unspelled(text: &str, spans: &Spans) -> Vec<Range<usize>> {
     if let Some(from) = start {
         ranges.push(from..text.chars().count());
     }
-    // Addresses written out (https://…, www.…): Markdown only marks <https://…> as links.
+    ranges.extend(written_addresses(text));
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// The kinds of Markdown spell checking skips (with Arabic-script words and written-out
+/// addresses, see `unspelled`).
+pub const UNSPELLED: [Kind; 6] = [Kind::Code, Kind::CodeBlock, Kind::Url, Kind::Frontmatter, Kind::Html, Kind::Tag];
+
+/// Addresses written out in `text` (https://…, www.…), as character ranges: Markdown only marks
+/// <https://…> as links.
+pub fn written_addresses(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
     let (mut word, mut chars) = (None, 0);
     for (byte, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
         if c.is_whitespace() {
@@ -107,15 +126,7 @@ pub fn unspelled(text: &str, spans: &Spans) -> Vec<Range<usize>> {
         }
         chars += 1;
     }
-    ranges.sort_by_key(|range| range.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
+    ranges
 }
 
 
@@ -793,6 +804,16 @@ impl Collector {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spell_checking_skips_code_addresses_and_persian() {
+        let text = "Teh `cdoe` see https://x.org/abcd and سلام ok";
+        let chars: Vec<char> = text.chars().collect();
+        let skipped: Vec<String> =
+            unspelled(text, &spans(text)).iter().map(|r| chars[r.clone()].iter().collect()).collect();
+        assert_eq!(skipped, ["`cdoe`", "https://x.org/abcd", "سلام"]);
+        assert_eq!(written_addresses("a www.x.org b"), [2..11]);
+    }
 
     #[test]
     fn heading_gets_its_level_and_dims_the_hashes() {

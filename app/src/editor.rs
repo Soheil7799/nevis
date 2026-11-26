@@ -44,6 +44,7 @@ use nevis_core::style::{self, Kind};
 use nevis_core::tables;
 
 mod find;
+mod spelling;
 
 actions!(
     editor,
@@ -172,6 +173,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", SaveAs, context),
         KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, context),
     ]);
+    spelling::bind_keys(cx);
 }
 
 const LINE_HEIGHT: f32 = 1.6;
@@ -285,6 +287,7 @@ pub struct Editor {
     /// Shown after the name in the title ("new file", "deleted on disk").
     note: Option<&'static str>,
     find: find::FindState,
+    spell: spelling::SpellState,
     /// Code colours, line by line (none for Markdown and plain text).
     pub syntax: Highlights,
     /// Line numbers show beside the text.
@@ -349,6 +352,7 @@ impl Editor {
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(cx),
+            spell: spelling::SpellState::new(),
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
             line_numbers: nevis_core::settings::get().line_numbers,
             _watch: None,
@@ -951,6 +955,7 @@ impl Editor {
             ix += 1;
         }
         self.shown = shown;
+        self.check_spelling(cx);
         if let Some(last) = self.shown.last() {
             self.highlight_to(last.line, cx);
         }
@@ -1020,6 +1025,7 @@ impl Editor {
         Painted {
             lines: paint,
             chips: backgrounds,
+            squiggles: self.squiggles(),
             numbers,
             selection,
             cursor,
@@ -2168,6 +2174,8 @@ impl EntityInputHandler for Editor {
 struct Painted {
     lines: Vec<(WrappedLine, Point<Pixels>, TextAlign, Pixels)>,
     chips: Vec<PaintQuad>,
+    /// Misspelled words' wavy underlines: where each starts, its width and look.
+    squiggles: Vec<(Point<Pixels>, Pixels, UnderlineStyle)>,
     /// Line numbers, with their line's row height.
     numbers: Vec<(ShapedLine, Point<Pixels>, Pixels)>,
     selection: Vec<PaintQuad>,
@@ -2244,6 +2252,9 @@ impl Element for EditorElement {
                 {
                     eprintln!("nevis-gpui: paint: {err}");
                 }
+            }
+            for (origin, width, style) in &painted.squiggles {
+                window.paint_underline(*origin, *width, style);
             }
             for (number, origin, line_height) in &painted.numbers {
                 if let Err(err) =
@@ -2344,6 +2355,7 @@ impl Render for Editor {
             .child(EditorElement {
                 editor: cx.entity(),
             });
+        let note = self.with_spelling(note, window, cx);
         self.with_find_bar(note, window, cx)
     }
 }

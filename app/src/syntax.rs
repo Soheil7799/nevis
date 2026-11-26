@@ -253,6 +253,11 @@ impl Highlights {
         self.stale_from = self.stale_from.min(first);
     }
 
+    /// A code file (its lines get tokens), not plain text.
+    pub fn is_code(&self) -> bool {
+        !matches!(self.language, Language::None)
+    }
+
     /// Line `ix`'s tokens, from its last parse (none if it was never parsed, or has no language).
     pub fn tokens(&self, ix: usize) -> Option<&[(usize, Token)]> {
         self.lines.get(ix)?.as_ref().map(|l| l.tokens.as_slice())

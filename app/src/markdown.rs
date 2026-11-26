@@ -100,6 +100,15 @@ impl Styling {
         })
     }
 
+    /// The character ranges of `kinds` inside `span` (characters of the note), cut to it.
+    pub fn kinds_in(&self, kinds: &[Kind], span: Range<usize>) -> Vec<Range<usize>> {
+        kinds
+            .iter()
+            .flat_map(|&kind| overlapping(&self.kinds[kind as usize], span.clone()))
+            .map(|r| r.start.max(span.start)..r.end.min(span.end))
+            .collect()
+    }
+
     /// Paragraph `line` (without its '\n'), starting at character `first` of the note, as drawn.
     pub fn view(&self, line: &str, first: usize) -> View {
         let n = line.chars().count();
