@@ -89,12 +89,13 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | Go to a heading (outline) | Ctrl+R | outline, core/outline | #14 | todo | |
 | Today's note (in a folder window) | Ctrl+D | window, core/daily | #20 | todo | |
-| Make a link (or paste an address over words) | Ctrl+K | editor, core/links | #07 | todo | |
+| Make a link (or paste an address over words) | Ctrl+K | editor, core/links | editor, aids | done | `aids::tests` (Ctrl+K, pasted address); `07-shots/flow.sh` `12`; the paste half not driven (no clipboard in gamescope) |
 | Paste a screenshot (saved in attachments/) | Ctrl+V | editor, core/attachments | #20 | todo | |
 | Drop a file to attach it | drag and drop | editor, core/attachments | #20 | todo | |
 | Complete `[[links]]`, #tags, `> [!callouts]` | Enter / Tab | complete, core/names | #20 | todo | |
-| Next / previous table cell, new row | Tab / Shift+Tab / Enter | editor, core/tables | #07 | todo | |
-| Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | #07 | todo | |
+| Next / previous table cell, new row | Tab / Shift+Tab / Enter | editor, core/tables | editor, aids | done | `aids::tests` (cells, new row, leaving on an empty row, indent kept, off in code); `07-shots/05`–`07`; table commands are actions for the palette (#14) |
+| Lists, checklists and quotes continue on Enter | Enter | editor, core/lists | editor, aids | done | `aids::tests` (continue, end, outdent nested, off in code and front matter, setting off); `07-shots/01`–`04`, `08` (Persian), one undo step (`03`) |
+| GtkSourceView aids: auto-indent, Tab to a stop / indent lines, Shift+Tab, smart Backspace and Ctrl+Backspace, Alt+↑ ↓ move lines, Shift+Enter plain break | Enter, Tab, Shift+Tab, Backspace, Alt+↑ ↓ | editor (GtkSourceView) | editor, aids | done | `aids::tests`; `07-shots/04`, `09`–`11`; Alt+← → (move words), Ctrl+Shift+A/X (numbers), Ctrl+% (bracket) not ported |
 | Backlinks under the rendered note | — | render, core/backlinks | #11 | todo | |
 | Spell checking, corrections and language on right-click | right-click a word | spelling, style | #18 | todo | |
 
@@ -106,7 +107,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Select all | Ctrl+A | editor | editor | wip | bound; not driven in a flow yet |
 | Cut / copy / paste | Ctrl+X / Ctrl+C / Ctrl+V | editor | editor | wip | bound, plus Shift+Delete/Ctrl+Insert/Shift+Insert and middle-click primary; in gamescope Ctrl+X cuts but Ctrl+V and middle-click paste nothing (no clipboard there?), `flow4.sh`, `38`; check on the desktop |
 | Emoji | Ctrl+. | editor (GTK built-in) | #04 | todo | |
-| Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | editor, words | done | `words::tests` (ZWNJ words); `04-shots/01`–`06` (double/triple click, drag, shift-click, Ctrl+← in RTL), `31`–`39` (wheel, Page Up/Down, Ctrl+Home/End, Home/End of a wrapped row, ↓ keeps x) |
+| Word and line moves, selection | arrows, Ctrl+arrows, Home/End | editor | editor, words | done | `words::tests` (ZWNJ words); `04-shots/01`–`06` (double/triple click, drag, shift-click, Ctrl+← in RTL), `31`–`39` (wheel, Page Up/Down, Ctrl+Home/End, Home/End of a wrapped row, ↓ keeps x); Ctrl+← → follow the screen in RTL as GtkSourceView 5.22's `move_cursor_words` does (checked in its source) |
 | Input methods (IME) | — | editor | editor | wip | composition is one undo step in code; no real input method used yet |
 | Persian and right-to-left text: direction per paragraph | — | editor, render | editor, lines, bidi | wip | `04-shots/01`–`11`; open bug: digits at the start of an RTL line are not drawn (cosmic-text 0.19, `bidi::leading_digits`, ignored test) |
 | Syntax highlighting of code files | — | editor (GtkSourceView) | #06 | todo | |

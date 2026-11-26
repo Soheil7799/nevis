@@ -33,7 +33,8 @@ use crate::history::History;
 use crate::lines::Lines;
 use crate::markdown::{self, Look, View};
 use crate::theme::{Theme, hsla};
-use crate::{bidi, fonts, words};
+use crate::{aids, bidi, fonts, words};
+use nevis_core::tables;
 
 mod find;
 
@@ -77,8 +78,25 @@ actions!(
         SelectPageUp,
         SelectPageDown,
         SelectAll,
+        /// A line break; in Markdown it continues a list or quote, or adds a table row.
         Enter,
+        /// A line break only: no list continued, no indent.
+        Newline,
+        /// The next table cell, or spaces to the next tab stop, or the selected lines indented.
         Tab,
+        /// The previous table cell, or one indent off the lines.
+        Outdent,
+        /// The caret's lines (or the selected ones) swap with the line above or below.
+        MoveLinesUp,
+        MoveLinesDown,
+        /// Makes a Markdown link of the selection, or an empty one.
+        MakeLink,
+        /// Table commands, on the caret's cell.
+        TableAddColumn,
+        TableDeleteColumn,
+        TableAlignLeft,
+        TableAlignCenter,
+        TableAlignRight,
         Undo,
         Redo,
         Copy,
@@ -127,7 +145,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-pagedown", SelectPageDown, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
         KeyBinding::new("enter", Enter, context),
+        KeyBinding::new("shift-enter", Newline, context),
         KeyBinding::new("tab", Tab, context),
+        KeyBinding::new("shift-tab", Outdent, context),
+        KeyBinding::new("alt-up", MoveLinesUp, context),
+        KeyBinding::new("alt-down", MoveLinesDown, context),
+        KeyBinding::new("ctrl-k", MakeLink, context),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-c", Copy, context),
@@ -1177,7 +1200,8 @@ impl Editor {
     }
 
     /// Ctrl+← →: by words, following the screen as ← → do (in a right-to-left paragraph ←
-    /// goes forward).
+    /// goes forward), as GTK nevis: GtkSourceView 5.22's `move_cursor_words` flips the count
+    /// when the line's first strong character is right-to-left.
     fn word_move(&mut self, left: bool, select: bool, cx: &mut Context<Self>) {
         let forward = left == self.caret_rtl();
         let to = self.word_from(self.cursor(), forward);
@@ -1254,6 +1278,9 @@ impl Editor {
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.sel.is_empty() {
             let at = self.cursor();
+            if let Some(change) = aids::backspace(&self.rope, at) {
+                return self.aid(change, window, cx);
+            }
             let prev = self.prev_boundary(at);
             if prev == at {
                 return window.play_system_bell();
@@ -1281,7 +1308,9 @@ impl Editor {
         let range = if self.sel.is_empty() {
             let at = self.cursor();
             let to = self.word_from(at, forward);
-            at.min(to)..at.max(to)
+            // Backward from a line's start or its indent: only the line break or the indent.
+            let indent = (!forward).then(|| aids::word_back(&self.rope, at)).flatten();
+            indent.unwrap_or(at.min(to)..at.max(to))
         } else {
             self.sel.clone()
         };
@@ -1291,12 +1320,65 @@ impl Editor {
         self.edit(range, "", false, window, cx);
     }
 
+    /// A writing aid's change, as one undo step (a lone line break typed may join the typing).
+    fn aid(&mut self, change: aids::Change, window: &mut Window, cx: &mut Context<Self>) {
+        let single = change.range.is_empty() && change.text == "\n";
+        self.apply(change.range, &change.text, single);
+        let len = self.rope.len_bytes();
+        self.sel = change.sel.start.min(len)..change.sel.end.min(len);
+        self.reversed = change.reversed;
+        self.goal_x = None;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        let lists = nevis_core::settings::get().continue_lists;
+        let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, lists);
+        self.aid(change, window, cx);
+    }
+
+    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(self.sel.clone(), "\n", self.sel.is_empty(), window, cx);
     }
 
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(self.sel.clone(), "\t", self.sel.is_empty(), window, cx);
+        self.indent(false, window, cx);
+    }
+
+    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        self.indent(true, window, cx);
+    }
+
+    fn indent(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(change) = aids::tab(&self.rope, self.sel.clone(), self.reversed, self.markdown, back) {
+            self.aid(change, window, cx);
+        }
+    }
+
+    fn move_lines(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(change) = aids::move_lines(&self.rope, self.sel.clone(), down) {
+            self.aid(change, window, cx);
+        }
+    }
+
+    fn make_link(&mut self, _: &MakeLink, window: &mut Window, cx: &mut Context<Self>) {
+        if self.markdown {
+            let change = aids::make_link(&self.selected_text(), self.sel.clone());
+            self.aid(change, window, cx);
+        }
+    }
+
+    /// A table command on the caret's cell; a bell when the caret is not in a table.
+    fn table_command(&mut self, how: tables::Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.cursor();
+        let change = (self.markdown && !aids::in_code(&self.rope, self.rope.byte_to_line(caret)))
+            .then(|| aids::table(&self.rope, caret, how))
+            .flatten();
+        match change {
+            Some(change) => self.aid(change, window, cx),
+            None => window.play_system_bell(),
+        }
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -1344,6 +1426,11 @@ impl Editor {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            if self.markdown
+                && let Some(change) = aids::paste_link(&self.selected_text(), &text, self.sel.clone())
+            {
+                return self.aid(change, window, cx);
+            }
             self.edit(self.sel.clone(), &text.replace("\r\n", "\n"), false, window, cx);
         }
     }
@@ -1800,6 +1887,22 @@ impl Render for Editor {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::make_link))
+            .on_action(cx.listener(|e, _: &MoveLinesUp, w, cx| e.move_lines(false, w, cx)))
+            .on_action(cx.listener(|e, _: &MoveLinesDown, w, cx| e.move_lines(true, w, cx)))
+            .on_action(cx.listener(|e, _: &TableAddColumn, w, cx| e.table_command(tables::Edit::AddColumn, w, cx)))
+            .on_action(cx.listener(|e, _: &TableDeleteColumn, w, cx| e.table_command(tables::Edit::DeleteColumn, w, cx)))
+            .on_action(cx.listener(|e, _: &TableAlignLeft, w, cx| {
+                e.table_command(tables::Edit::Align(tables::Align::Left), w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &TableAlignCenter, w, cx| {
+                e.table_command(tables::Edit::Align(tables::Align::Center), w, cx)
+            }))
+            .on_action(cx.listener(|e, _: &TableAlignRight, w, cx| {
+                e.table_command(tables::Edit::Align(tables::Align::Right), w, cx)
+            }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|e, _: &DeleteWordBack, w, cx| e.delete_word(false, w, cx)))
