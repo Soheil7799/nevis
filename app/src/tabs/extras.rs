@@ -171,31 +171,59 @@ impl Tabs {
     /// The links in `found` (notes of the vault at `root`) to `old` point at `new` instead.
     fn relink(&mut self, root: &Path, found: &[String], (old, new): (&str, &str), files: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let mut failed = Vec::new();
+        let me = cx.entity_id();
+        let others: Vec<gpui::WindowHandle<Tabs>> = cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).collect();
         for path in found {
-            let on_disk = root.join(path);
-            let open = self.tabs.iter().map(|t| t.editor.clone()).find(|e| {
-                let e = e.read(cx);
-                e.path() == Some(on_disk.as_path()) && e.is_modified()
+            let edit = |text: &str| vault::relink(text, path, old, new, files);
+            let rewritten = relink_file(&root.join(path), &edit, |on_disk| {
+                // This window's tabs here; every other window's through its own update.
+                self.relink_open(on_disk, &edit, window, cx)
+                    || others.iter().any(|handle| {
+                        handle
+                            .update(cx, |tabs, window, cx| cx.entity_id() != me && tabs.relink_open(on_disk, &edit, window, cx))
+                            .unwrap_or(false)
+                    })
             });
-            match open {
-                Some(editor) => editor.update(cx, |e, cx| {
-                    if let Some(text) = vault::relink(&e.rope.to_string(), path, old, new, files) {
-                        e.replace_changed(&text, window, cx);
-                    }
-                }),
-                None => {
-                    let rewritten = std::fs::read_to_string(&on_disk)
-                        .map(|text| vault::relink(&text, path, old, new, files))
-                        .and_then(|text| text.map_or(Ok(()), |text| std::fs::write(&on_disk, text)));
-                    if let Err(err) = rewritten {
-                        failed.push(format!("{path}: {err}"));
-                    }
-                }
+            if let Err(err) = rewritten {
+                failed.push(format!("{path}: {err}"));
             }
         }
         if !failed.is_empty() {
             self.alert("Some links weren't updated", &failed.join("\n"), window, cx);
         }
+    }
+
+    /// `edit` made in this window's tab of `on_disk` if it has unsaved changes there (saving
+    /// it keeps both); whether it has.
+    fn relink_open(&mut self, on_disk: &Path, edit: &dyn Fn(&str) -> Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.tabs.iter().map(|t| t.editor.clone()).find(|e| {
+            let e = e.read(cx);
+            e.path() == Some(on_disk) && e.is_modified()
+        });
+        let Some(editor) = open else { return false };
+        editor.update(cx, |e, cx| {
+            if let Some(text) = edit(&e.rope.to_string()) {
+                e.replace_changed(&text, window, cx);
+            }
+        });
+        true
+    }
+}
+
+/// The note `on_disk` relinked by `edit`: in the open tab that has unsaved changes to it
+/// (`open` makes the edit there and says whether there was one), else in the file, saved as a
+/// note is (never left half written). A tab with no unsaved changes reloads the file.
+fn relink_file(
+    on_disk: &Path,
+    edit: &dyn Fn(&str) -> Option<String>,
+    open: impl FnOnce(&Path) -> bool,
+) -> std::io::Result<()> {
+    if open(on_disk) {
+        return Ok(());
+    }
+    match edit(&std::fs::read_to_string(on_disk)?) {
+        Some(text) => crate::file::save(on_disk, &ropey::Rope::from_str(&text)).map(drop),
+        None => Ok(()),
     }
 }
 
@@ -228,6 +256,36 @@ mod tests {
             vault::relink(&text, "Plans.md", "Trips/Sicily.md", "Trips/Palermo.md", &files).as_deref(),
             Some("See [[Palermo#Food|the food]] and [other](Trips/Palermo.md).\n")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_relinked_note_open_with_changes_is_edited_in_its_tab_else_saved_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("nevis-relink-file-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        let note = root.join("Plans.md");
+        std::fs::write(&note, "[[Sicily]]").unwrap();
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let edit = |text: &str| Some(text.replace("Sicily", "Palermo"));
+        // Open with unsaved changes: the file is left to the tab.
+        let mut asked = None;
+        relink_file(&note, &edit, |path| {
+            asked = Some(path.to_owned());
+            true
+        })
+        .unwrap();
+        assert_eq!(asked.as_deref(), Some(note.as_path()));
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "[[Sicily]]");
+        // Not open: rewritten by a save (its mode kept, no temporary file left).
+        relink_file(&note, &edit, |_| false).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "[[Palermo]]");
+        assert_eq!(std::fs::metadata(&note).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        // A note that can't be read is an error, not an empty note written.
+        assert!(relink_file(&root.join("gone.md"), &edit, |_| false).is_err());
+        assert!(!root.join("gone.md").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
