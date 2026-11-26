@@ -411,7 +411,8 @@ impl Editor {
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .when(on, |b| b.bg(hsla(c.selection)))
         };
-        let row = || div().flex().flex_row().items_center().gap_1();
+        // Wrapping, so a narrow half (side by side) keeps its buttons inside it.
+        let row = || div().flex().flex_row().flex_wrap().items_center().gap_1();
         let find_row = row()
             .child(self.find.query.clone())
             .child(button("find-previous", "↑", "Previous match", "Shift+Enter Shift+F3").on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
