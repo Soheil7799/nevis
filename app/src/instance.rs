@@ -120,6 +120,22 @@ fn check(path: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Holds `path` (made if missing) locked (`flock`) while the file stays open: `None` if another
+/// process holds it. The lock goes with the process, however it ends.
+pub fn lock(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::File::options().write(true).create(true).truncate(false).open(path)?;
+    // SAFETY: the descriptor is the open file's, valid for the call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(file));
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(None) } else { Err(err) }
+}
+
 /// Who serves this app id.
 pub enum Claim {
     /// This process: it listens here now.
@@ -304,6 +320,18 @@ mod tests {
         assert!(matches!(hand_over(&socket, &[]), Err(HandOverError::NotRunning)));
         assert!(matches!(claim(&socket).unwrap(), Claim::Mine(_)));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn only_one_process_holds_the_lock_until_it_lets_go() {
+        let path = temp("lock").with_file_name("lock");
+        let held = lock(&path).unwrap();
+        assert!(held.is_some());
+        // Another open of the file stands for a second process (flock is per open file).
+        assert!(lock(&path).unwrap().is_none());
+        drop(held);
+        assert!(lock(&path).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     #[test]
