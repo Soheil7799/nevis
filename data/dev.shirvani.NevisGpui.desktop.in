@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Nevis (GPUI)
+Name=nevis (gpui)
 GenericName=Text Editor
 Comment=Fast text and Markdown editor, on GPUI
 Exec=@BINDIR@/nevis-gpui-launch %F
