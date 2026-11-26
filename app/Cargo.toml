@@ -9,6 +9,11 @@ license = "MIT"
 name = "nevis-gpui"
 path = "src/main.rs"
 
+# Hands files to the running nevis-gpui without loading GPUI (std and libc only).
+[[bin]]
+name = "nevis-gpui-launch"
+path = "src/launch.rs"
+
 [features]
 # The timing runs of NEVIS_BENCH (src/bench.rs); without it they are off.
 bench = []
@@ -23,6 +28,8 @@ nevis-core = { path = "../core" }
 # Follows the themes folder (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"
+# The instance socket's owner check and the stop signals (service.rs).
+libc = "0.2"
 # The find bar (Unicode word boundaries and case folding).
 regex = "1"
 # Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.

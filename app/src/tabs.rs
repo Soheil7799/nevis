@@ -23,6 +23,7 @@ use crate::quick_open::QuickOpen as QuickOpenPopup;
 use crate::sidebar::Sidebar;
 
 mod folder;
+pub mod outside;
 use crate::file::{self, Stamp};
 use crate::fonts;
 use crate::theme::{Theme, hsla};
