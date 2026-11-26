@@ -3,6 +3,7 @@
 //! `nevis-gpui <file>`. The window's Wayland app id is `NEVIS_APP_ID`
 //! (default `dev.shirvani.NevisGpui`). Dev hooks: `devhooks.rs`; timing runs: `bench.rs`.
 
+mod aids;
 mod bench;
 mod bidi;
 mod devhooks;

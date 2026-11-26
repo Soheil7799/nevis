@@ -1,0 +1,523 @@
+//! Writing aids, as GTK nevis has them: its own (Markdown lists and quotes continue on Enter,
+//! table cells by Tab / Shift+Tab / Enter, Ctrl+K links; `src/editor.rs`) and GtkSourceView
+//! 5.22's, which GTK nevis turns on (auto-indent, Tab to the next stop in spaces, Tab and
+//! Shift+Tab indent and unindent lines, smart Backspace and Ctrl+Backspace in the indent,
+//! Alt+↑ ↓ move lines). Each aid is one `Change`, so one undo step.
+//!
+//! Offsets are bytes in the rope; tab stops are 4 columns wide, a tab counting to the next one.
+
+use std::ops::Range;
+
+use nevis_core::{links, lists, tables};
+use ropey::Rope;
+
+const TAB: usize = 4;
+
+/// An aid's edit: `range` becomes `text`, then `sel` is selected (the caret at its start when
+/// `reversed`, else at its end).
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    pub range: Range<usize>,
+    pub text: String,
+    pub sel: Range<usize>,
+    pub reversed: bool,
+}
+
+impl Change {
+    /// `text` over `range`, the caret after it.
+    fn typed(range: Range<usize>, text: String) -> Self {
+        let at = range.start + text.len();
+        Change { range, text, sel: at..at, reversed: false }
+    }
+}
+
+fn line_text(rope: &Rope, ix: usize) -> String {
+    let mut text = rope.line(ix).to_string();
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    text
+}
+
+/// Where line `ix` starts, and its text.
+fn line(rope: &Rope, ix: usize) -> (usize, String) {
+    (rope.line_to_byte(ix), line_text(rope, ix))
+}
+
+fn leading_space(text: &str) -> &str {
+    &text[..text.len() - text.trim_start_matches([' ', '\t']).len()]
+}
+
+/// How many columns `text` takes, tabs to the next stop.
+fn columns(text: &str) -> usize {
+    text.chars().fold(0, |col, c| if c == '\t' { col + TAB - col % TAB } else { col + 1 })
+}
+
+/// Whether line `ix` is in the front matter or a fenced code block, where the Markdown aids
+/// stay off (as GTK nevis's `in_code`).
+///
+/// shortcut: scans the fences from the top on each key; ask Live Preview's `style::spans`
+/// once ticket 08 keeps them for the note.
+pub fn in_code(rope: &Rope, ix: usize) -> bool {
+    let lines = rope.len_lines();
+    let mut from = 0;
+    if line_text(rope, 0).trim_end() == "---"
+        && let Some(end) = (1..lines).find(|&i| matches!(line_text(rope, i).trim_end(), "---" | "..."))
+    {
+        if ix <= end {
+            return true;
+        }
+        from = end + 1;
+    }
+    // The open fence: its character and length.
+    let mut open: Option<(char, usize)> = None;
+    for i in from..=ix.min(lines - 1) {
+        let text = line_text(rope, i);
+        let indent = text.len() - text.trim_start_matches(' ').len();
+        let rest = &text[indent..];
+        let mark = rest.chars().next().filter(|c| indent <= 3 && matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |c| rest.chars().take_while(|&d| d == c).count());
+        match (open, mark) {
+            (None, Some(c)) if run >= 3 && !(c == '`' && rest[run..].contains('`')) => open = Some((c, run)),
+            (Some((c, length)), Some(d)) if c == d && run >= length && rest[run..].trim().is_empty() => {
+                if i == ix {
+                    return true;
+                }
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    open.is_some()
+}
+
+/// The table step from the caret's cell (Tab, Shift+Tab, Enter or a table command): the table
+/// written again with its columns lined up, and the next cell's text selected to type over;
+/// `None` when the caret is not in a table.
+pub fn table(rope: &Rope, caret: usize, how: tables::Edit) -> Option<Change> {
+    let ix = rope.byte_to_line(caret);
+    let piped = |i: usize| {
+        let text = line_text(rope, i);
+        !text.trim().is_empty() && text.contains('|')
+    };
+    if !piped(ix) {
+        return None;
+    }
+    let (mut low, mut high) = (ix, ix);
+    while low > 0 && piped(low - 1) {
+        low -= 1;
+    }
+    while high + 1 < rope.len_lines() && piped(high + 1) {
+        high += 1;
+    }
+    let texts: Vec<String> = (low..=high).map(|i| line_text(rope, i)).collect();
+    let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let (first, last) = tables::around(&lines, ix - low)?;
+    let table = tables::Table::parse(&lines[first..=last])?;
+    let here = lines[ix - low];
+    let column = here[..caret - rope.line_to_byte(ix)].chars().count();
+    let (written, at, cells) = table.step(ix - low - first, tables::cell_at(here, column), how);
+    // A table in a list item keeps its indent.
+    let indent = leading_space(lines[first]);
+    let written: Vec<String> = written.iter().map(|line| format!("{indent}{line}")).collect();
+    let start = rope.line_to_byte(low + first);
+    let range = start..rope.line_to_byte(low + last) + lines[last].len();
+    let mut text = written.join("\n");
+    if at == tables::AFTER {
+        // Out of the table (Enter on an empty last row): onto a new line under it.
+        text.push('\n');
+        text.push_str(indent);
+        return Some(Change::typed(range, text));
+    }
+    let row_start = start + written[..at].iter().map(|line| line.len() + 1).sum::<usize>();
+    let row = &written[at];
+    let byte = |chars: usize| {
+        row.char_indices().nth(indent.chars().count() + chars).map_or(row.len(), |(i, _)| i)
+    };
+    let sel = row_start + byte(cells.start)..row_start + byte(cells.end);
+    Some(Change { range, text, sel, reversed: false })
+}
+
+/// Enter: a new table row, a list or quote continued (or ended on an empty item) in Markdown
+/// outside code; else a line break taking the line's indent, as GtkSourceView's auto-indent.
+pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, continue_lists: bool) -> Change {
+    let ix = rope.byte_to_line(caret);
+    let (start, text) = line(rope, ix);
+    let markdown = markdown && !in_code(rope, ix);
+    if markdown && let Some(change) = table(rope, caret, tables::Edit::NewRow) {
+        return change;
+    }
+    if !sel.is_empty() {
+        return Change::typed(sel, "\n".into());
+    }
+    let (before, after) = text.split_at(caret - start);
+    if markdown && continue_lists {
+        match lists::on_enter(before, after) {
+            Some(lists::Enter::Continue(prefix)) => return Change::typed(caret..caret, format!("\n{prefix}")),
+            Some(lists::Enter::Replace(line)) => return Change::typed(start..start + text.len(), line),
+            None => {}
+        }
+    }
+    if caret == start {
+        return Change::typed(sel, "\n".into());
+    }
+    // The indent of the line so far, and the spaces after the caret dropped.
+    let skipped = leading_space(after).len();
+    Change::typed(caret..caret + skipped, format!("\n{}", leading_space(before)))
+}
+
+/// The lines a selection covers: its first and last, less a last one it only reaches the start of.
+fn covered(rope: &Rope, sel: &Range<usize>) -> (usize, usize) {
+    let first = rope.byte_to_line(sel.start);
+    let last = rope.byte_to_line(sel.end);
+    if last > first && rope.line_to_byte(last) == sel.end { (first, last - 1) } else { (first, last) }
+}
+
+/// Lines `first..=last` rewritten by `each` (a line to its new text and the edit made in it:
+/// at a byte, so many bytes taken out and so many put in), the selection following the text
+/// as GTK's marks do.
+fn rewrite_lines(
+    rope: &Rope,
+    sel: Range<usize>,
+    reversed: bool,
+    (first, last): (usize, usize),
+    each: impl Fn(&str) -> (String, usize, usize, usize),
+) -> Option<Change> {
+    let start = rope.line_to_byte(first);
+    let mut text = String::new();
+    let mut edits = Vec::new();
+    let mut old_end = start;
+    for ix in first..=last {
+        let (line_start, line) = line(rope, ix);
+        let (new, at, removed, added) = each(&line);
+        if removed + added > 0 {
+            edits.push((line_start + at, removed, added));
+        }
+        if ix > first {
+            text.push('\n');
+        }
+        text.push_str(&new);
+        old_end = line_start + line.len();
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let follow = |p: usize| {
+        let mut moved = p;
+        for &(at, removed, added) in &edits {
+            if p >= at + removed {
+                moved = moved + added - removed;
+            } else if p > at {
+                moved -= p - at;
+            }
+        }
+        moved
+    };
+    Some(Change { range: start..old_end, text, sel: follow(sel.start)..follow(sel.end), reversed })
+}
+
+/// Tab (`back`: Shift+Tab): the next or previous table cell in Markdown outside code; else
+/// Shift+Tab takes one indent off the lines, and Tab indents the lines of a selection that
+/// holds whole lines or more than one, or puts spaces to the next tab stop.
+pub fn tab(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back: bool) -> Option<Change> {
+    let caret = if reversed { sel.start } else { sel.end };
+    if markdown && !in_code(rope, rope.byte_to_line(caret)) {
+        let how = if back { tables::Edit::Previous } else { tables::Edit::Next };
+        if let Some(change) = table(rope, caret, how) {
+            return Some(change);
+        }
+    }
+    let lines = covered(rope, &sel);
+    if back {
+        return rewrite_lines(rope, sel, reversed, lines, |line| {
+            let (mut taken, mut col) = (0, 0);
+            for c in line.chars() {
+                match c {
+                    '\t' if col < TAB => col += TAB - col % TAB,
+                    ' ' if col < TAB => col += 1,
+                    _ => break,
+                }
+                taken += 1;
+            }
+            (line[taken..].to_owned(), 0, taken, 0)
+        });
+    }
+    let (start, text) = line(rope, lines.0);
+    let end_line = rope.byte_to_line(sel.end);
+    let ends_line = sel.end == rope.line_to_byte(end_line) + line_text(rope, end_line).len();
+    if !sel.is_empty() && ((sel.start == start && ends_line) || end_line != lines.0) {
+        // Empty lines stay empty; the indent goes after a line's tabs.
+        return rewrite_lines(rope, sel, reversed, lines, |line| {
+            if line.is_empty() {
+                return (String::new(), 0, 0, 0);
+            }
+            let tabs = line.len() - line.trim_start_matches('\t').len();
+            (format!("{}{}{}", &line[..tabs], " ".repeat(TAB), &line[tabs..]), tabs, 0, TAB)
+        });
+    }
+    let col = columns(&text[..sel.start - start]);
+    Some(Change::typed(sel, " ".repeat(TAB - col % TAB)))
+}
+
+/// Backspace with only spaces before the caret, at a tab stop: back to the stop before
+/// (GtkSourceView's smart Backspace).
+pub fn backspace(rope: &Rope, caret: usize) -> Option<Change> {
+    let (start, text) = line(rope, rope.byte_to_line(caret));
+    let before = &text[..caret - start];
+    let col = columns(before);
+    if leading_space(before).len() != before.len() || col < TAB || !col.is_multiple_of(TAB) {
+        return None;
+    }
+    let target = col - TAB;
+    let mut cut = before.len();
+    while columns(&before[..cut]) > target {
+        cut -= 1;
+    }
+    Some(Change::typed(start + cut..caret, " ".repeat(target - columns(&before[..cut]))))
+}
+
+/// What Ctrl+Backspace takes at the start of a line (only its line break) or in its indent
+/// (the indent before the caret), as GtkSourceView; `None` elsewhere (a word goes).
+pub fn word_back(rope: &Rope, caret: usize) -> Option<Range<usize>> {
+    let (start, text) = line(rope, rope.byte_to_line(caret));
+    if caret == start {
+        return (caret > 0).then(|| caret - 1..caret);
+    }
+    let before = &text[..caret - start];
+    (leading_space(before).len() == before.len()).then_some(start..caret)
+}
+
+/// Alt+↑ / Alt+↓: the selection's lines (or the caret's) swap with the line above or below,
+/// and stay selected, as GtkSourceView's `move-lines`.
+pub fn move_lines(rope: &Rope, sel: Range<usize>, down: bool) -> Option<Change> {
+    let (first, last) = covered(rope, &sel);
+    if (!down && first == 0) || (down && last + 1 >= rope.len_lines()) {
+        return None;
+    }
+    let block: Vec<String> = (first..=last).map(|ix| line_text(rope, ix)).collect();
+    let block = block.join("\n");
+    let other = if down { last + 1 } else { first - 1 };
+    let (other_start, other_text) = line(rope, other);
+    let (start, end) = if down {
+        (rope.line_to_byte(first), other_start + other_text.len())
+    } else {
+        (other_start, rope.line_to_byte(last) + line_text(rope, last).len())
+    };
+    let (text, at) = if down {
+        (format!("{other_text}\n{block}"), start + other_text.len() + 1)
+    } else {
+        (format!("{block}\n{other_text}"), start)
+    };
+    // The moved lines with their line break, when one follows them.
+    let after = at + block.len();
+    let has_break = !down || rope.line(other).to_string().ends_with('\n');
+    let sel = at..after + usize::from(has_break);
+    Some(Change { range: start..end, text, sel, reversed: true })
+}
+
+/// Ctrl+K: the selected words become a link's text with the caret where its address goes; a
+/// selected web address becomes the address, the caret in the empty text; with nothing
+/// selected an empty link waits for its text.
+pub fn make_link(selected: &str, sel: Range<usize>) -> Change {
+    let (words, address) = match selected.trim() {
+        address if links::is_web_address(address) => ("", address),
+        _ => (selected, ""),
+    };
+    let inside = if words.is_empty() { 1 } else { words.len() + 3 };
+    let at = sel.start + inside;
+    Change { text: format!("[{words}]({address})"), range: sel, sel: at..at, reversed: false }
+}
+
+/// A web address pasted over selected words links them: `[words](address)`.
+pub fn paste_link(selected: &str, pasted: &str, sel: Range<usize>) -> Option<Change> {
+    let address = pasted.trim();
+    (!selected.is_empty() && links::is_web_address(address)).then(|| Change::typed(sel, format!("[{selected}]({address})")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `text` with the caret at `^`, or the selection between `{` and `}`.
+    fn at(text: &str) -> (Rope, Range<usize>) {
+        let plain: String = text.chars().filter(|c| !"^{}".contains(*c)).collect();
+        let sel = match (text.find('^'), text.find('{'), text.find('}')) {
+            (Some(caret), _, _) => caret..caret,
+            (None, Some(open), Some(close)) => open..close - 1,
+            _ => 0..0,
+        };
+        (Rope::from_str(&plain), sel)
+    }
+
+    /// The text after `change`, its caret marked `^` (or its selection by `{` and `}`).
+    fn after(rope: &Rope, change: Change) -> String {
+        let mut rope = rope.clone();
+        let (from, to) = (rope.byte_to_char(change.range.start), rope.byte_to_char(change.range.end));
+        rope.remove(from..to);
+        rope.insert(from, &change.text);
+        let mut text = rope.to_string();
+        if change.sel.is_empty() {
+            text.insert(change.sel.start, '^');
+        } else {
+            text.insert(change.sel.end, '}');
+            text.insert(change.sel.start, '{');
+        }
+        text
+    }
+
+    fn enter_in(text: &str, markdown: bool, continue_lists: bool) -> String {
+        let (rope, sel) = at(text);
+        after(&rope, enter(&rope, sel.clone(), sel.end, markdown, continue_lists))
+    }
+
+    #[test]
+    fn enter_continues_a_list_and_ends_it_on_an_empty_item() {
+        assert_eq!(enter_in("- milk^", true, true), "- milk\n- ^");
+        assert_eq!(enter_in("1. one^\nnext", true, true), "1. one\n2. ^\nnext");
+        assert_eq!(enter_in("- [x] done^", true, true), "- [x] done\n- [ ] ^");
+        assert_eq!(enter_in("> quote^", true, true), "> quote\n> ^");
+        // An empty item: out of the list, or one level out when nested.
+        assert_eq!(enter_in("- a\n- ^", true, true), "- a\n^");
+        assert_eq!(enter_in("- a\n    - ^", true, true), "- a\n- ^");
+        // Not in a code block, and not when lists don't continue: the indent only.
+        assert_eq!(enter_in("```\n- a^\n```", true, true), "```\n- a\n^\n```");
+        assert_eq!(enter_in("  - a^", true, false), "  - a\n  ^");
+        // A selection is replaced by a line break.
+        assert_eq!(enter_in("- {milk}", true, true), "- \n^");
+    }
+
+    #[test]
+    fn enter_takes_the_lines_indent_as_gtksourceview() {
+        assert_eq!(enter_in("    code^", false, true), "    code\n    ^");
+        assert_eq!(enter_in("\tab^  cd", false, true), "\tab\n\t^cd");
+        // At a line's start: a plain break, the indent moving down with the line.
+        assert_eq!(enter_in("^    x", false, true), "\n^    x");
+        // A list in a code file is not continued.
+        assert_eq!(enter_in("- a^", false, true), "- a\n^");
+    }
+
+    #[test]
+    fn code_blocks_and_front_matter_are_found() {
+        let rope = Rope::from_str("---\ntitle: x\n---\ntext\n~~~~\ncode\n~~~\nstill\n~~~~\nout");
+        let code: Vec<bool> = (0..rope.len_lines()).map(|ix| in_code(&rope, ix)).collect();
+        assert_eq!(code, [true, true, true, false, true, true, true, true, true, false]);
+        // An unclosed "---" is a rule, not front matter.
+        assert!(!in_code(&Rope::from_str("---\ntext"), 1));
+    }
+
+    const TABLE: &str = "| a | b |\n|---|---|\n| 1 | 2 |";
+    const LINED_UP: &str = "| a   | b   |\n| --- | --- |\n";
+
+    fn table_step(text: &str, how: tables::Edit) -> String {
+        let (rope, sel) = at(text);
+        after(&rope, table(&rope, sel.end, how).expect("in a table"))
+    }
+
+    #[test]
+    fn table_keys_go_from_cell_to_cell_and_add_rows() {
+        let in_one = TABLE.replace("| 1 |", "| 1^ |");
+        // Tab: the next cell's text selected, the columns lined up.
+        assert_eq!(table_step(&in_one, tables::Edit::Next), format!("{LINED_UP}| 1   | {{2}}   |"));
+        // Shift+Tab from a row's first cell: the last cell of the row above (the header).
+        assert_eq!(table_step(&in_one, tables::Edit::Previous), "| a   | {b}   |\n| --- | --- |\n| 1   | 2   |");
+        // Tab in the last cell: a new row, the caret in its first cell.
+        let in_two = TABLE.replace("2 |", "2^ |");
+        assert_eq!(table_step(&in_two, tables::Edit::Next), format!("{LINED_UP}| 1   | 2   |\n| ^    |     |"));
+        // Enter on an empty last row: out of the table, the row gone.
+        let empty = format!("{TABLE}\n| ^| |");
+        assert_eq!(table_step(&empty, tables::Edit::NewRow), format!("{LINED_UP}| 1   | 2   |\n^"));
+        // Not a table: nothing.
+        let (rope, _) = at("a | b");
+        assert_eq!(table(&rope, 1, tables::Edit::Next), None);
+    }
+
+    #[test]
+    fn tab_and_enter_in_a_markdown_table_are_table_keys() {
+        let (rope, sel) = at("| a^ | b |\n|---|---|");
+        assert_eq!(after(&rope, tab(&rope, sel, false, true, false).unwrap()), "| a   | {b}   |\n| --- | --- |");
+        // A table in a list item keeps its indent.
+        assert_eq!(enter_in("  | a^ |\n  |---|", true, true), "  | a   |\n  | --- |\n  | ^    |");
+        // In a code file, Tab is Tab.
+        let (rope, sel) = at("| a^ | b |\n|---|---|");
+        assert_eq!(after(&rope, tab(&rope, sel, false, false, false).unwrap()), "| a ^ | b |\n|---|---|");
+    }
+
+    fn tab_at(text: &str, back: bool) -> String {
+        let (rope, sel) = at(text);
+        tab(&rope, sel, false, false, back).map_or_else(|| text.to_owned(), |change| after(&rope, change))
+    }
+
+    #[test]
+    fn tab_puts_spaces_to_the_next_stop_and_indents_lines() {
+        assert_eq!(tab_at("ab^", false), "ab  ^");
+        assert_eq!(tab_at("\tx^", false), "\tx   ^");
+        // A selection inside a line is replaced.
+        assert_eq!(tab_at("a{bc}d", false), "a   ^d");
+        // Whole lines or several: indented (not the empty ones), the selection following the
+        // text as GtkSourceView's marks do.
+        assert_eq!(tab_at("{one\n\ntwo}", false), "    {one\n\n    two}");
+        assert_eq!(tab_at("o{ne\nt}wo", false), "    o{ne\n    t}wo");
+        assert_eq!(tab_at("{one\n}two", false), "    {one\n}two");
+        // The indent goes after a line's tabs.
+        assert_eq!(tab_at("{\tx}", false), "{\t    x}");
+    }
+
+    #[test]
+    fn shift_tab_takes_one_indent_off() {
+        assert_eq!(tab_at("      a^", true), "  a^");
+        assert_eq!(tab_at("\t\ta^", true), "\ta^");
+        assert_eq!(tab_at("  ^a", true), "^a");
+        assert_eq!(tab_at("{    one\n  two}", true), "{one\ntwo}");
+        assert_eq!(tab_at("none^", true), "none^");
+    }
+
+    #[test]
+    fn backspace_in_the_indent_goes_back_a_stop() {
+        let back = |text: &str| {
+            let (rope, sel) = at(text);
+            backspace(&rope, sel.end).map(|change| after(&rope, change))
+        };
+        assert_eq!(back("        ^x").as_deref(), Some("    ^x"));
+        assert_eq!(back("    ^").as_deref(), Some("^"));
+        assert_eq!(back("  \t^").as_deref(), Some("^"));
+        // Off a stop, or after text: an ordinary Backspace.
+        assert_eq!(back("     ^"), None);
+        assert_eq!(back("ab  ^"), None);
+        assert_eq!(back("^x"), None);
+    }
+
+    #[test]
+    fn ctrl_backspace_at_a_line_start_or_in_the_indent() {
+        let rope = Rope::from_str("ab\n    cd");
+        assert_eq!(word_back(&rope, 3), Some(2..3));
+        assert_eq!(word_back(&rope, 5), Some(3..5));
+        assert_eq!(word_back(&rope, 9), None);
+        assert_eq!(word_back(&rope, 0), None);
+    }
+
+    #[test]
+    fn alt_arrows_move_lines_and_keep_them_selected() {
+        let moved = |text: &str, down: bool| {
+            let (rope, sel) = at(text);
+            move_lines(&rope, sel, down).map(|change| after(&rope, change))
+        };
+        assert_eq!(moved("one\ntw^o\nthree", false).as_deref(), Some("{two\n}one\nthree"));
+        assert_eq!(moved("one\ntw^o\nthree", true).as_deref(), Some("one\nthree\n{two}"));
+        assert_eq!(moved("{one\ntwo\n}three", true).as_deref(), Some("three\n{one\ntwo}"));
+        assert_eq!(moved("on^e\ntwo", false), None);
+        assert_eq!(moved("one\ntw^o", true), None);
+    }
+
+    #[test]
+    fn ctrl_k_and_pasted_addresses_make_links() {
+        let link = |selected: &str| after(&Rope::from_str(selected), make_link(selected, 0..selected.len()));
+        assert_eq!(link(""), "[^]()");
+        assert_eq!(link("words"), "[words](^)");
+        assert_eq!(link("https://x.org"), "[^](https://x.org)");
+        let change = paste_link("words", " https://x.org\n", 4..9).unwrap();
+        assert_eq!((change.text.as_str(), change.sel), ("[words](https://x.org)", 26..26));
+        assert_eq!(paste_link("words", "not an address", 0..5), None);
+        assert_eq!(paste_link("", "https://x.org", 0..0), None);
+    }
+}
+
