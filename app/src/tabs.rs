@@ -25,6 +25,7 @@ use crate::sidebar::Sidebar;
 
 mod folder;
 mod notes;
+pub mod outside;
 use crate::file::{self, Stamp};
 use crate::fonts;
 use crate::help::Help;

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nevis (GPUI)
+GenericName=Text Editor
+Comment=Fast text and Markdown editor, on GPUI
+Exec=@BINDIR@/nevis-gpui-launch %F
+Icon=dev.shirvani.Nevis
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-markdown;
+Keywords=text;editor;markdown;notepad;notes;
+StartupNotify=true
