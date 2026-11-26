@@ -59,10 +59,13 @@ pub fn build(
     handle.with_view(view, window, cx)
 }
 
-/// The answer Esc picks: Cancel if there is one, else the first (callers put the answer that
-/// changes nothing first: "Keep Mine", "OK").
+/// The answer Esc picks: Cancel or "Keep Mine" if there is one, else the first (callers put the
+/// answer that changes nothing first, as "OK").
 fn cancel_answer(answers: &[PromptButton]) -> usize {
-    answers.iter().position(PromptButton::is_cancel).unwrap_or(0)
+    answers
+        .iter()
+        .position(|a| a.is_cancel() || a.label().as_ref() == "Keep Mine")
+        .unwrap_or(0)
 }
 
 /// The answer `by` steps from `at` among `count`, round and round.
@@ -190,7 +193,7 @@ mod tests {
 
     #[test]
     fn without_cancel_esc_picks_the_first_answer() {
-        assert_eq!(cancel_answer(&answers(&["Keep Mine", "Reload"])), 0);
+        assert_eq!(cancel_answer(&answers(&["Reload", "Keep Mine"])), 1);
         assert_eq!(cancel_answer(&answers(&["OK"])), 0);
     }
 

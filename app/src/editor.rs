@@ -1742,9 +1742,10 @@ impl Editor {
                             &message,
                             "Reload it and lose your unsaved changes here, or keep your version?",
                         ),
-                        &["Keep Mine", "Reload"],
+                        // Keep Mine last: Enter (and Esc) keep the unsaved changes.
+                        &["Reload", "Keep Mine"],
                         |editor, choice, window, cx| {
-                            if choice == 1 {
+                            if choice == 0 {
                                 // As it is now, which may be newer than when asked.
                                 let now = file::stamp(&editor.path);
                                 match std::fs::read_to_string(&editor.path) {
