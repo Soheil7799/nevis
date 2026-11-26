@@ -1,14 +1,16 @@
-//! nevis-gpui: the prose editor test of nevis's move to GPUI (ticket 01). One window, one note.
+//! nevis-gpui: nevis on GPUI, under way. One window, one note, in nevis's theme and fonts.
 //!
 //! `nevis-gpui <file>`. The window's Wayland app id is `NEVIS_APP_ID`
-//! (default `dev.shirvani.NevisGpui`). Timing hooks: `bench.rs`.
+//! (default `dev.shirvani.NevisGpui`). Dev hooks: `devhooks.rs`; timing runs: `bench.rs`.
 
 mod bench;
 mod bidi;
+mod devhooks;
 mod editor;
 mod fonts;
 mod lines;
 mod markdown;
+mod theme;
 
 use std::path::PathBuf;
 
@@ -37,6 +39,8 @@ fn main() {
     };
     gpui_platform::application().run(move |cx: &mut App| {
         fonts::load(cx);
+        theme::init(cx);
+        devhooks::start(cx);
         editor::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());

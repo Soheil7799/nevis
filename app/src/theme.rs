@@ -1,0 +1,310 @@
+//! nevis's colours and fonts, as the GTK app picks them (`src/theme.rs`), read-only: the palette
+//! chosen in `$XDG_CONFIG_HOME/nevis/theme` (a user theme in `nevis/themes/<id>.theme`, a
+//! built-in one, or System: the GTK stylesheet's colours), the text colour and fonts in
+//! `nevis/appearance`.
+//!
+//! The folders those come from are watched (inotify, through `notify`): a theme rewritten or
+//! renamed into place (matugen does that) recolours the windows. A watcher instead of polling
+//! on a timer keeps an idle window at zero wakeups (ticket 01's idle gate).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui::{App, AsyncApp, Global, Hsla, Rgba, SharedString, Task, WindowAppearance};
+use nevis_core::color::Rgb;
+use nevis_core::gtkcolors::Named;
+use nevis_core::palettes::{self, Colors, Palette};
+use notify::Watcher;
+
+/// The palette that follows the GTK theme.
+pub const SYSTEM: &str = "system";
+pub const DEFAULT_BODY: &str = "Inter";
+pub const DEFAULT_MONO: &str = "JetBrains Mono";
+
+/// The colours and fonts in use (a global, set at start and on every change).
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub palette: Palette,
+    pub colors: Colors,
+    pub body: SharedString,
+    pub mono: SharedString,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    /// Whether `other` draws differently (Colors follows from the palette).
+    fn same_as(&self, other: &Theme) -> bool {
+        self.palette == other.palette && self.body == other.body && self.mono == other.mono
+    }
+}
+
+/// nevis's colour as GPUI's.
+pub fn hsla(c: Rgb) -> Hsla {
+    Rgba {
+        r: c.r as f32,
+        g: c.g as f32,
+        b: c.b as f32,
+        a: c.a as f32,
+    }
+    .into()
+}
+
+/// `$XDG_CONFIG_HOME`, by default `~/.config`, as GLib's user config folder (and
+/// `nevis_core::settings`). Test runs set `XDG_CONFIG_HOME`, as with GTK nevis.
+pub fn config_home() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"))
+}
+
+/// The theme the files under `config` (a `$XDG_CONFIG_HOME`) choose; `dark` picks Adwaita's
+/// dark or light palette when System finds no GTK colours.
+pub fn resolve(config: &Path, dark: bool) -> Theme {
+    let nevis = config.join("nevis");
+    let choice = std::fs::read_to_string(nevis.join("theme")).unwrap_or_default();
+    let mut palette = find(&nevis, choice.trim()).unwrap_or_else(|| system(config, dark));
+    let appearance = std::fs::read_to_string(nevis.join("appearance")).unwrap_or_default();
+    let value = |name: &str| {
+        appearance
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(n, _)| n.trim() == name)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(color) = value("text-color").and_then(Rgb::hex) {
+        palette.foreground = color;
+    }
+    Theme {
+        colors: Colors::from(&palette),
+        palette,
+        body: value("text-font").unwrap_or(DEFAULT_BODY).to_owned().into(),
+        mono: value("code-font").unwrap_or(DEFAULT_MONO).to_owned().into(),
+    }
+}
+
+/// The palette `id` names, the user's own before a built-in one; none for System or an id
+/// that names none.
+fn find(nevis: &Path, id: &str) -> Option<Palette> {
+    if id == SYSTEM || id.is_empty() || id.contains(['/', '\\']) {
+        return None;
+    }
+    std::fs::read_to_string(nevis.join("themes").join(format!("{id}.theme")))
+        .ok()
+        .and_then(|text| palettes::read(id, &text))
+        .or_else(|| palettes::built_in().into_iter().find(|p| p.id == id))
+}
+
+/// System: the GTK stylesheet's colours, or Adwaita's when it names none.
+fn system(config: &Path, dark: bool) -> Palette {
+    let (named, _) = gtk_colors(config);
+    palettes::from_gtk(&named).unwrap_or_else(|| {
+        let fallback = if dark {
+            "adwaita-dark"
+        } else {
+            "adwaita-light"
+        };
+        let mut palette = palettes::built_in()
+            .into_iter()
+            .find(|p| p.id == fallback)
+            .expect("Adwaita is built in");
+        (palette.id, palette.name) = (SYSTEM.to_owned(), "System".to_owned());
+        palette
+    })
+}
+
+/// The GTK theme's named colours, and the stylesheets they come from.
+fn gtk_colors(config: &Path) -> (Named, Vec<PathBuf>) {
+    let dir = config.join("gtk-4.0");
+    let main = dir.join("gtk.css");
+    let mut files = vec![main.clone()];
+    let css = std::fs::read_to_string(&main).unwrap_or_default();
+    let named = Named::read(&css, &mut |url| {
+        let path = url
+            .strip_prefix("file://")
+            .map_or_else(|| dir.join(url), PathBuf::from);
+        files.push(path.clone());
+        std::fs::read_to_string(path).ok()
+    });
+    (named, files)
+}
+
+fn dark(cx: &App) -> bool {
+    matches!(
+        cx.window_appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Sets the theme, and follows its files from now on.
+pub fn init(cx: &mut App) {
+    let config = config_home();
+    cx.set_global(resolve(&config, dark(cx)));
+    match watch(config, cx) {
+        Ok(watching) => cx.set_global(watching),
+        Err(err) => eprintln!("nevis-gpui: themes not followed: {err}"),
+    }
+}
+
+/// The watcher and the task that reloads; dropping either stops the following.
+struct Watching {
+    _watcher: notify::RecommendedWatcher,
+    _reload: Task<()>,
+}
+
+impl Global for Watching {}
+
+fn watch(config: PathBuf, cx: &mut App) -> notify::Result<Watching> {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+            // The receiver is gone only when the app quits.
+            tx.unbounded_send(()).ok();
+        }
+    })?;
+    // nevis's folder whole (the choice, appearance, themes), and the GTK stylesheets' folders
+    // for System. Folders, not files: generators write a new file and rename it over the old.
+    // Only folders that exist: this never creates any.
+    let mut folders = vec![(config.join("nevis"), notify::RecursiveMode::Recursive)];
+    for file in gtk_colors(&config).1 {
+        if let Some(dir) = file
+            .parent()
+            .filter(|d| !folders.iter().any(|(f, _)| f == d))
+        {
+            folders.push((dir.to_owned(), notify::RecursiveMode::NonRecursive));
+        }
+    }
+    for (folder, mode) in folders.iter().filter(|(f, _)| f.is_dir()) {
+        watcher.watch(folder, *mode)?;
+    }
+    let reload = cx.spawn(async move |cx: &mut AsyncApp| {
+        while rx.next().await.is_some() {
+            // Generators write in several steps: look once they are done.
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            while rx.try_recv().is_ok() {}
+            cx.update(|cx| {
+                let theme = resolve(&config, dark(cx));
+                if !theme.same_as(cx.global::<Theme>()) {
+                    cx.set_global(theme);
+                    cx.refresh_windows();
+                }
+            });
+        }
+    });
+    Ok(Watching {
+        _watcher: watcher,
+        _reload: reload,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(files: &[(&str, &str)]) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nevis-gpui-theme-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn built_in_user_and_system_palettes() {
+        let nord = config(&[("nevis/theme", "nord\n")]);
+        assert_eq!(resolve(&nord, true).palette.name, "Nord");
+
+        // A user's theme of a built-in id stands in for it.
+        let own = config(&[
+            ("nevis/theme", "nord"),
+            (
+                "nevis/themes/nord.theme",
+                "name = Mine\nbackground = #102030\nforeground = #f0f0f0\n",
+            ),
+        ]);
+        let theme = resolve(&own, true);
+        assert_eq!(
+            (theme.palette.name.as_str(), theme.palette.background),
+            ("Mine", Rgb::hex("#102030").unwrap())
+        );
+
+        // Unknown or System with no GTK colours: Adwaita, of the window's mode.
+        let none = config(&[("nevis/theme", "nope")]);
+        assert_eq!(
+            resolve(&none, false).palette.background,
+            palettes::built_in()
+                .into_iter()
+                .find(|p| p.id == "adwaita-light")
+                .unwrap()
+                .background
+        );
+
+        // System from the GTK stylesheet, through an import.
+        let gtk = config(&[
+            ("nevis/theme", "system"),
+            ("gtk-4.0/gtk.css", "@import 'colors.css';"),
+            (
+                "gtk-4.0/colors.css",
+                "@define-color window_bg_color #111111; @define-color window_fg_color #eeeeee;",
+            ),
+        ]);
+        assert_eq!(
+            resolve(&gtk, false).palette.background,
+            Rgb::hex("#111111").unwrap()
+        );
+    }
+
+    #[test]
+    fn appearance_gives_fonts_and_text_colour() {
+        let plain = resolve(&config(&[]), true);
+        assert_eq!(
+            (plain.body.as_ref(), plain.mono.as_ref()),
+            (DEFAULT_BODY, DEFAULT_MONO)
+        );
+        let set = resolve(
+            &config(&[(
+                "nevis/appearance",
+                "text-font = Onest\ncode-font = Fira Code\ntext-color = #ff0000\n",
+            )]),
+            true,
+        );
+        assert_eq!(
+            (set.body.as_ref(), set.mono.as_ref()),
+            ("Onest", "Fira Code")
+        );
+        assert_eq!(set.palette.foreground, Rgb::hex("#ff0000").unwrap());
+    }
+
+    /// A theme renamed over the chosen one (as matugen writes it) reads as changed.
+    #[test]
+    fn a_rewritten_theme_reloads() {
+        let dir = config(&[
+            ("nevis/theme", "mine"),
+            (
+                "nevis/themes/mine.theme",
+                "background = #000000\nforeground = #ffffff\n",
+            ),
+        ]);
+        let before = resolve(&dir, true);
+        let themes = dir.join("nevis/themes");
+        std::fs::write(
+            themes.join("mine.partial"),
+            "background = #224466\nforeground = #ffffff\n",
+        )
+        .unwrap();
+        std::fs::rename(themes.join("mine.partial"), themes.join("mine.theme")).unwrap();
+        let after = resolve(&dir, true);
+        assert!(!after.same_as(&before));
+        assert!(resolve(&dir, true).same_as(&after));
+    }
+}

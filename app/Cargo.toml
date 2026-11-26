@@ -2,7 +2,7 @@
 name = "nevis-gpui"
 version = "0.3.0"
 edition = "2024"
-description = "nevis on GPUI: the prose editor test (ticket 01)"
+description = "nevis on GPUI (the move from GTK, under way)"
 license = "MIT"
 
 [[bin]]
@@ -19,6 +19,10 @@ gpui_platform = { path = "../vendor/zed/crates/gpui_platform", default-features 
 # LF line breaks only, as the GTK app: no Unicode line separators.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 unicode-segmentation = "1"
+nevis-core = { path = "../core" }
+# Follows the themes folder (inotify: no wakeups while nothing changes).
+notify = "8.2"
+futures = "0.3"
 # Not used directly: turns on cosmic-text's per-word shaping cache inside GPUI's Linux text
 # system (feature unification), so an edit reshapes one word, not the whole paragraph.
 # shortcut: GPUI never trims that cache, so it grows with every distinct word shaped; trim it

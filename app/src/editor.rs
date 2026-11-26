@@ -17,10 +17,10 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, KeyBinding,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ScrollEvent, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, point, prelude::*, px, relative, rgb, size,
+    ScrollEvent, Style, Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
@@ -28,6 +28,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::bench::Bench;
 use crate::lines::Lines;
 use crate::markdown::{self, Look, View};
+use crate::theme::{Theme, hsla};
 use crate::{bidi, fonts};
 
 actions!(
@@ -78,15 +79,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const FONT_SIZE: f32 = 17.;
 const LINE_HEIGHT: f32 = 1.6;
 /// Space left and right of the text column, and above the first paragraph.
 const PAD: Pixels = px(40.);
-
-const BG: u32 = 0x1d1f24;
-const FG: u32 = 0xe3e1dc;
-const QUIET: u32 = 0x7c7f88;
-const ACCENT: u32 = 0x8fb4ff;
 
 /// How much larger a heading of each level is drawn (index 0: a paragraph).
 const HEADING_SCALE: [f32; 7] = [1.0, 1.9, 1.55, 1.3, 1.15, 1.05, 1.0];
@@ -139,6 +134,12 @@ pub struct Editor {
     selecting: bool,
     pub bench: Option<Bench>,
     dev_input_done: bool,
+    /// Text size in pixels: the settings' points, at 96 dpi as GTK's.
+    font_size: f32,
+    theme: Theme,
+    /// Markdown is in Live Preview, in the text font; anything else is source, in the code font.
+    markdown: bool,
+    _theme_changed: Subscription,
 }
 
 impl Editor {
@@ -148,7 +149,6 @@ impl Editor {
         Editor {
             focus: cx.focus_handle(),
             rope,
-            path,
             sel: 0..0,
             reversed: false,
             marked: None,
@@ -163,6 +163,19 @@ impl Editor {
             selecting: false,
             bench: Bench::from_env(),
             dev_input_done: false,
+            font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
+            theme: cx.global::<Theme>().clone(),
+            markdown: path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "md" | "markdown" | "mdown" | "mkd" | "mkdn")),
+            _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
+                editor.theme = cx.global::<Theme>().clone();
+                // The fonts may have changed with it.
+                editor.heights.fill(None);
+                cx.notify();
+            }),
+            path,
         }
         .with_dev_selection()
     }
@@ -382,17 +395,17 @@ impl Editor {
 
     fn shape_inner(&self, ix: usize, raw: bool, width: Pixels, window: &Window) -> Shaped {
         let text = self.line_text(ix);
-        let view = markdown::view(&text, raw);
+        let view = markdown::view(&text, raw || !self.markdown);
         let scale = HEADING_SCALE[view.heading as usize];
-        let font_size = px(FONT_SIZE * scale);
-        let line_height = px((FONT_SIZE * scale * LINE_HEIGHT).round());
+        let font_size = px(self.font_size * scale);
+        let line_height = px((self.font_size * scale * LINE_HEIGHT).round());
         // The IME's text being composed is underlined (it is on the caret's paragraph: raw).
         let marked = self.marked.as_ref().and_then(|m| {
             let start = self.line_start(ix);
             (raw && m.start >= start && m.end <= start + text.len())
                 .then(|| m.start - start..m.end - start)
         });
-        let runs = runs_for(&view, marked);
+        let runs = runs_for(&view, marked, &self.theme, self.markdown);
         let line = window
             .text_system()
             .shape_text(
@@ -558,7 +571,7 @@ impl Editor {
         }
         self.shown = shown;
 
-        let selection_color = Hsla::from(rgb(ACCENT)).opacity(0.28);
+        let selection_color = hsla(self.theme.colors.selection);
         let mut selection = Vec::new();
         for s in &self.shown {
             let (lo, hi) = (
@@ -581,7 +594,7 @@ impl Editor {
             .is_empty()
             .then(|| self.caret_point(caret))
             .flatten()
-            .map(|(at, h)| fill(Bounds::new(at, size(px(2.), h)), rgb(ACCENT)));
+            .map(|(at, h)| fill(Bounds::new(at, size(px(2.), h)), hsla(self.theme.colors.accent)));
         Painted {
             lines: paint,
             selection,
@@ -590,7 +603,7 @@ impl Editor {
     }
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let dy = e.delta.pixel_delta(px(FONT_SIZE * LINE_HEIGHT)).y;
+        let dy = e.delta.pixel_delta(px(self.font_size * LINE_HEIGHT)).y;
         self.pending_scroll -= dy;
         cx.notify();
     }
@@ -784,16 +797,21 @@ impl Editor {
 }
 
 /// The text runs of a paragraph's view: Persian in Vazirmatn (named per run, so bold stays
-/// bold), the rest in Onest; headings bold; shown markup dimmed; the IME's `marked` range
-/// underlined.
-fn runs_for(view: &View, marked: Option<Range<usize>>) -> Vec<TextRun> {
+/// bold), the rest in the text font (the code font outside Markdown); headings bold and in the
+/// heading colour; shown markup dimmed; the IME's `marked` range underlined.
+fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdown: bool) -> Vec<TextRun> {
+    let c = &theme.colors;
     let mut out = Vec::new();
     let mut at = 0;
     for &(len, look) in &view.runs {
         let mut piece_at = at;
         for (piece, persian) in fonts::by_script(&view.text[at..at + len]) {
             let bold = look == Look::Bold || view.heading > 0;
-            let family = if persian { fonts::PERSIAN } else { fonts::SANS };
+            let family = match (persian, markdown) {
+                (true, _) => fonts::PERSIAN.into(),
+                (false, true) => theme.body.clone(),
+                (false, false) => theme.mono.clone(),
+            };
             let run = TextRun {
                 len: 0,
                 font: fonts::font(
@@ -804,7 +822,11 @@ fn runs_for(view: &View, marked: Option<Range<usize>>) -> Vec<TextRun> {
                         FontWeight::NORMAL
                     },
                 ),
-                color: rgb(if look == Look::Markup { QUIET } else { FG }).into(),
+                color: hsla(match look {
+                    Look::Markup => c.dim,
+                    _ if view.heading > 0 => c.heading,
+                    _ => c.text,
+                }),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -1041,7 +1063,10 @@ impl Element for EditorElement {
             }
         });
         self.editor
-            .update(cx, |editor, cx| crate::bench::painted(editor, window, cx));
+            .update(cx, |editor, cx| {
+                crate::bench::painted(editor, window, cx);
+                crate::devhooks::painted(cx);
+            });
     }
 }
 
@@ -1055,7 +1080,7 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(rgb(BG))
+            .bg(hsla(self.theme.colors.background))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

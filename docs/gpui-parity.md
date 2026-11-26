@@ -147,10 +147,10 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| 21 built-in themes | — | theme, core/palettes | #03 | todo | |
-| System theme: follows the GTK colours | — | theme, core/gtkcolors | #03 | todo | |
-| User themes in `~/.config/nevis/themes`, followed live | — | theme, core/palettes | #03 | todo | |
-| Body and code fonts from settings | — | theme | #03 | todo | |
+| 21 built-in themes | — | theme, core/palettes | theme | done | `theme::tests`; `03-shots/1-nord-serif.png` |
+| System theme: follows the GTK colours | — | theme, core/gtkcolors | theme | done | `theme::tests`; `03-shots/3-system-gtk.png`, `4d-system-gtk-rewritten.png` (live) |
+| User themes in `~/.config/nevis/themes`, followed live | — | theme, core/palettes | theme | done | `theme::tests`; `03-shots/4a`–`4c` (rewritten by rename, added, chosen) |
+| Body and code fonts from settings | — | theme | theme, editor | done | `theme::tests`; `03-shots/1-nord-serif.png`, `2-txt-mono.png` |
 
 ## Settings: Appearance
 
@@ -192,7 +192,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 |---|---|---|---|---|---|
 | One nevis per app id; files go to the running one | `nevis <file>` | launcher, main | #15 | todo | |
 | systemd user service keeps nevis ready | `nevis.service` | main | #15 | todo | |
-| Separate test instance | `NEVIS_APP_ID` | main | #03 | todo | |
+| Separate test instance | `NEVIS_APP_ID` | main | main | done | `dev.shirvani.NevisFirstLight` on a workspace out of view, unfocused; settings away from the real ones with `XDG_CONFIG_HOME`, as GTK |
 | Accessibility: roles and names, editor read by Orca | — | all | #21 | todo | |
 
 ## Developer hooks
@@ -202,10 +202,11 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Time to first frame, then quit | `NEVIS_BENCH=1`, `NEVIS_T0` | devhooks | #03 | todo | |
 | Timing runs | `NEVIS_BENCH=open\|type\|type-frames\|scroll\|idle` (`--features bench`) | devhooks | app/bench (#01) | todo | |
 | Open the 1 MB note rendered in timing runs | `NEVIS_BENCH_RENDERED` | devhooks | #03 | todo | |
-| Picture of the window, then quit | `NEVIS_SNAPSHOT=out.png` | devhooks | #03 | todo | |
+| Picture of the window, then quit | `NEVIS_SNAPSHOT=out.png` | devhooks | devhooks | done | `03-shots/run.sh` (headless gamescope only) |
 | Actions to run first | `NEVIS_ACTIONS=win.reading,…` | devhooks | #03 | todo | |
 | Type text and keys | `NEVIS_TYPE=text` (`{Tab}`, `{Enter}`, `{Line:N}`…) | devhooks | #03 | todo | |
 | Paste an image | `NEVIS_PASTE_IMAGE=file.png` | devhooks | #03 | todo | |
-| Wait before typing / settle before the picture | `NEVIS_WAIT=ms`, `NEVIS_SETTLE=ms` | devhooks | #03 | todo | |
+| Wait before typing / settle before the picture | `NEVIS_WAIT=ms`, `NEVIS_SETTLE=ms` | devhooks | devhooks | wip | before the picture only; defaults exercised |
 | Keep the session in test runs | `NEVIS_SESSION=1` | devhooks, core/session | #03 | todo | |
 | Checkpoints and time to text on screen | `NEVIS_TRACE=1` | devhooks | #03 | todo | |
+| Control file: quit, picture (GPUI only, loom's protocol) | `NEVIS_CONTROL=file` (`quit`, `snap:<png>`) | — | devhooks | done | `03-shots/run.sh` step 4 |

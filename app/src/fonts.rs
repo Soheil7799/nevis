@@ -5,10 +5,8 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight};
+use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString};
 
-/// GTK nevis's default text font (a system font; Onest's variable file draws no bold in GPUI).
-pub const SANS: &str = "Inter";
 pub const PERSIAN: &str = "Vazirmatn";
 
 const FILES: &[&[u8]] = &[
@@ -25,9 +23,9 @@ pub fn load(cx: &mut App) {
 }
 
 /// Text in `family`, falling back to Vazirmatn for scripts it lacks.
-pub fn font(family: &'static str, weight: FontWeight) -> Font {
+pub fn font(family: SharedString, weight: FontWeight) -> Font {
     Font {
-        family: family.into(),
+        family,
         features: FontFeatures::default(),
         fallbacks: Some(FontFallbacks::from_fonts(vec![PERSIAN.into()])),
         weight,
