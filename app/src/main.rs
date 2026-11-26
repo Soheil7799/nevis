@@ -9,15 +9,19 @@
 mod aids;
 mod bench;
 mod bidi;
+mod commands;
 mod devhooks;
 mod editor;
 mod field;
 mod file;
 mod fonts;
 mod gutter;
+mod help;
 mod history;
 mod lines;
 mod markdown;
+mod palette;
+mod prompt;
 mod syntax;
 mod tabs;
 mod theme;
@@ -40,6 +44,9 @@ fn main() {
         devhooks::start(cx);
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
+        commands::bind_keys(cx);
+        // Every question a window asks, in nevis's own dialog (GPUI's own is white, mouse only).
+        cx.set_prompt_builder(prompt::build);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         // Deferred: the key's window is still being updated while its action runs.
         cx.on_action(|_: &Quit, cx| cx.defer(tabs::quit));

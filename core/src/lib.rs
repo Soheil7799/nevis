@@ -9,6 +9,7 @@ pub mod classes;
 pub mod color;
 pub mod daily;
 pub mod flowchart;
+pub mod fuzzy;
 pub mod gantt;
 pub mod gtkcolors;
 pub mod links;

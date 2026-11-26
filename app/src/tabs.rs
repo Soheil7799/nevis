@@ -10,16 +10,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Global,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
     KeyBinding, MouseButton, PathBuilder, PathPromptOptions, PromptLevel, Role, ScrollHandle,
     Subscription, Task, Window, actions, canvas, div, point, prelude::*, px,
 };
 use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
 
+use crate::commands::{self, About, ShowHelp, ShowOutline, ShowPalette};
 use crate::editor::{self, Editor};
 use crate::file::{self, Stamp};
 use crate::fonts;
+use crate::help::Help;
+use crate::palette::{self, Picker};
 use crate::theme::{Theme, hsla};
 
 actions!(
@@ -124,6 +127,8 @@ pub struct Tabs {
     bar: ScrollHandle,
     title: String,
     store_due: Option<Task<()>>,
+    /// The palette, the outline or the shortcut sheet, over the tabs.
+    popup: palette::Host,
 }
 
 /// The file's text and stamp (taken before reading, so a change made meanwhile is noticed);
@@ -149,7 +154,20 @@ impl Tabs {
             bar: ScrollHandle::new(),
             title: String::new(),
             store_due: None,
+            popup: palette::Host::default(),
         }
+    }
+
+    /// Opens a popup over the tabs: `make` gets where its commands run (the focus before it).
+    fn show_popup<V: Render + Focusable + EventEmitter<palette::Dismissed>>(
+        &mut self,
+        make: impl FnOnce(Option<FocusHandle>, &mut Context<V>) -> V,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if self.popup.view().is_some() { Some(self.focus_handle(cx)) } else { window.focused(cx) };
+        let view = cx.new(|cx| make(target, cx));
+        self.popup.show(view, |tabs: &mut Tabs| &mut tabs.popup, window, cx);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -231,7 +249,10 @@ impl Tabs {
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
         self.active = ix;
-        window.focus(&tab.editor.focus_handle(cx), cx);
+        // A question being asked keeps the keys (it gives the focus back when answered).
+        if !window.has_active_prompt() {
+            window.focus(&tab.editor.focus_handle(cx), cx);
+        }
         self.bar.scroll_to_item(ix);
         self.store_soon(cx);
         cx.notify();
@@ -1093,6 +1114,14 @@ impl Render for Tabs {
             .on_action(cx.listener(|this, _: &Tab7, w, cx| this.pick(7, w, cx)))
             .on_action(cx.listener(|this, _: &Tab8, w, cx| this.pick(8, w, cx)))
             .on_action(cx.listener(|this, _: &Tab9, w, cx| this.pick(9, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowPalette, w, cx| this.show_popup(Picker::commands, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowHelp, w, cx| this.show_popup(Help::new, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowOutline, w, cx| {
+                if let Some(editor) = this.current().cloned() {
+                    this.show_popup(|_, cx| Picker::outline(editor, cx), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &About, w, cx| commands::about(w, cx)))
             .on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, _, cx| {
                 if this.alt != e.modifiers.alt {
                     this.alt = e.modifiers.alt;
@@ -1108,6 +1137,7 @@ impl Render for Tabs {
                     .role(Role::TabPanel)
                     .children(self.current().cloned()),
             )
+            .children(self.popup.view())
     }
 }
 
