@@ -3254,6 +3254,7 @@ dependencies = [
  "gpui_wgpu",
  "nevis-core",
  "notify",
+ "pulldown-cmark",
  "regex",
  "ropey",
  "syntect",

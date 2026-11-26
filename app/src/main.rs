@@ -9,6 +9,7 @@
 mod aids;
 mod bench;
 mod bidi;
+mod blocks;
 mod devhooks;
 mod editor;
 mod field;

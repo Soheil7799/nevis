@@ -1,14 +1,28 @@
 //! Live Preview of a Markdown note, worked out by `nevis_core::style` (the parser GTK nevis
 //! uses): each kind's character ranges in the whole note, the markup hidden away from the lines
 //! being edited (`style::hidden`) and the code fences shrunk (`style::fences`); and one
-//! paragraph as drawn, cut from them, with its offset mapping.
+//! paragraph as drawn, cut from them, with its offset mapping. Also what Live Preview draws
+//! (`blocks.rs` draws it): marks over the text, whole blocks, pictures under their lines and the
+//! panels behind quotes, callouts and code.
 
 use std::ops::{Range, RangeInclusive};
 
-use nevis_core::style::{self, KINDS, Kind, Spans};
+use nevis_core::style::{self, Block, KINDS, Kind, Mark, Spans};
 
-/// A set of kinds: bit `1 << kind as usize`.
+/// A set of kinds: bit `1 << kind as usize`, and `CLEAR`.
 pub type Kinds = u32;
+
+/// Not a kind: text drawn over (a bullet's "-", a checkbox's "[ ]"), so drawn unseen.
+pub const CLEAR: Kinds = 1 << 31;
+
+/// A panel behind a block (GTK nevis's `render::Look`): a callout's box (its kind), a bar down a
+/// quote's side, a code block's box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    Callout(&'static str),
+    Quote,
+    Code,
+}
 
 pub fn has(kinds: Kinds, kind: Kind) -> bool {
     kinds & (1 << kind as usize) != 0
@@ -22,6 +36,13 @@ pub struct Styling {
     /// ranges, sorted and apart.
     hidden: Vec<Range<usize>>,
     fences: Vec<Range<usize>>,
+    /// What is drawn away from the lines being edited (`style::drawn`, `style::blocks` and
+    /// `style::pictures`, each line with its pictures), and the panels behind blocks (whatever is
+    /// edited): character ranges, sorted by their start.
+    pub marks: Vec<(Range<usize>, Mark)>,
+    pub blocks: Vec<(Range<usize>, Block)>,
+    pub rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
+    pub panels: Vec<(Range<usize>, Panel)>,
     /// The lines being edited when `hidden` was worked out.
     pub editing: RangeInclusive<usize>,
     live: bool,
@@ -44,12 +65,19 @@ impl Styling {
                 .collect(),
             hidden: Vec::new(),
             fences: Vec::new(),
+            marks: Vec::new(),
+            blocks: Vec::new(),
+            rows: Vec::new(),
+            panels: Vec::new(),
             editing: editing.clone(),
             live,
             text,
             spans,
             version,
         };
+        if live {
+            styled.panels = panels(&styled.text, &styled.spans);
+        }
         styled.rehide(editing);
         styled
     }
@@ -62,7 +90,10 @@ impl Styling {
             return;
         }
         self.hidden = merged(style::hidden(&self.text, &self.spans, editing.clone()));
-        self.fences = merged(style::fences(&self.text, &self.spans, editing));
+        self.fences = merged(style::fences(&self.text, &self.spans, editing.clone()));
+        self.marks = style::drawn(&self.text, &self.spans, editing.clone());
+        self.blocks = style::blocks(&self.text, &self.spans, editing.clone());
+        self.rows = style::pictures(&self.text, &self.spans, editing);
     }
 
     /// Moves every range along an edit: `removed` characters at `at` replaced by `added`.
@@ -89,6 +120,44 @@ impl Styling {
             }
             ranges.retain(|r| r.start < r.end);
         }
+        let moved = |r: &Range<usize>| moved(r.start, false)..moved(r.end, true);
+        // A callout's title stands at an empty range; anything else emptied is gone.
+        self.marks.retain_mut(|(r, mark)| {
+            *r = moved(r);
+            r.start < r.end || (r.start == r.end && matches!(mark, Mark::Title(..)))
+        });
+        for (r, _) in &mut self.blocks {
+            *r = moved(r);
+        }
+        self.blocks.retain(|(r, _)| r.start < r.end);
+        for (r, pictures) in &mut self.rows {
+            *r = moved(r);
+            pictures.iter_mut().for_each(|p| *p = moved(p));
+            pictures.retain(|p| p.start < p.end);
+        }
+        self.rows.retain(|(r, pictures)| r.start < r.end && !pictures.is_empty());
+        for (r, _) in &mut self.panels {
+            *r = moved(r);
+        }
+        self.panels.retain(|(r, _)| r.start < r.end);
+    }
+
+    /// The drawn block whose lines hold character `offset`.
+    pub fn block_at(&self, offset: usize) -> Option<&(Range<usize>, Block)> {
+        let after = self.blocks.partition_point(|(r, _)| r.end < offset);
+        self.blocks.get(after).filter(|(r, _)| r.start <= offset)
+    }
+
+    /// The pictures drawn under the line starting at character `first`.
+    pub fn row_at(&self, first: usize) -> Option<&[Range<usize>]> {
+        let at = self.rows.partition_point(|(r, _)| r.start < first);
+        self.rows.get(at).filter(|(r, _)| r.start == first).map(|(_, p)| &p[..])
+    }
+
+    /// The marks drawn in the character range `span`.
+    pub fn marks_in(&self, span: Range<usize>) -> impl Iterator<Item = &(Range<usize>, Mark)> {
+        let from = self.marks.partition_point(|(r, _)| r.end < span.start);
+        self.marks[from..].iter().take_while(move |(r, _)| r.start <= span.end)
     }
 
     /// The span of one of `kinds` holding character `offset`.
@@ -100,8 +169,10 @@ impl Styling {
         })
     }
 
-    /// Paragraph `line` (without its '\n'), starting at character `first` of the note, as drawn.
-    pub fn view(&self, line: &str, first: usize) -> View {
+    /// Paragraph `line` (without its '\n'), starting at character `first` of the note, as drawn:
+    /// of a formula drawn over its source, only as many characters as `keep` says for its LaTeX
+    /// (so the line closes up round the drawing, as GTK nevis's `squeeze_formulas`).
+    pub fn view(&self, line: &str, first: usize, keep: &dyn Fn(&str) -> usize) -> View {
         let n = line.chars().count();
         let end = first + n;
         let mut kinds = vec![0 as Kinds; n];
@@ -116,15 +187,42 @@ impl Styling {
         for r in overlapping(&self.hidden, first..end) {
             cut[r.start.max(first) - first..r.end.min(end) - first].fill(true);
         }
+        // Under a drawing the text stays, unseen (a title's line is hidden instead).
+        for (r, mark) in self.marks_in(first..end) {
+            let (lo, hi) = (r.start.max(first) - first, r.end.min(end) - first);
+            let clear = match mark {
+                Mark::Title(..) => continue,
+                Mark::Math(latex) => {
+                    let kept = r.start.saturating_add(keep(latex).max(1)).clamp(first, end) - first;
+                    if kept < hi {
+                        cut[kept.max(lo)..hi].fill(true);
+                    }
+                    lo..kept.max(lo)
+                }
+                _ => lo..hi,
+            };
+            for k in &mut kinds[clear] {
+                *k |= CLEAR;
+            }
+        }
         let fence = n > 0
             && overlapping(&self.fences, first..end).any(|r| r.start <= first && r.end >= end);
+        // Code reads left to right whatever it holds, as GTK nevis's code tag: a left-to-right
+        // mark first (none on a hidden fence line, which shows nothing).
+        let code = !fence && kinds.first().is_some_and(|&k| has(k, Kind::CodeBlock));
         let mut view = View {
-            text: String::with_capacity(line.len()),
+            text: String::with_capacity(line.len() + 3),
             runs: Vec::new(),
             heading: 0,
             fence,
             hidden: Vec::new(),
+            lead: 0,
         };
+        if code {
+            view.text.push(LRM);
+            view.lead = LRM.len_utf8();
+            view.runs.push((view.lead, 1 << Kind::CodeBlock as usize));
+        }
         let headings = [Kind::H1, Kind::H2, Kind::H3, Kind::H4, Kind::H5, Kind::H6];
         for (i, ((byte, c), &kinds)) in line.char_indices().zip(&kinds).enumerate() {
             if view.heading == 0
@@ -181,7 +279,11 @@ pub struct View {
     pub fence: bool,
     /// Source byte ranges left out of `text`, sorted.
     hidden: Vec<Range<usize>>,
+    /// Bytes put before the source in `text` (a left-to-right mark).
+    lead: usize,
 }
+
+const LRM: char = '\u{200E}';
 
 impl View {
     /// A paragraph as written, unstyled.
@@ -192,6 +294,7 @@ impl View {
             heading: 0,
             fence: false,
             hidden: Vec::new(),
+            lead: 0,
         }
     }
 
@@ -204,12 +307,12 @@ impl View {
             }
             cut += src.min(h.end) - h.start;
         }
-        src - cut
+        src - cut + self.lead
     }
 
     /// The source byte of drawn offset `view` (at a cut: after the hidden markup).
     pub fn to_source(&self, view: usize) -> usize {
-        let mut src = view;
+        let mut src = view.saturating_sub(self.lead);
         for h in &self.hidden {
             if h.start <= src {
                 src += h.len();
@@ -237,7 +340,32 @@ impl View {
     }
 }
 
-const _: () = assert!(KINDS <= Kinds::BITS as usize);
+const _: () = assert!(KINDS < Kinds::BITS as usize);
+
+/// The panels behind `text`'s blocks (as GTK nevis's `Styler::update_panels`): a box behind each
+/// callout, a bar beside each quote, and a box behind each code block's code (its fence lines
+/// outside it). Sorted by their start.
+fn panels(text: &str, spans: &Spans) -> Vec<(Range<usize>, Panel)> {
+    let fences = style::fences(text, spans, crate::blocks::NOWHERE);
+    let mut out: Vec<(Range<usize>, Panel)> = style::panels(text, spans)
+        .into_iter()
+        .map(|(range, kind)| (range, kind.map_or(Panel::Quote, Panel::Callout)))
+        .collect();
+    for block in spans.of(Kind::CodeBlock) {
+        let mut block = block.clone();
+        if let Some(open) = fences.iter().find(|f| f.start == block.start) {
+            block.start = open.end;
+        }
+        if let Some(close) = fences.iter().find(|f| f.start > block.start && f.start <= block.end) {
+            block.end = close.start.saturating_sub(1);
+        }
+        if block.start < block.end {
+            out.push((block, Panel::Code));
+        }
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -251,7 +379,7 @@ mod tests {
             .take(line)
             .map(|l| l.chars().count() + 1)
             .sum();
-        styled.view(text.split('\n').nth(line).unwrap(), first)
+        styled.view(text.split('\n').nth(line).unwrap(), first, &|_| usize::MAX)
     }
 
     const NOTE: &str =
@@ -307,10 +435,10 @@ mod tests {
         let note = "```rust\nlet a = 1;\n```\nafter\n";
         assert!(view_of(note, 0, 4..=4).fence);
         assert_eq!(view_of(note, 0, 4..=4).text, "");
-        // The caret inside the block: its fences show, as written.
+        // The caret inside the block: its fences show, as written (after the left-to-right mark).
         let v = view_of(note, 0, 1..=1);
         assert!(!v.fence);
-        assert_eq!(v.text, "```rust");
+        assert_eq!(v.text, "\u{200E}```rust");
     }
 
     #[test]
@@ -319,12 +447,12 @@ mod tests {
         let mut styled = Styling::parse(note.to_owned(), 5..=5, true, 0);
         // "xy" typed into the bold word: bold, the markup still hidden around it.
         styled.edited(4, 0, 2);
-        let v = styled.view("a **bxy** c", 0);
+        let v = styled.view("a **bxy** c", 0, &|_| usize::MAX);
         assert_eq!(v.text, "a bxy c");
         assert_eq!(&v.text[v.stretches(Kind::Strong)[0].clone()], "bxy");
         // The whole bold word deleted: nothing left of it.
         styled.edited(2, 7, 0);
-        assert_eq!(styled.view("a  c", 0).text, "a  c");
+        assert_eq!(styled.view("a  c", 0, &|_| usize::MAX).text, "a  c");
         assert_eq!(styled.span_at(&[Kind::Strong], 2), None);
     }
 
@@ -339,6 +467,49 @@ mod tests {
                 .all(|&(_, kinds)| has(kinds, Kind::Frontmatter))
         );
         assert_eq!(view_of(note, 3, 9..=9).text, "body b");
+    }
+
+    #[test]
+    fn drawn_marks_leave_their_text_unseen_and_code_reads_left_to_right() {
+        let note = "- [ ] کار\n\n```\nسلام\n```\n\n| a |\n|---|\n\nend\n";
+        // The task's "- " hidden; its "[ ]" there (the caret goes through it), but unseen.
+        let v = view_of(note, 0, 10..=10);
+        assert_eq!(v.text, "[ ] کار");
+        assert_eq!(v.runs[0].0, 3);
+        assert_ne!(v.runs[0].1 & CLEAR, 0);
+        assert!(v.runs[1..].iter().all(|&(_, k)| k & CLEAR == 0));
+        // Edited, it shows as written, nothing drawn over it.
+        let v = view_of(note, 0, 0..=0);
+        assert_eq!(v.text, "- [ ] کار");
+        assert!(v.runs.iter().all(|&(_, k)| k & CLEAR == 0));
+        // A code line starts with a left-to-right mark, which offsets map past.
+        let v = view_of(note, 3, 10..=10);
+        assert_eq!(v.text, "\u{200E}سلام");
+        assert!(!crate::bidi::first_strong_rtl(&v.text));
+        assert_eq!((v.to_view(0), v.to_source(3), v.to_source(0)), (3, 0, 0));
+        assert_eq!(v.to_source(v.to_view(2)), 2);
+    }
+
+    #[test]
+    fn drawn_blocks_go_while_edited_and_move_with_edits() {
+        let note = "a\n\n| a |\n|---|\n| 1 |\n\nb\n";
+        let table = note.find('|').unwrap();
+        let styled = Styling::parse(note.to_owned(), 0..=0, true, 0);
+        let (range, block) = styled.block_at(table + 6).cloned().unwrap();
+        assert_eq!((range.start, block), (table, Block::Table));
+        assert!(styled.block_at(0).is_none());
+        // The caret on any of its lines: drawn no more.
+        for line in 2..=4 {
+            assert!(Styling::parse(note.to_owned(), line..=line, true, 0).blocks.is_empty());
+        }
+        // Text typed above it moves it along until the next parse.
+        let mut styled = styled;
+        styled.edited(0, 0, 3);
+        assert_eq!(styled.block_at(table + 3).unwrap().0.start, table + 3);
+        // A callout's title stays at its empty range.
+        let mut styled = Styling::parse("> [!tip] Hi\n> body\n\nx\n".to_owned(), 3..=3, true, 0);
+        styled.edited(0, 0, 1);
+        assert!(matches!(&styled.marks[..], [(r, Mark::Title(..))] if r.is_empty()));
     }
 
     #[test]

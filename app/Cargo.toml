@@ -25,6 +25,8 @@ notify = "8.2"
 futures = "0.3"
 # The find bar (Unicode word boundaries and case folding).
 regex = "1"
+# Live Preview's pictures and embeds read from their Markdown (nevis-core's parser).
+pulldown-cmark = { version = "0.13", default-features = false }
 # Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.
 syntect = { version = "5", default-features = false, features = ["parsing", "regex-fancy"] }
 # bat's grammar set (TOML, TypeScript and more than syntect's own); MIT OR Apache-2.0.

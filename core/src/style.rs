@@ -316,7 +316,8 @@ fn lines(chars: &[char], editing: &std::ops::RangeInclusive<usize>) -> Range<usi
     let mut starts = vec![0];
     starts.extend(chars.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i + 1));
     let line = |n: usize| starts.get(n).copied().unwrap_or(chars.len() + 1);
-    line(*editing.start())..line(editing.end() + 1)
+    // `usize::MAX..=usize::MAX` stands for no line at all (GTK nevis's panels ask so).
+    line(*editing.start())..line(editing.end().saturating_add(1))
 }
 
 fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
@@ -960,6 +961,18 @@ mod tests {
         // Each fence with its line's end; the last one has none. Indented code has no fences.
         assert_eq!(fences(text, &s, 3..=3), vec![0..8, 19..23, 38..42, 47..50]);
         assert_eq!(fences(text, &s, 1..=1), vec![38..42, 47..50]);
+    }
+
+    #[test]
+    fn no_line_edited_is_asked_with_the_largest_line() {
+        let text = "```rust\nlet x = 1;\n```\n\n- [ ] a\n| a |\n|---|\n";
+        let s = spans(text);
+        let none = usize::MAX..=usize::MAX;
+        assert_eq!(fences(text, &s, none.clone()), fences(text, &s, 100..=100));
+        assert_eq!(hidden(text, &s, none.clone()), hidden(text, &s, 100..=100));
+        assert_eq!(drawn(text, &s, none.clone()), drawn(text, &s, 100..=100));
+        assert_eq!(blocks(text, &s, none.clone()), blocks(text, &s, 100..=100));
+        assert_eq!(pictures(text, &s, none), pictures(text, &s, 100..=100));
     }
 
     /// `text` without what `hidden` hides.
