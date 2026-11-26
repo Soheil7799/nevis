@@ -212,8 +212,11 @@ impl Shaped {
 
 /// What the editor asks of the window around it (`tabs.rs`).
 pub enum Event {
-    /// Show another note (a link was followed): in a tab of its own when `new_tab`.
-    Open { path: PathBuf, heading: Option<String>, new_tab: bool },
+    /// Follow a link to a note or file (its path part, decoded: `Plans`, `Trips/Sicily.md`),
+    /// found through the folder (`tabs.rs`): in a tab of its own when `new_tab`.
+    Link { target: String, heading: Option<String>, new_tab: bool },
+    /// A #tag was clicked: search the folder for it.
+    Tag(String),
     /// The tab may close now (its unsaved changes were saved or let go).
     Close,
 }
@@ -1300,16 +1303,19 @@ impl Editor {
             return None;
         }
         styled
-            .span_at(&[Kind::LinkText, Kind::Url], self.rope.byte_to_char(at))
+            .span_at(&[Kind::LinkText, Kind::Url, Kind::Tag], self.rope.byte_to_char(at))
             .map(|_| at)
     }
 
     /// Follows the link at byte `at`: web addresses in the browser, a heading of this note
-    /// there, other notes in a tab (a new one with `new_tab`: Ctrl+click), other files in their
-    /// app.
-    /// shortcut: a note is looked for beside this one only, not through the vault as GTK nevis
-    /// does; upgrade with the folder sidebar (ticket 13).
+    /// there, other notes and files through the window (a new tab with `new_tab`: Ctrl+click);
+    /// a #tag there is searched for in the folder.
     fn follow(&mut self, at: usize, new_tab: bool, cx: &mut Context<Self>) {
+        let tag = self.styled.as_ref().and_then(|s| s.span_at(&[Kind::Tag], self.rope.byte_to_char(at)));
+        if let Some(tag) = tag {
+            let (start, end) = (self.rope.char_to_byte(tag.start), self.rope.char_to_byte(tag.end));
+            return cx.emit(Event::Tag(self.rope.byte_slice(start..end).to_string()));
+        }
         let Some(url) = links::at(&self.rope.to_string(), at) else {
             return;
         };
@@ -1323,13 +1329,18 @@ impl Editor {
             }
             return;
         }
-        let folder = self.path.parent().unwrap_or(std::path::Path::new("."));
-        let path = folder.join(&target.path);
-        let text = is_markdown(&path) || path.extension().is_some_and(|e| e == "txt" || e == "text");
-        if !text {
-            return cx.open_with_system(&path);
-        }
-        cx.emit(Event::Open { path, heading: target.heading, new_tab });
+        cx.emit(Event::Link { target: target.path, heading: target.heading, new_tab });
+    }
+
+    /// Selects bytes `in_line` of `line` (a search hit), that line shown.
+    pub fn select_on_line(&mut self, line: usize, in_line: Range<usize>, cx: &mut Context<Self>) {
+        let line = line.min(self.rope.len_lines() - 1);
+        let (start, end) = self.line_bounds(self.line_start(line));
+        let rope = &self.rope;
+        let clamp = |at: usize| rope.char_to_byte(rope.byte_to_char((start + at).min(end)));
+        let (from, to) = (clamp(in_line.start), clamp(in_line.end));
+        self.move_to(from, cx);
+        self.place(to, true);
     }
 
     /// Shows `path` in this editor instead (a new note if it isn't there yet), at `heading`.

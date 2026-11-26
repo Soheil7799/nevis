@@ -1,6 +1,7 @@
 //! Which entries the folder sidebar shows, and in what order.
 
 use std::cmp::Ordering;
+use std::path::Path;
 
 /// Markdown files: notes.
 const MARKDOWN: [&str; 5] = ["md", "markdown", "mdown", "mkd", "mkdn"];
@@ -75,6 +76,36 @@ fn number(chars: &mut std::iter::Peekable<std::str::Chars>) -> u128 {
         chars.next();
     }
     value
+}
+
+/// Files listed at most, so a huge folder can't stall the switcher.
+const MAX_FILES: usize = 20_000;
+
+/// Text files under `root` (paths relative to it), skipping hidden folders and not following
+/// links to folders, in folder order.
+pub fn files_under(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if !shown(&name, is_dir, false) {
+                continue;
+            }
+            if is_dir {
+                folders.push(entry.path());
+            } else if let Ok(relative) = entry.path().strip_prefix(root) {
+                files.push(relative.to_string_lossy().into_owned());
+                if files.len() >= MAX_FILES {
+                    return files;
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| order((a, false), (b, false)));
+    files
 }
 
 #[cfg(test)]

@@ -18,6 +18,11 @@ use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
 
 use crate::editor::{self, Editor};
+use crate::folder_search::FolderSearch;
+use crate::quick_open::QuickOpen as QuickOpenPopup;
+use crate::sidebar::Sidebar;
+
+mod folder;
 use crate::file::{self, Stamp};
 use crate::fonts;
 use crate::theme::{Theme, hsla};
@@ -40,6 +45,14 @@ actions!(
         CloseWindow,
         /// A new window, with an empty note.
         NewWindow,
+        /// Shows or hides the folder sidebar.
+        ToggleSidebar,
+        /// Opens a folder in the sidebar, picked in the folder dialog.
+        OpenFolder,
+        /// Goes to a file, heading or #tag of the folder.
+        QuickOpen,
+        /// Searches the text of the folder's notes.
+        SearchFolder,
         /// Alt+1 … Alt+8: that tab; Alt+9: the last.
         Tab1,
         Tab2,
@@ -68,6 +81,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", Open, context),
         KeyBinding::new("ctrl-shift-w", CloseWindow, context),
         KeyBinding::new("ctrl-shift-n", NewWindow, context),
+        KeyBinding::new("ctrl-b", ToggleSidebar, context),
+        KeyBinding::new("ctrl-shift-o", OpenFolder, context),
+        KeyBinding::new("ctrl-p", QuickOpen, context),
+        KeyBinding::new("ctrl-shift-f", SearchFolder, context),
         KeyBinding::new("alt-1", Tab1, context),
         KeyBinding::new("alt-2", Tab2, context),
         KeyBinding::new("alt-3", Tab3, context),
@@ -108,14 +125,23 @@ struct Tab {
     _subscriptions: [Subscription; 2],
 }
 
+enum Popup {
+    Quick(Entity<QuickOpenPopup>),
+    Search(Entity<FolderSearch>),
+}
+
 /// A tab being dragged along the bar.
 struct Dragged(EntityId);
 
 pub struct Tabs {
     tabs: Vec<Tab>,
     active: usize,
-    /// The folder the session had in the sidebar, kept for it (ticket 13).
+    /// The folder in the sidebar, and the sidebar (hidden by Ctrl+B, the folder kept).
     folder: Option<PathBuf>,
+    sidebar: Option<(Entity<Sidebar>, Subscription)>,
+    sidebar_shown: bool,
+    /// Quick open or the folder search, over the tabs.
+    popup: Option<(Popup, Subscription)>,
     /// Files of tabs closed lately, for Ctrl+Shift+T.
     closed: Vec<PathBuf>,
     hovered: Option<EntityId>,
@@ -143,6 +169,9 @@ impl Tabs {
             tabs: Vec::new(),
             active: 0,
             folder,
+            sidebar: None,
+            sidebar_shown: false,
+            popup: None,
             closed: Vec::new(),
             hovered: None,
             alt: false,
@@ -187,14 +216,16 @@ impl Tabs {
                 &editor,
                 window,
                 |this, editor, event, window, cx| match event {
-                    editor::Event::Open {
-                        path,
+                    editor::Event::Link {
+                        target,
                         heading,
                         new_tab,
                     } => {
-                        let how = if *new_tab { How::NewTab } else { How::Replace };
-                        this.open(path.clone(), heading.clone(), how, window, cx);
+                        let from = editor.read(cx).path().map(Path::to_owned);
+                        let link = (target.clone(), heading.clone(), *new_tab);
+                        this.follow_link(from, link, window, cx);
                     }
+                    editor::Event::Tag(tag) => this.search_for(tag, window, cx),
                     editor::Event::Close => this.remove(editor.entity_id(), window, cx),
                 },
             ),
@@ -232,6 +263,10 @@ impl Tabs {
         let Some(tab) = self.tabs.get(ix) else { return };
         self.active = ix;
         window.focus(&tab.editor.focus_handle(cx), cx);
+        if let (Some((sidebar, _)), Some(path)) = (&self.sidebar, tab.editor.read(cx).path()) {
+            let path = path.to_owned();
+            sidebar.update(cx, |s, cx| s.select(&path, cx));
+        }
         self.bar.scroll_to_item(ix);
         self.store_soon(cx);
         cx.notify();
@@ -986,7 +1021,10 @@ pub fn open_window(
     let handle = cx
         .open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut tabs = Tabs::new(folder);
+                let mut tabs = Tabs::new(None);
+                if let Some(folder) = folder {
+                    tabs.show_folder(folder, window, cx);
+                }
                 fill(&mut tabs, window, cx);
                 if tabs.is_empty() {
                     tabs.new_tab(window, cx);
@@ -1052,6 +1090,7 @@ impl Render for Tabs {
         let colors = &cx.global::<Theme>().colors;
         div()
             .key_context("Tabs")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1084,6 +1123,10 @@ impl Render for Tabs {
                     }
                 });
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, w, cx| this.toggle_sidebar(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder_dialog(w, cx)))
+            .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.quick_open(w, cx)))
+            .on_action(cx.listener(|this, _: &SearchFolder, w, cx| this.search_folder(w, cx)))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.pick(1, w, cx)))
             .on_action(cx.listener(|this, _: &Tab2, w, cx| this.pick(2, w, cx)))
             .on_action(cx.listener(|this, _: &Tab3, w, cx| this.pick(3, w, cx)))
@@ -1102,12 +1145,20 @@ impl Render for Tabs {
             .when(bar, |d| d.child(self.tab_bar(cx)))
             .child(
                 div()
-                    .id("page")
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .role(Role::TabPanel)
-                    .children(self.current().cloned()),
+                    .children(self.sidebar_view())
+                    .child(
+                        div()
+                            .id("page")
+                            .flex_1()
+                            .min_w_0()
+                            .role(Role::TabPanel)
+                            .children(self.current().cloned()),
+                    ),
             )
+            .children(self.popup_view())
     }
 }
 
