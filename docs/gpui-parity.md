@@ -74,8 +74,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Folder sidebar | Ctrl+B | sidebar, core/listing | sidebar, tabs/folder | done | `sidebar::tests`; `13-shots/flow1.sh` `01`–`04` (folders first, hidden and non-text files left out, open file highlighted with its folders opened, Up/Left keys), `14`–`15` (Ctrl+B), `16` (follows the disk). Fixed width (GTK's pane drags) |
 | Sidebar: new note here, rename (links follow), move to trash, show in file manager | right-click a file | sidebar, window, core/vault | #14 (name prompt) | todo | |
 | Focus mode: only the paragraph being written | F11 | editor, window | #08 | todo | |
-| Settings | Ctrl+, | prefs | #17 | todo | |
-| About nevis | palette: `win.about` | prefs | #17 | todo | |
+| Settings | Ctrl+, | prefs | prefs | done | its own 860 × 640 window, opened by Ctrl+, and the tab bar's gear: `17-shots/flow1.sh` `02`, `10` (reopens on the page it was on) |
+| About nevis | palette: `win.about` | prefs | prefs, #14 | wip | the About page, and `prefs::open(Some(3), cx)` for the palette: `17-shots/x05-about.png`; the palette entry is #14 |
 | Pick a theme | palette: `win.theme` | window, picker | #17 | todo | |
 | Line numbers | Ctrl+Shift+L | editor | gutter, editor | done | setting read at start, Ctrl+Shift+L toggles and saves it: `06-shots/09`, `10`; numbers on every file as in GTK: `06`, `07` |
 | Word wrap | Alt+Z | editor | #04 | todo | |
@@ -157,35 +157,35 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Mode: dark or light | Settings | prefs, theme | #17 | todo | |
-| Theme tiles, Open folder (themes folder with README) | Settings | prefs | #17 | todo | |
-| Text color, kept readable | Settings | prefs, core/color | #17 | todo | |
-| Font | Settings | prefs | #17 | todo | |
-| Code font | Settings | prefs | #17 | todo | |
-| Size | Settings | prefs, core/settings | #17 | todo | |
-| Width: full or centered | Settings | prefs, core/settings | #17 | todo | |
+| Mode: dark or light | Settings | prefs, theme | prefs/look | done | `prefs::look::tests` (partner and back, the last chosen of each mode, Adwaita for others); `17-shots/flow1.sh` `03` |
+| Theme tiles, Open folder (themes folder with README) | Settings | prefs | prefs | done | `prefs::look::tests` (listing order, copies named apart, README written when the folder is made; never opened in tests); `17-shots/flow1.sh` `04`; `flow2.sh` `26` (themes added while open show at once), `27` (the choice moves between two themes of the same colours) |
+| Text color, kept readable | Settings | prefs, core/color | prefs | done | a card with the theme's colours and a #rrggbb field (GPUI has no colour dialog): `17-shots/flow1.sh` `05`, `07`, `08` |
+| Font | Settings | prefs | prefs | done | a card listing the system's families, found by typing: `17-shots/flow2.sh` `29`–`31` |
+| Code font | Settings | prefs | prefs | done | monospaced families only (measured: GPUI tells no spacing): `17-shots/flow1.sh` `06`, `07`, `09` (the code block) |
+| Size | Settings | prefs, core/settings | prefs, editor | done | every open editor follows: `17-shots/flow1.sh` `04`, `08`, `09`; `flow2.sh` `31` (7 pt) |
+| Width: full or centered | Settings | prefs, core/settings | prefs, editor | done | 60 ems of the text size, as GTK's `side_margin`: `17-shots/flow2.sh` `31` |
 
 ## Settings: Writing
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Wrap long lines | Settings | prefs, core/settings | #17 | todo | |
-| Line numbers | Settings | prefs, core/settings | #17 | todo | |
-| Continue lists on Enter | Settings | prefs, core/settings | #17 | todo | |
-| Check spelling | Settings | prefs, spelling | #17, #18 | wip | `spelling::ToggleSpellCheck` and `Editor::set_spell_check` (`18-shots/flow1.sh` `02`, `03`); the Settings switch is #17 |
-| Save automatically | Settings | prefs, editor | #17 | todo | |
-| Files open: rendered or as source | Settings | prefs, core/settings | #17 | todo | |
-| Edit as: Live Preview or source | Settings | prefs, core/settings | #17 | todo | |
-| Single line breaks: shown or joined | Settings | prefs, render | #17 | todo | |
+| Wrap long lines | Settings | prefs, core/settings | prefs | wip | the switch saves it; the GPUI editor always wraps (no horizontal scroll yet) |
+| Line numbers | Settings | prefs, core/settings | prefs, editor | done | every editor follows, Ctrl+Shift+L too: `17-shots/flow1.sh` `11`, `12` |
+| Continue lists on Enter | Settings | prefs, core/settings | prefs, aids | done | read at each Enter (`aids::tests`, setting off); the switch: `17-shots/x03-writing.png` |
+| Check spelling | Settings | prefs, spelling | prefs, spelling | done | `spelling::ToggleSpellCheck` and `Editor::set_spell_check` (`18-shots/flow1.sh` `02`, `03`); the Settings switch, every editor following: `17-shots/flow1.sh` `11`, `12`, `17` (after a restart) |
+| Save automatically | Settings | prefs, editor | prefs, editor | done | a second after the text last changed, new notes left alone: `17-shots/flow2.sh` `24` (the flow prints the file) |
+| Files open: rendered or as source | Settings | prefs, core/settings | prefs, #11 | wip | the choice saves it; the rendered view is #11 |
+| Edit as: Live Preview or source | Settings | prefs, core/settings | prefs, editor | done | every editor restyles: `17-shots/flow2.sh` `23`, `24` |
+| Single line breaks: shown or joined | Settings | prefs, render | prefs, #11 | wip | the choice saves it; it applies to the rendered view, #11 |
 
 ## Settings: Windows and tabs, About
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| Files opened from outside go in a tab or a window | Settings | prefs, window | #17 | todo | |
-| Show the tab bar with two tabs or always | Settings | prefs, window | #17 | todo | |
-| Settings window: side menu, click-to-close, × button, Esc | Settings | prefs | #17 | todo | |
-| About page: version, links, credits | Settings | prefs | #17 | todo | |
+| Files opened from outside go in a tab or a window | Settings | prefs, window | prefs, main | done | the choice saves it (`17-shots/x04-windows.png`), read when files arrive (`main.rs`; from a running nevis: #15) |
+| Show the tab bar with two tabs or always | Settings | prefs, window | prefs, tabs | done | `17-shots/flow2.sh` `20`, `21` |
+| Settings window: side menu, click-to-close, × button, Esc | Settings | prefs | prefs | done | a click in a nevis window closes it and goes on (capture phase, never on focus): `17-shots/flow1.sh` `08`; Esc `12`; × `16`; Ctrl+PgDn/PgUp `13`, `15`; Alt+1…4 `x03`–`x05`; Tab through the controls, ring visible `14`; saved in GTK nevis's files and read back `17`, `core::settings::tests` |
+| About page: version, links, credits | Settings | prefs | prefs | done | `17-shots/x05-about.png`; the links are never clicked in flows |
 
 ## Running nevis
 

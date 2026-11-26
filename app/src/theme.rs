@@ -88,7 +88,7 @@ pub fn resolve(config: &Path, dark: bool) -> Theme {
 
 /// The palette `id` names, the user's own before a built-in one; none for System or an id
 /// that names none.
-fn find(nevis: &Path, id: &str) -> Option<Palette> {
+pub fn find(nevis: &Path, id: &str) -> Option<Palette> {
     if id == SYSTEM || id.is_empty() || id.contains(['/', '\\']) {
         return None;
     }
@@ -99,7 +99,7 @@ fn find(nevis: &Path, id: &str) -> Option<Palette> {
 }
 
 /// System: the GTK stylesheet's colours, or Adwaita's when it names none.
-fn system(config: &Path, dark: bool) -> Palette {
+pub fn system(config: &Path, dark: bool) -> Palette {
     let (named, _) = gtk_colors(config);
     palettes::from_gtk(&named).unwrap_or_else(|| {
         let fallback = if dark {
@@ -139,6 +139,13 @@ fn dark(cx: &App) -> bool {
     )
 }
 
+/// Whether System is dark: as on screen while it is in use (its mode is read at start, and
+/// kept), else the desktop's mode now.
+pub fn system_dark(cx: &App) -> bool {
+    let now = cx.global::<Theme>();
+    if now.palette.id == SYSTEM { now.colors.dark } else { dark(cx) }
+}
+
 /// Sets the theme, and follows its files from now on.
 pub fn init(cx: &mut App) {
     let config = config_home();
@@ -146,6 +153,16 @@ pub fn init(cx: &mut App) {
     match watch(config, cx) {
         Ok(watching) => cx.set_global(watching),
         Err(err) => eprintln!("nevis-gpui: themes not followed: {err}"),
+    }
+}
+
+/// Reads the theme's files again (Settings wrote them, or another program did): the windows
+/// are repainted if it draws differently.
+pub fn reload(cx: &mut App) {
+    let theme = resolve(&config_home(), system_dark(cx));
+    if !theme.same_as(cx.global::<Theme>()) {
+        cx.set_global(theme);
+        cx.refresh_windows();
     }
 }
 
@@ -188,11 +205,9 @@ fn watch(config: PathBuf, cx: &mut App) -> notify::Result<Watching> {
                 .await;
             while rx.try_recv().is_ok() {}
             cx.update(|cx| {
-                let theme = resolve(&config, dark(cx));
-                if !theme.same_as(cx.global::<Theme>()) {
-                    cx.set_global(theme);
-                    cx.refresh_windows();
-                }
+                reload(cx);
+                // A theme added or removed changes no colours, but Settings lists it.
+                crate::prefs::themes_changed(cx);
             });
         }
     });

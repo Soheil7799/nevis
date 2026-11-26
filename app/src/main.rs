@@ -21,6 +21,7 @@ mod gutter;
 mod history;
 mod lines;
 mod markdown;
+mod prefs;
 mod quick_open;
 mod sidebar;
 mod syntax;
@@ -42,6 +43,7 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         fonts::load(cx);
         theme::init(cx);
+        prefs::init(cx);
         devhooks::start(cx);
         editor::bind_keys(cx);
         tabs::bind_keys(cx);
@@ -51,7 +53,8 @@ fn main() {
         // Deferred: the key's window is still being updated while its action runs.
         cx.on_action(|_: &Quit, cx| cx.defer(tabs::quit));
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            // Settings alone keeps nevis open no longer than the last window of notes.
+            if cx.windows().iter().all(|w| w.downcast::<tabs::Tabs>().is_none()) {
                 cx.quit();
             }
         })

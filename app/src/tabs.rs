@@ -821,12 +821,14 @@ impl Tabs {
 }
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
-/// of the "+" beside it. Settings are ticket 17: until then it opens nothing.
+/// of the "+" beside it.
 fn gear(muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
     div()
         .id("settings")
         .role(Role::Button)
         .aria_label("Settings")
+        .cursor_pointer()
+        .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))
         .flex_none()
         .mt(px(8.))
         .mb(px(2.))
@@ -1095,6 +1097,8 @@ impl Render for Tabs {
             .flex()
             .flex_col()
             .bg(hsla(colors.surface))
+            // A click anywhere here puts Settings away, and goes on to what was clicked.
+            .capture_any_mouse_down(|_, _, cx| crate::prefs::close(cx))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if let Some(id) = this.current().map(|e| e.entity_id()) {

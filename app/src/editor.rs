@@ -294,6 +294,12 @@ pub struct Editor {
     line_numbers: bool,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
     _theme_changed: Subscription,
+    /// Follows Settings (`prefs::Current`): size, Live Preview, line numbers, spelling, width.
+    _settings_changed: Subscription,
+    /// Text is centred in a readable column (Settings → Width).
+    centered: bool,
+    /// With autosave on: the save waiting for typing to stop, and the text's version it is for.
+    autosave_due: Option<(u64, Task<()>)>,
 }
 
 fn is_markdown(path: &std::path::Path) -> bool {
@@ -356,6 +362,9 @@ impl Editor {
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
             line_numbers: nevis_core::settings::get().line_numbers,
             _watch: None,
+            _settings_changed: cx.observe_global::<crate::prefs::Current>(Self::follow_settings),
+            centered: nevis_core::settings::get().centered,
+            autosave_due: None,
             _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
                 editor.theme = cx.global::<Theme>().clone();
                 // The fonts may have changed with it.
@@ -852,12 +861,18 @@ impl Editor {
         } else {
             px(0.)
         };
-        let width = (bounds.size.width - PAD * 2. - numbers_width).max(px(80.));
+        // Centred text keeps to 60 ems of the text size, as GTK nevis's `side_margin`.
+        let side = if self.centered {
+            ((bounds.size.width - numbers_width - px(self.font_size * 60.)) / 2.).max(PAD)
+        } else {
+            PAD
+        };
+        let width = (bounds.size.width - side * 2. - numbers_width).max(px(80.));
         if width != self.heights_width {
             self.heights.iter_mut().for_each(|h| *h = None);
             self.heights_width = width;
         }
-        self.text_left = bounds.left() + PAD + numbers_width;
+        self.text_left = bounds.left() + side + numbers_width;
         let caret = self.cursor();
         let caret_line = self.rope.byte_to_line(caret);
         self.restyle(cx);
@@ -1050,10 +1065,61 @@ impl Editor {
     }
 
     fn toggle_line_numbers(&mut self, _: &ToggleLineNumbers, _: &mut Window, cx: &mut Context<Self>) {
-        self.line_numbers = !self.line_numbers;
-        let on = self.line_numbers;
-        nevis_core::settings::change(|s| s.line_numbers = on);
+        let on = !self.line_numbers;
+        // Every editor follows, this one included (`follow_settings`).
+        crate::prefs::change(|s| s.line_numbers = on, cx);
+    }
+
+    /// The settings changed (in Settings, or a shortcut in any window): this note follows.
+    fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let now = cx.global::<crate::prefs::Current>().0;
+        let font_size = now.text_size as f32 * 4. / 3.;
+        if font_size != self.font_size || now.centered != self.centered {
+            self.font_size = font_size;
+            self.centered = now.centered;
+            self.heights.fill(None);
+        }
+        if now.live_preview != self.live {
+            self.live = now.live_preview;
+            // Styled again with the markup hidden, or shown.
+            self.styled = None;
+            self.parsing = None;
+            self.edits.clear();
+            self.heights.fill(None);
+        }
+        self.line_numbers = now.line_numbers;
+        if now.spell_check != self.spell.on {
+            self.spell.follow(now.spell_check);
+        }
+        if !now.autosave {
+            self.autosave_due = None;
+        }
         cx.notify();
+    }
+
+    /// With autosave on, saves a file a second after its text last changed (as GTK nevis). New
+    /// notes are left alone: they ask for a name first.
+    fn queue_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.history.is_modified() && !self.path.as_os_str().is_empty() && nevis_core::settings::get().autosave;
+        if !wanted {
+            self.autosave_due = None;
+            return;
+        }
+        if self.autosave_due.as_ref().is_some_and(|(version, _)| *version == self.version) {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            // Kept as done for this version: a save that fails is not tried again until the
+            // text changes.
+            this.update_in(cx, |editor, window, cx| {
+                if editor.is_modified() && !editor.asking {
+                    editor.write(false, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.autosave_due = Some((self.version, task));
     }
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2280,6 +2346,7 @@ impl Element for EditorElement {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_find(cx);
+        self.queue_autosave(window, cx);
         let note = div()
             .id("editor")
             .role(gpui::Role::MultilineTextInput)

@@ -9,7 +9,8 @@
 //!   and in debug builds input as if from the user: `keys:ctrl-z shift-left …` (GPUI keystrokes),
 //!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
 //!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
-//!   negative), `action:<namespace::Name>` (any action, as a key bound to it would).
+//!   negative), `action:<namespace::Name>` (any action, as a key bound to it would). Input
+//!   goes to the first window, or after `window:settings` to Settings (`window:main` back).
 //! - `NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: the window's Wayland app id (`main.rs`).
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
@@ -95,7 +96,18 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
         Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
         PlatformInput, point, px,
     };
-    let window = *cx.windows().first().ok_or("no window")?;
+    thread_local! {
+        static TO_SETTINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if command == "window" {
+        TO_SETTINGS.set(args.trim() == "settings");
+        return Ok(());
+    }
+    let window = if TO_SETTINGS.get() {
+        crate::prefs::window(cx).ok_or("Settings is not open")?.into()
+    } else {
+        *cx.windows().first().ok_or("no window")?
+    };
     let numbers: Vec<f32> = args.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     let at = |i: usize| point(px(numbers[i]), px(numbers[i + 1]));
     let click = |position, button, click_count, held: Option<&f32>| {
@@ -167,7 +179,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 .update(cx, |_, window, cx| window.dispatch_action(action, cx))
                 .map_err(|e| e.to_string());
         }
-        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, action)".to_owned()),
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, action, window)".to_owned()),
     }
     window
         .update(cx, move |_, window, cx| {
