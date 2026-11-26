@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{App, KeyBinding, Modifiers, PromptLevel, Window, actions};
+use gpui::{App, KeyBinding, Modifiers, Window, actions};
 
 actions!(
     commands,
@@ -35,13 +35,9 @@ pub fn bind_keys(cx: &mut App) {
     crate::prompt::bind_keys(cx);
 }
 
-/// What nevis is, in the window's own dialog.
-/// shortcut: a dialog in place of GTK nevis's About page in Settings (no links in it); move
-/// it there once Settings has pages.
-pub fn about(window: &mut Window, cx: &mut App) {
-    let title = format!("nevis {}", env!("CARGO_PKG_VERSION"));
-    let detail = "A fast, minimal text and Markdown editor, by shirvani.dev. MIT license. This is nevis on GPUI.";
-    drop(window.prompt(PromptLevel::Info, &title, Some(detail), &["OK"], cx));
+/// What nevis is: Settings' About page, as in GTK nevis.
+pub fn about(_: &mut Window, cx: &mut App) {
+    crate::prefs::open(Some(3), cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
