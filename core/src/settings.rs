@@ -84,10 +84,10 @@ pub fn change(edit: impl FnOnce(&mut Settings)) {
     }
     CURRENT.set(Some(new));
     let path = file();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // In use now whatever happens; only next time's copy is lost.
+    if let Err(err) = crate::disk::write(&path, &to_text(&new)) {
+        eprintln!("nevis: settings not kept: {}: {err}", path.display());
     }
-    let _ = std::fs::write(path, to_text(&new));
     let listeners = LISTENERS.with_borrow(|listeners| listeners.clone());
     for listener in listeners {
         listener(old, new);

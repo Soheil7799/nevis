@@ -2579,7 +2579,10 @@ impl Editor {
             return;
         }
         if let Some(name) = self.draft.borrow().as_deref() {
-            session::write_draft(name, &self.text());
+            // As before, the session goes on; said at least.
+            if let Err(err) = session::write_draft(name, &self.text()) {
+                eprintln!("nevis: unsaved text not kept: {err}");
+            }
         }
     }
 
@@ -2602,6 +2605,8 @@ impl Editor {
             column: cursor.line_offset() as u32,
             reading: self.is_reading(),
             side_by_side: self.is_split(),
+            // shortcut: GTK nevis doesn't keep the file's stamp with a draft (nevis-gpui does).
+            disk: None,
         }
     }
 

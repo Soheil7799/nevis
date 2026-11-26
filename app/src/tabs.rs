@@ -3,10 +3,14 @@
 //!
 //! Quitting (Ctrl+Q, or closing the last window) asks nothing: every tab is kept, unsaved text
 //! included (in a draft file, written atomically), and comes back the next time nevis opens.
+//! If that can't be written (a full or read-only disk), quitting says so and asks instead.
 //! Closing a single tab with unsaved changes asks first, as does closing one window of several.
 //! In measurement runs, where no session is kept (`session::enabled`), quitting asks instead.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
@@ -16,6 +20,7 @@ use gpui::{
 };
 use nevis_core::session::{self, Session, TabState, WindowState};
 use nevis_core::{positions, settings};
+use ropey::Rope;
 
 use crate::commands::{self, About, ShowHelp, ShowOutline, ShowPalette};
 use crate::editor::Editor;
@@ -379,7 +384,9 @@ impl Tabs {
     ) -> bool {
         let unsaved = state.draft.as_deref().and_then(session::read_draft);
         let (text, disk) = match (&state.path, &unsaved) {
-            (Some(path), Some(text)) => (text.clone(), file::stamp(path)),
+            // The file as it was when the draft was written: a change made since, while
+            // nevis was closed, is asked about before the draft is saved over it.
+            (Some(path), Some(text)) => (text.clone(), state.disk.or_else(|| file::stamp(path))),
             (Some(path), None) => match read(path) {
                 Ok(read) => read,
                 Err(err) => {
@@ -437,14 +444,20 @@ impl Tabs {
             let me = cx.entity_id();
             if windows(cx).iter().any(|w| w.entity_id() != me) {
                 // Once this window is gone: the others' tabs.
-                cx.defer(store);
+                cx.defer(|cx| {
+                    let stored = store(cx);
+                    report_store(stored, cx);
+                });
             } else if session::enabled() {
                 // nevis goes with its last window: nothing is left open (bar windows set aside).
                 let dormant = cx
                     .try_global::<Dormant>()
                     .map(|d| d.0.clone())
                     .unwrap_or_default();
-                session::store(&Session { windows: dormant });
+                // Every tab was answered for; only the windows set aside are at stake.
+                if let Err(err) = session::store(&Session { windows: dormant }) {
+                    eprintln!("nevis-gpui: session not kept: {err}");
+                }
             }
             window.remove_window();
             return;
@@ -557,26 +570,38 @@ impl Tabs {
             cx.background_executor()
                 .timer(Duration::from_millis(500))
                 .await;
-            if this.update(cx, |tabs, _| tabs.store_due = None).is_ok() {
-                cx.update(store);
+            if this.update(cx, |tabs, _| tabs.store_due = None).is_err() {
+                return;
             }
+            // Taken here (the text is a cheap copy), written off the UI thread.
+            let snapshot = cx.update(snapshot);
+            let (written, result) = cx
+                .background_spawn(async move { write_snapshot(&snapshot) })
+                .await;
+            cx.update(|cx| {
+                drafts_written(&written, cx);
+                report_store(result, cx);
+            });
         }));
     }
 
-    /// The tabs as they are now, for the session: the unsaved text of each written to its
-    /// draft first (when it changed since), drafts of tabs saved since let go.
-    fn keep(&mut self, cx: &mut Context<Self>) -> WindowState {
+    /// The tabs as they are now, for the session, and the unsaved text of each to write to its
+    /// draft (when it changed since last written); drafts of tabs saved since let go.
+    fn keep(&mut self, cx: &mut Context<Self>) -> (WindowState, Vec<DraftJob>) {
         let mut tabs = Vec::new();
         let mut kept = Vec::new();
+        let mut jobs = Vec::new();
         for tab in &mut self.tabs {
             let side_by_side = tab.mirror.is_some();
             let editor = tab.editor.read(cx);
-            update_draft(
+            let due = update_draft(
                 (&mut tab.draft, &mut tab.drafted),
                 editor.is_modified().then(|| editor.version()),
-                |name| session::write_draft(name, &editor.rope.to_string()),
                 session::remove_draft,
             );
+            if let (Some(version), Some(name)) = (due, &tab.draft) {
+                jobs.push(DraftJob { name: name.clone(), version, text: editor.rope.clone() });
+            }
             let (line, column) = editor.caret_place();
             let path = editor.path().map(Path::to_owned);
             // An empty new note isn't kept (nor is it in GTK nevis).
@@ -589,14 +614,16 @@ impl Tabs {
                     column,
                     reading: editor.is_reading(),
                     side_by_side,
+                    disk: tab.draft.as_ref().and(editor.disk()),
                 });
             }
         }
-        WindowState {
+        let state = WindowState {
             folder: self.folder.clone(),
             active: kept_active(&kept, self.active),
             tabs,
-        }
+        };
+        (state, jobs)
     }
 
     /// Before quitting: the cursor of every file remembered.
@@ -651,7 +678,11 @@ impl Tabs {
                 true
             });
             if gone.unwrap_or(false) {
-                cx.update(|_, cx| store(cx)).ok();
+                cx.update(|_, cx| {
+                    let stored = store(cx);
+                    report_store(stored, cx);
+                })
+                .ok();
             }
         })
         .detach();
@@ -933,27 +964,24 @@ fn gear(muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
 }
 
 /// A tab's draft as its text stands (`unsaved`: the version of text differing from the
-/// file's): named and written whenever that text changed since last written; let go once
-/// the text is saved (or back to the file's).
+/// file's): named, and the version to write to it if that text changed since last written
+/// (`drafted` is set once it is); let go once the text is saved (or back to the file's).
 fn update_draft(
     (draft, drafted): (&mut Option<String>, &mut Option<u64>),
     unsaved: Option<u64>,
-    write: impl FnOnce(&str),
     remove: impl FnOnce(&str),
-) {
+) -> Option<u64> {
     match unsaved {
         Some(version) => {
-            let name = draft.get_or_insert_with(session::new_draft_name);
-            if *drafted != Some(version) {
-                write(name);
-                *drafted = Some(version);
-            }
+            draft.get_or_insert_with(session::new_draft_name);
+            (*drafted != Some(version)).then_some(version)
         }
         None => {
             if let Some(name) = draft.take() {
                 remove(&name);
             }
             *drafted = None;
+            None
         }
     }
 }
@@ -997,21 +1025,178 @@ fn windows(cx: &App) -> Vec<Entity<Tabs>> {
     open.iter().filter_map(|w| w.upgrade()).collect()
 }
 
-/// Writes every window's tabs (and the windows set aside) as the session, and their drafts.
-pub fn store(cx: &mut App) {
-    if !session::enabled() {
-        return;
+/// A tab's unsaved text to write to its draft.
+struct DraftJob {
+    name: String,
+    version: u64,
+    text: Rope,
+}
+
+/// Everything a store writes, taken on the UI thread.
+struct Snapshot {
+    /// Counted up by every snapshot: an older one is never written over a newer.
+    generation: u64,
+    drafts: Vec<DraftJob>,
+    session: Session,
+}
+
+/// The generation last written; held while writing, so no two writes race.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+fn snapshot(cx: &mut App) -> Snapshot {
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    let mut drafts = Vec::new();
+    let mut kept: Vec<WindowState> = Vec::new();
+    for w in windows(cx) {
+        let (state, jobs) = w.update(cx, |tabs, cx| tabs.keep(cx));
+        kept.push(state);
+        drafts.extend(jobs);
     }
-    let mut kept: Vec<WindowState> = windows(cx)
-        .into_iter()
-        .map(|w| w.update(cx, |tabs, cx| tabs.keep(cx)))
-        .collect();
     kept.extend(
         cx.try_global::<Dormant>()
             .map(|d| d.0.clone())
             .unwrap_or_default(),
     );
-    session::store(&Session { windows: kept });
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    Snapshot { generation, drafts, session: Session { windows: kept } }
+}
+
+/// Writes the drafts, then the session: the drafts written (name, version), and the first
+/// error. Nothing if a newer snapshot was written already.
+fn write_snapshot(snapshot: &Snapshot) -> (Vec<(String, u64)>, io::Result<()>) {
+    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if *written > snapshot.generation {
+        return (Vec::new(), Ok(()));
+    }
+    *written = snapshot.generation;
+    let mut done = Vec::new();
+    let mut result = Ok(());
+    for job in &snapshot.drafts {
+        match session::write_draft(&job.name, &job.text.to_string()) {
+            Ok(()) => done.push((job.name.clone(), job.version)),
+            Err(err) => {
+                if result.is_ok() {
+                    result = Err(err);
+                }
+            }
+        }
+    }
+    // Written even if a draft wasn't: the other tabs are kept.
+    let stored = session::store(&snapshot.session);
+    (done, result.and(stored))
+}
+
+/// The drafts `written` are on disk: not written again until their text changes.
+fn drafts_written(written: &[(String, u64)], cx: &mut App) {
+    if written.is_empty() {
+        return;
+    }
+    for w in windows(cx) {
+        w.update(cx, |tabs, _| {
+            for tab in &mut tabs.tabs {
+                if let Some((_, version)) = written.iter().find(|(name, _)| tab.draft.as_ref() == Some(name)) {
+                    tab.drafted = Some(*version);
+                }
+            }
+        });
+    }
+}
+
+/// The session couldn't be kept: said once (until it can be again), in a window of notes.
+#[derive(Default)]
+struct StoreFailing(bool);
+
+impl Global for StoreFailing {}
+
+fn report_store(result: io::Result<()>, cx: &mut App) {
+    let was = std::mem::replace(&mut cx.default_global::<StoreFailing>().0, result.is_err());
+    if let Err(err) = result {
+        eprintln!("nevis-gpui: session not kept: {err}");
+        if !was {
+            let detail = format!("{err}. Save your notes: until then they may not come back after nevis quits.");
+            alert_anywhere("Unsaved changes can't be kept for next time", &detail, cx);
+        }
+    }
+}
+
+/// A message in the window in front (or any window of notes).
+fn alert_anywhere(message: &str, detail: &str, cx: &mut App) {
+    let handle = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().find(|w| w.downcast::<Tabs>().is_some()));
+    let shown = handle.map(|handle| {
+        handle.update(cx, |_, window, cx| {
+            drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
+        })
+    });
+    if !matches!(shown, Some(Ok(()))) {
+        eprintln!("nevis-gpui: no window for: {message}");
+    }
+}
+
+/// Writes every window's tabs (and the windows set aside) as the session, and their drafts,
+/// now.
+pub fn store(cx: &mut App) -> io::Result<()> {
+    if !session::enabled() {
+        return Ok(());
+    }
+    let snapshot = snapshot(cx);
+    let (written, result) = write_snapshot(&snapshot);
+    drafts_written(&written, cx);
+    result
+}
+
+/// The session couldn't be written on the way out, so the unsaved notes would not come back:
+/// asks to save them (or quit without them, or stay) instead of quitting.
+fn ask_before_quitting(err: String, cx: &mut App) {
+    eprintln!("nevis-gpui: session not kept: {err}");
+    let handles: Vec<gpui::WindowHandle<Tabs>> =
+        cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).collect();
+    let unsaved: usize = handles
+        .iter()
+        .filter_map(|h| h.read(cx).ok())
+        .map(|tabs| tabs.tabs.iter().filter(|t| t.editor.read(cx).is_modified()).count())
+        .sum();
+    let Some(front) = handles.first().copied().filter(|_| unsaved > 0) else {
+        return cx.quit();
+    };
+    let message = match unsaved {
+        1 => "Save changes to your unsaved note?".to_owned(),
+        n => format!("Save changes to {n} notes?"),
+    };
+    let detail = format!("They can't be kept for next time ({err}). Your changes will be lost if you don't save them.");
+    let shown = front.update(cx, |_, window, cx| {
+        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &["Cancel", "Don't Save", "Save"], cx);
+        cx.spawn(async move |_, cx| {
+            let choice = answer.await.ok();
+            cx.update(|cx| match choice {
+                Some(1) => cx.quit(),
+                Some(2) => {
+                    // Each window saves its own; a new note opens the file dialog, and nevis stays.
+                    for handle in handles {
+                        let saved = handle.update(cx, |tabs, window, cx| {
+                            let editors: Vec<Entity<Editor>> = tabs
+                                .tabs
+                                .iter()
+                                .map(|t| t.editor.clone())
+                                .filter(|e| e.read(cx).is_modified())
+                                .collect();
+                            editors.into_iter().all(|e| e.update(cx, |e, cx| e.save_now(window, cx)))
+                        });
+                        if !matches!(saved, Ok(true)) {
+                            return;
+                        }
+                    }
+                    cx.quit();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    });
+    if shown.is_err() {
+        eprintln!("nevis-gpui: no window to ask in; nevis stays open");
+    }
 }
 
 /// Ctrl+Q: everything kept for next time, nothing asked; then nevis quits. Where no session
@@ -1022,8 +1207,10 @@ pub fn quit(cx: &mut App) {
         for tabs in windows(cx) {
             tabs.read(cx).remember_places(cx);
         }
-        store(cx);
-        return cx.quit();
+        return match store(cx) {
+            Ok(()) => cx.quit(),
+            Err(err) => ask_before_quitting(err.to_string(), cx),
+        };
     }
     for window in cx
         .windows()
@@ -1121,13 +1308,21 @@ fn may_close_window(tabs: &Entity<Tabs>, window: &mut Window, cx: &mut App) -> b
     if windows(cx).iter().any(|w| w != tabs) {
         let may = tabs.update(cx, |tabs, cx| tabs.may_leave_alone(window, cx));
         if may {
-            store(cx);
+            let stored = store(cx);
+            report_store(stored, cx);
         }
         return may;
     }
     tabs.read(cx).remember_places(cx);
-    store(cx);
-    true
+    match store(cx) {
+        Ok(()) => true,
+        Err(err) => {
+            // Asked once this window's update is over.
+            let err = err.to_string();
+            cx.defer(move |cx| ask_before_quitting(err, cx));
+            false
+        }
+    }
 }
 
 impl Render for Tabs {
@@ -1255,12 +1450,13 @@ mod tests {
         let (mut draft, mut drafted) = start;
         let (mut written, mut removed) = (Vec::new(), Vec::new());
         for unsaved in steps {
-            update_draft(
-                (&mut draft, &mut drafted),
-                *unsaved,
-                |name| written.push(name.to_owned()),
-                |name| removed.push(name.to_owned()),
-            );
+            let due = update_draft((&mut draft, &mut drafted), *unsaved, |name| {
+                removed.push(name.to_owned())
+            });
+            if let (Some(version), Some(name)) = (due, &draft) {
+                written.push(name.clone());
+                drafted = Some(version);
+            }
         }
         (draft, written, removed)
     }
@@ -1288,6 +1484,16 @@ mod tests {
         assert_eq!((draft.as_deref(), written.len()), (Some("77"), 0));
         let (_, written, _) = run(&[Some(0), Some(1)], (Some("77".into()), Some(0)));
         assert_eq!(written, ["77"]);
+    }
+
+    #[test]
+    fn a_draft_not_written_is_tried_again() {
+        let (mut draft, mut drafted) = (None, None);
+        // The write failed: `drafted` stays unset, so the same version is due again.
+        assert_eq!(update_draft((&mut draft, &mut drafted), Some(3), |_| {}), Some(3));
+        assert_eq!(update_draft((&mut draft, &mut drafted), Some(3), |_| {}), Some(3));
+        drafted = Some(3);
+        assert_eq!(update_draft((&mut draft, &mut drafted), Some(3), |_| {}), None);
     }
 
     #[test]

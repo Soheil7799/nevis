@@ -470,12 +470,8 @@ fn write_scheme(colors: &Colors) {
 }
 
 fn write_atomically(path: &Path, text: &str) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let partial = path.with_extension("partial");
-    if std::fs::write(&partial, text).is_ok() {
-        let _ = std::fs::rename(&partial, path);
+    if let Err(err) = nevis_core::disk::write(path, text) {
+        eprintln!("nevis: {}: {err}", path.display());
     }
 }
 

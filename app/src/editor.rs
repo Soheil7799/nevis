@@ -1541,6 +1541,11 @@ impl Editor {
         self.version
     }
 
+    /// The file as last loaded or saved (`None`: not on disk yet).
+    pub fn disk(&self) -> Option<Stamp> {
+        self.disk
+    }
+
     /// Text that isn't the file's (a draft brought back): unsaved until saved.
     pub fn set_unsaved(&mut self) {
         self.history.forget_saved();
@@ -1890,7 +1895,7 @@ impl Editor {
                         ),
                         // Keep Mine last: Enter (and Esc) keep the unsaved changes.
                         &["Reload", "Keep Mine"],
-                        |editor, choice, window, cx| {
+                        move |editor, choice, window, cx| {
                             if choice == 0 {
                                 // As it is now, which may be newer than when asked.
                                 let now = file::stamp(&editor.path);
@@ -1902,7 +1907,10 @@ impl Editor {
                                     }
                                 }
                             } else {
+                                // Their version seen and turned down: saves write over it
+                                // without asking again.
                                 editor.kept_mine = true;
+                                editor.disk = now;
                             }
                         },
                         window,
