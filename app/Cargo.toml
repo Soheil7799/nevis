@@ -1,0 +1,29 @@
+[package]
+name = "nevis-gpui"
+version = "0.3.0"
+edition = "2024"
+description = "nevis on GPUI: the prose editor test (ticket 01)"
+license = "MIT"
+
+[[bin]]
+name = "nevis-gpui"
+path = "src/main.rs"
+
+[features]
+# The timing runs of NEVIS_BENCH (src/bench.rs); without it they are off.
+bench = []
+
+[dependencies]
+gpui = { path = "../vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { path = "../vendor/zed/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }
+# LF line breaks only, as the GTK app: no Unicode line separators.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+unicode-segmentation = "1"
+# Not used directly: turns on cosmic-text's per-word shaping cache inside GPUI's Linux text
+# system (feature unification), so an edit reshapes one word, not the whole paragraph.
+# shortcut: GPUI never trims that cache, so it grows with every distinct word shaped; trim it
+# (or ask upstream to) before daily use.
+cosmic-text = { version = "0.19", default-features = false, features = ["shape-run-cache"] }
+
+[dev-dependencies]
+gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }
