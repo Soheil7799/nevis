@@ -2,8 +2,9 @@
 //! Behind it, each block's panel: a callout's box, a bar down a quote's side, a code block's box.
 //! Over the text: dots, checkboxes, rules, callout titles and formulas where the markup under
 //! them is (that text drawn unseen, `markdown::CLEAR`). And whole blocks (tables, formulas,
-//! pictures, embedded notes) drawn in place of their lines, which stay in the note: the caret
-//! enters them as any, and then they show as written (`style::blocks` leaves them out).
+//! pictures, embedded notes, Mermaid diagrams) drawn in place of their lines, which stay in the
+//! note: the caret enters them as any, and then they show as written (`style::blocks` leaves
+//! them out).
 //!
 //! The editor finds what to draw (`markdown::Styling`) and where; this module measures, lays out
 //! and paints it.
@@ -424,6 +425,8 @@ pub enum Drawing {
     Math(Formula),
     Table(Table, Theme),
     Embed(Embed, Theme),
+    /// A Mermaid diagram, centred (`diagrams`).
+    Diagram(crate::diagrams::Diagram),
 }
 
 impl Drawing {
@@ -435,6 +438,7 @@ impl Drawing {
             Drawing::Math(formula) => formula.size(),
             Drawing::Table(table, _) => table.size(),
             Drawing::Embed(embed, _) => size(room, embed.height()),
+            Drawing::Diagram(diagram) => diagram.size,
         }
     }
 
@@ -447,6 +451,7 @@ impl Drawing {
                 window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false)
             }
             Drawing::Math(formula) => formula.paint(point((origin.x + (room - s.width) / 2.).round(), origin.y), window, cx),
+            Drawing::Diagram(diagram) => diagram.paint(point(origin.x + (room - s.width) / 2., origin.y), window, cx),
             Drawing::Table(table, theme) => table.paint(origin, room, theme, window, cx),
             Drawing::Embed(embed, theme) => {
                 // A bar down its side and its name, as the rendered view shows an embedded note.
@@ -527,8 +532,8 @@ pub fn make(block: Block, source: &str, folder: &Path, room: Pixels, font_size: 
             let (title, text) = embedded(source, folder)?;
             Some(Drawing::Embed(Embed::new(&title, &text, room, font_size, theme, window), theme.clone()))
         }
-        // shortcut: Mermaid diagrams are ticket 10; until then they show as written.
-        Block::Chart | Block::Image => None,
+        Block::Chart => crate::diagrams::make(source, room, font_size, theme, window).map(Drawing::Diagram),
+        Block::Image => None,
     }
 }
 

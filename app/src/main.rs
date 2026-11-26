@@ -14,6 +14,7 @@ mod bidi;
 mod blocks;
 mod commands;
 mod devhooks;
+mod diagrams;
 mod editor;
 mod field;
 mod file;

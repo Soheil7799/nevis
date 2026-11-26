@@ -138,10 +138,10 @@ settings) and `src/devhooks.rs` (developer hooks).
 | Tables drawn | — | paper, render, core/tables | blocks, editor | done | `blocks::tests::table_columns_…` (widths, column alignment, Persian cells to the right); `09-shots/01` (bold header, rules), `06` (caret in the table: source). Cells show formulas and pictures as written (#11) |
 | Pictures drawn, with Obsidian sizes | — | paper, render, core/markdown | blocks, editor | done | `blocks::tests::pictures_…` (720 px cap, `\|300`, `\|WxH`, shrunk in a row, web pictures not loaded, as GTK); `09-shots/01`, `08` (a block picture, a picture under its line). Loaded off the UI thread (GPUI's image loader); found beside the note only (vault: #13) |
 | Formulas (`$…$`, `$$…$$`) | — | math via core/math, paper | blocks, markdown, editor | done | `09-shots/01` (inline, its source squeezed to the drawing's width; a centred formula block), raised and lowered runs from `core/math` |
-| Mermaid flowcharts and state diagrams | — | flowchart, core/flowchart, core/state | #10 | todo | |
-| Mermaid sequence diagrams | — | sequence, core/sequence | #10 | todo | |
-| Mermaid Gantt charts | — | gantt, core/gantt | #10 | todo | |
-| Mermaid class diagrams | — | classes, core/classes | #10 | todo | |
+| Mermaid flowcharts and state diagrams | — | flowchart, core/flowchart, core/state | diagrams/flowchart | done | `10-shots/flow1.sh` `01`–`04` (every shape and line, subgraphs, Persian labels) beside GTK's `20`, `21`, `23`; `flow2.sh` `11` (a wide chart shrunk to fit, a wrapped Persian label); `flow1.sh` `10` (the caret entering shows the source); `diagrams::tests`, `diagrams::flowchart::tests` |
+| Mermaid sequence diagrams | — | sequence, core/sequence | diagrams/sequence | done | `10-shots/flow1.sh` `02`–`03` (an actor, every arrow, notes, frames, numbers) beside GTK's `22`; `flow2.sh` `11` (Persian names) |
+| Mermaid Gantt charts | — | gantt, core/gantt | diagrams/gantt | done | `10-shots/flow1.sh` `04`–`05` beside GTK's `25`; `flow3.sh` `31` (a dark theme) |
+| Mermaid class diagrams | — | classes, core/classes | diagrams/classes | done | `10-shots/flow1.sh` `04` (compartments, every UML end, counts, a note, a namespace) beside GTK's `24`; other Mermaid kinds (`pie`) stay code, as in GTK (`05`) |
 | Front matter kept as written | — | core/markdown | markdown | done | `markdown::tests::front_matter_stays_as_written` |
 
 ## Themes and look
