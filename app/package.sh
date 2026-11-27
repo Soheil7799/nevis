@@ -92,7 +92,8 @@ nevis (gpui) $version, a test build
 A fast text and Markdown editor (Live Preview, Persian and right-to-left text, themes).
 
 Needs: Linux x86_64 with Wayland or X11, a Vulkan driver (Mesa is fine), and glibc 2.39
-or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch…). Optional: Hunspell dictionaries.
+or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch…), libxkbcommon and libxcb (every
+desktop has them). Optional: Hunspell dictionaries for spell checking.
 
 Install:    ./install.sh          (NEVIS_DEFAULT=0 ./install.sh keeps your default editor)
 Open:       nevis-gpui-launch notes.md   or   nevis-gpui-launch ~/Notes
