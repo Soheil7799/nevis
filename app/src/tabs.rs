@@ -923,7 +923,7 @@ impl Tabs {
 
 /// The page panel's margin in the frame and its corners (GTK nevis's `.nevis-island`).
 const PAGE_MARGIN: f32 = 6.;
-pub(crate) const PAGE_RADIUS: f32 = 12.;
+use libnevis::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.

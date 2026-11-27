@@ -13,7 +13,7 @@ icons="$HOME/.local/share/icons/hicolor"
 units="$HOME/.config/systemd/user"
 
 # Capped parallelism: an all-core build overheats this laptop.
-cargo build --release -p nevis-gpui -j "${JOBS:-6}"
+cargo build --release -p nevis-editor -j "${JOBS:-6}"
 built=target/release
 
 install -Dm755 "$built/nevis-gpui-launch" "$bindir/nevis-gpui-launch"

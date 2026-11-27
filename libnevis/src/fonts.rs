@@ -1,11 +1,12 @@
 //! Adapted from loom `ui/src/fonts.rs` at loom commit 910048c (MIT, same author).
 //!
-//! The fonts, inside the binary (their licences: `app/fonts/OFL-*.txt`): Vazirmatn for Persian and
+//! The fonts, inside the binary (their licences: `libnevis/fonts/OFL-*.txt`): Vazirmatn for Persian and
 //! Arabic; Onest only in the tests.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
-use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString};
+use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, SharedString, StyledText, TextRun};
 
 pub const PERSIAN: &str = "Vazirmatn";
 
@@ -59,6 +60,41 @@ pub fn by_script(text: &str) -> Vec<(usize, bool)> {
         out.push((text.len() - start, current == Some(true)));
     }
     out
+}
+
+/// `text` in `color`, Persian pieces named in Vazirmatn (as the editor's runs: a fallback font
+/// splits the shaping, and Persian words then come out in the wrong order), with `mark`'s
+/// bytes on its background.
+pub fn text(text: impl Into<SharedString>, color: Hsla, mark: Option<(Range<usize>, Hsla)>, cx: &App) -> StyledText {
+    let text: SharedString = text.into();
+    // shortcut: libnevis 02, nevis's `Theme` global.
+    let body = cx.global::<crate::theme::Theme>().body.clone();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for (len, persian) in by_script(&text) {
+        let family = if persian { PERSIAN.into() } else { body.clone() };
+        let run = TextRun {
+            len,
+            font: font(family, FontWeight::NORMAL),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // Cut at the mark's edges, which fall on character boundaries.
+        let mut cuts = vec![at, at + len];
+        if let Some((range, _)) = &mark {
+            cuts.extend([range.start, range.end].into_iter().filter(|&c| at < c && c < at + len));
+        }
+        cuts.sort_unstable();
+        for piece in cuts.windows(2) {
+            let marked = mark.as_ref().filter(|(r, _)| r.start <= piece[0] && piece[1] <= r.end);
+            runs.push(TextRun { len: piece[1] - piece[0], background_color: marked.map(|(_, c)| *c), ..run.clone() });
+        }
+        at += len;
+    }
+    runs.retain(|r| r.len > 0);
+    StyledText::new(text).with_runs(runs)
 }
 
 #[cfg(test)]

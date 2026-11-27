@@ -10,7 +10,7 @@ mod look;
 mod window;
 
 use gpui::{App, AppContext, Global, KeyBinding, WindowHandle, actions, px, size};
-use nevis_core::settings::{self, Settings};
+use nevis_core::settings;
 
 pub use window::SettingsWindow;
 
@@ -36,10 +36,8 @@ actions!(
     ]
 );
 
-/// The settings in use, set again on every change: observe it to follow them.
-pub struct Current(pub Settings);
-
-impl Global for Current {}
+// Editors observe it and change it, so both are libnevis's.
+pub use libnevis::prefs::{Current, change};
 
 /// The Settings window while it is open, and the page it shows (kept for the next time).
 #[derive(Default)]
@@ -66,17 +64,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrev, context),
     ]);
     cx.on_action(|_: &OpenSettings, cx| cx.defer(|cx| open(None, cx)));
-}
-
-/// Changes the settings, keeps them, and has every window follow.
-pub fn change(edit: impl FnOnce(&mut Settings), cx: &mut App) {
-    settings::change(edit);
-    let now = settings::get();
-    if cx.try_global::<Current>().is_none_or(|c| c.0 != now) {
-        cx.set_global(Current(now));
-        // The tab bar and Settings read the settings as they draw.
-        cx.refresh_windows();
-    }
 }
 
 /// Shows Settings (at `page`, else where it was last), opening its window if needed.

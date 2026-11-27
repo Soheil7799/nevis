@@ -7,41 +7,27 @@
 //! (`service.rs`; `nevis-gpui-launch` does so without loading GPUI), and `--service` keeps it
 //! ready with no window. The window's
 //! Wayland app id is `NEVIS_APP_ID` (default `dev.shirvani.NevisGpui`). Dev hooks:
-//! `devhooks.rs`; timing runs: `bench.rs`.
+//! `devhooks.rs`; timing runs: `libnevis/src/bench.rs`.
 
-mod aids;
 mod ask;
-mod bench;
-mod bidi;
-mod blocks;
-mod clock;
 mod commands;
 mod devhooks;
-mod diagrams;
-mod editor;
-mod field;
-mod file;
 mod finder;
 mod folder_search;
-mod fonts;
-mod gutter;
 mod help;
-mod history;
 mod instance;
-mod lines;
-mod markdown;
 mod menu;
 mod palette;
 mod prefs;
 mod prompt;
 mod quick_open;
-mod rendered;
 mod service;
 mod sidebar;
-mod syntax;
 mod tabs;
 mod theme;
-mod words;
+
+// The editor and its parts are libnevis's; named here, so `crate::editor` and the like still work.
+use libnevis::{bidi, clock, editor, field, file, fonts};
 
 use gpui::{App, KeyBinding, actions};
 

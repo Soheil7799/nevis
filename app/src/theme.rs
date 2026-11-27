@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, AsyncApp, Global, Hsla, Rgba, SharedString, Task, WindowAppearance};
+use gpui::{App, AsyncApp, Global, Task, WindowAppearance};
 use nevis_core::color::Rgb;
 use nevis_core::gtkcolors::Named;
 use nevis_core::palettes::{self, Colors, Palette};
@@ -19,37 +19,9 @@ use notify::Watcher;
 
 /// The palette that follows the GTK theme.
 pub const SYSTEM: &str = "system";
-pub const DEFAULT_BODY: &str = "Inter";
-pub const DEFAULT_MONO: &str = "JetBrains Mono";
 
-/// The colours and fonts in use (a global, set at start and on every change).
-#[derive(Clone, Debug)]
-pub struct Theme {
-    pub palette: Palette,
-    pub colors: Colors,
-    pub body: SharedString,
-    pub mono: SharedString,
-}
-
-impl Global for Theme {}
-
-impl Theme {
-    /// Whether `other` draws differently (Colors follows from the palette).
-    fn same_as(&self, other: &Theme) -> bool {
-        self.palette == other.palette && self.body == other.body && self.mono == other.mono
-    }
-}
-
-/// nevis's colour as GPUI's.
-pub fn hsla(c: Rgb) -> Hsla {
-    Rgba {
-        r: c.r as f32,
-        g: c.g as f32,
-        b: c.b as f32,
-        a: c.a as f32,
-    }
-    .into()
-}
+// The type is libnevis's, so the editor reads it; this module sets it and follows its files.
+pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, Theme, hsla};
 
 /// `$XDG_CONFIG_HOME`, by default `~/.config`, as GLib's user config folder (and
 /// `nevis_core::settings`). Test runs set `XDG_CONFIG_HOME`, as with GTK nevis.

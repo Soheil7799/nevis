@@ -1,0 +1,35 @@
+[package]
+name = "libnevis"
+version = "0.3.0"
+edition = "2024"
+description = "nevis's GPUI editor, as a library (nevis-editor hosts it)"
+license = "MIT"
+
+[features]
+# The timing runs of NEVIS_BENCH (src/bench.rs); without it they are off.
+bench = []
+
+[dependencies]
+gpui = { path = "../vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
+# LF line breaks only, as the GTK app: no Unicode line separators.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+unicode-segmentation = "1"
+nevis-core = { path = "../core" }
+# Follows the note's file on disk (inotify: no wakeups while nothing changes).
+notify = "8.2"
+futures = "0.3"
+# Moving files without replacing one (file.rs) and the local time (clock.rs).
+libc = "0.2"
+# The find bar (Unicode word boundaries and case folding).
+regex = "1"
+# Live Preview's pictures and embeds read from their Markdown (nevis-core's parser).
+pulldown-cmark = { version = "0.13", default-features = false }
+# Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.
+syntect = { version = "5", default-features = false, features = ["parsing", "regex-fancy"] }
+# bat's grammar set (TOML, TypeScript and more than syntect's own); MIT OR Apache-2.0.
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+# Spell checking with the system's Hunspell dictionaries (decision D1; MPL-2.0, pure Rust).
+spellbook = "0.4"
+
+[dev-dependencies]
+gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }
