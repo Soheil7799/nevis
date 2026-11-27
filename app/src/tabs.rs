@@ -288,7 +288,8 @@ impl Tabs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        let editor = cx.new(|cx| Editor::new(path, text, disk, window, cx));
+        let options = crate::prefs::options(cx);
+        let editor = cx.new(|cx| Editor::new(path, text, disk, options, window, cx));
         self.add(editor, None, window, cx)
     }
 
@@ -405,8 +406,9 @@ impl Tabs {
             (None, None) => return false,
         };
         let path = state.path.clone().unwrap_or_default();
+        let options = crate::prefs::options(cx);
         let editor = cx.new(|cx| {
-            let mut editor = Editor::new(path, &text, disk, window, cx);
+            let mut editor = Editor::new(path, &text, disk, options, window, cx);
             if unsaved.is_some() {
                 editor.set_unsaved();
             }
@@ -1348,6 +1350,7 @@ impl Render for Tabs {
             window.set_window_title(&title);
             self.title = title;
         }
+        crate::devhooks::drawing(self.current(), cx);
         // A single tab needs no tab bar, unless the settings say otherwise.
         let bar = self.tabs.len() > 1 || settings::get().tab_bar_always;
         let colors = &cx.global::<Theme>().colors;
@@ -1361,6 +1364,15 @@ impl Render for Tabs {
             .bg(hsla(colors.surface))
             // A click anywhere here puts Settings away, and goes on to what was clicked.
             .capture_any_mouse_down(|_, _, cx| crate::prefs::close(cx))
+            // Dev hooks: a picture left by `clip-image:` is what the next paste gets.
+            .capture_action(cx.listener(|this, _: &crate::editor::Paste, window, cx| {
+                if let Some(editor) = this.current().cloned()
+                    && let Some(item) = crate::devhooks::pasted()
+                {
+                    editor.update(cx, |e, cx| e.paste_item(item, window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
             .on_action(cx.listener(|this, _: &NewNote, w, cx| this.new_note(w, cx)))
             .on_action(cx.listener(|this, _: &NewFromTemplate, w, cx| this.pick_template(w, cx)))
