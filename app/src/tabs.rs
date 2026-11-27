@@ -10,7 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
@@ -162,6 +162,8 @@ pub struct Tabs {
     active: usize,
     /// The folder in the sidebar, and the sidebar (hidden by Ctrl+B, the folder kept).
     folder: Option<PathBuf>,
+    /// The notes around the open ones, for every editor (`tell_folder`).
+    vault: Arc<dyn libnevis::Vault>,
     sidebar: Option<(Entity<Sidebar>, Subscription)>,
     sidebar_shown: bool,
     /// Quick open or the folder search, over the tabs.
@@ -196,6 +198,7 @@ impl Tabs {
         Tabs {
             tabs: Vec::new(),
             active: 0,
+            vault: Arc::new(crate::vault::Notes { window_folder: folder.clone() }),
             folder,
             sidebar: None,
             sidebar_shown: false,
@@ -270,10 +273,9 @@ impl Tabs {
                 this.follow_source(&editor, cx);
             }),
         ];
-        let folder = self.folder.clone();
-        editor.update(cx, |e, _| e.set_window_folder(folder));
+        let vault = self.vault.clone();
+        editor.update(cx, |e, cx| e.set_vault(Some(vault), cx));
         let drafted = draft.as_ref().map(|_| editor.read(cx).version());
-        editor.update(cx, |e, _| e.window_folder = self.folder.clone());
         self.tabs.push(Tab {
             editor,
             draft,

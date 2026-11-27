@@ -5,7 +5,8 @@
 //! shortcut: libnevis 01 extracted it as it was, so every module is public; later tickets give
 //! it a small API.
 //!
-//! Its look comes from the host (`Style`), its behaviour too (`Options`); the timing runs
+//! Its look comes from the host (`Style`), its behaviour too (`Options`), and the notes around
+//! the open one (`Vault`, optional: the editor reads no other note itself); the timing runs
 //! (`bench`, the `bench` feature) read the environment, and only in that build.
 
 pub mod aids;
@@ -26,7 +27,9 @@ mod options;
 pub mod rendered;
 pub mod syntax;
 pub mod theme;
+pub mod vault;
 pub mod words;
 
 pub use options::Options;
 pub use theme::Style;
+pub use vault::Vault;

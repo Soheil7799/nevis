@@ -55,6 +55,8 @@ mod complete;
 mod find;
 mod reading;
 mod spelling;
+#[cfg(test)]
+mod vault_tests;
 pub use spelling::add_word;
 
 actions!(
@@ -357,8 +359,9 @@ pub struct Editor {
     find: find::FindState,
     spell: spelling::SpellState,
     complete: complete::CompleteState,
-    /// The folder the window shows (its sidebar's), if any: links complete in its vault.
-    pub window_folder: Option<PathBuf>,
+    /// The notes around this one, as the host knows them (`set_vault`): none, and links
+    /// complete to nothing and are found only beside the note.
+    vault: Option<Arc<dyn crate::Vault>>,
     /// Live Preview's drawings of blocks by kind and source (none for one that can't be drawn,
     /// shown as written), the pictures by file, formulas by LaTeX and size; and where each
     /// checkbox was last drawn, with its "[ ]".
@@ -448,7 +451,7 @@ impl Editor {
             find: find::FindState::new(&style, cx),
             spell: spelling::SpellState::new(options.spell_check()),
             complete: complete::CompleteState::default(),
-            window_folder: None,
+            vault: None,
             drawings: RefCell::default(),
             pictures: RefCell::default(),
             picture_wait: None,
@@ -875,7 +878,8 @@ impl Editor {
     fn drawing(&self, block: Block, range: &Range<usize>, width: Pixels, window: &Window) -> Option<Rc<Drawing>> {
         let end = range.end.min(self.rope.len_chars());
         let source = self.rope.slice(range.start.min(end)..end).to_string();
-        let finder = blocks::Finder { find: &|target| self.find(target), picture: &|path| self.picture(path) };
+        let read = |path: &Path| self.vault.as_ref()?.read(path);
+        let finder = blocks::Finder { find: &|target| self.find(target), read: &read, picture: &|path| self.picture(path) };
         let make = |source: &str| blocks::make(block, source, &finder, width, px(self.font_size), 0, &self.theme, window).map(Rc::new);
         // Pictures load in the background: not kept until they have.
         if block == Block::Image {

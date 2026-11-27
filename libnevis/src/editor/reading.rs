@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{AppContext, Bounds, Context, Entity, MouseDownEvent, Pixels, Point, Task, Window, point, px};
 use ropey::Rope;
@@ -16,6 +17,7 @@ use ropey::Rope;
 use super::{Editor, Event, Paint};
 use crate::blocks;
 use crate::rendered;
+use crate::vault::{Linked, Vault};
 use nevis_core::links;
 use nevis_core::style::Block;
 
@@ -27,17 +29,15 @@ pub struct Reading {
     /// is never edited itself; and the source's version it shows.
     pub mirror: bool,
     followed: u64,
-    /// The folder the window shows: files are looked for in its vault.
-    window_folder: Option<PathBuf>,
     /// The file each link target names, as found (none: not there, or still looked for), and
     /// the targets to look for through the vault, in the background.
     found: RefCell<HashMap<String, Option<PathBuf>>>,
     to_find: RefCell<Vec<String>>,
-    finding: Option<Task<()>>,
+    pub(super) finding: Option<Task<()>>,
     /// The notes linking here: the file they were looked for, as found and as drawn; where
     /// their names are on screen.
     linked_for: Option<PathBuf>,
-    linked: Rc<Vec<rendered::Linked>>,
+    linked: Rc<Vec<Linked>>,
     linked_search: Option<Task<()>>,
     drawn: RefCell<Option<Rc<rendered::Backlinks>>>,
     names: Vec<(Bounds<Pixels>, PathBuf)>,
@@ -70,13 +70,30 @@ impl Editor {
         self.markdown
     }
 
-    /// The window shows `folder` (links, pictures and embeds are found in its vault).
-    pub fn set_window_folder(&mut self, folder: Option<PathBuf>) {
-        if folder != self.reading.window_folder {
-            self.reading.window_folder = folder;
-            self.reading.found.get_mut().clear();
-            self.reading.linked_for = None;
+    /// The notes around this one, as the host knows them: what links and tags complete from,
+    /// where pictures and embeds are found when they aren't beside the note, and the notes
+    /// linking here. `None` turns all of that off (links still emit `Event::Link`).
+    pub fn set_vault(&mut self, vault: Option<Arc<dyn Vault>>, cx: &mut Context<Self>) {
+        let same = match (&vault, &self.vault) {
+            (Some(new), Some(old)) => Arc::ptr_eq(new, old),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
         }
+        self.vault = vault;
+        // What the last vault was still asked is dropped with its tasks.
+        (self.reading.finding, self.reading.linked_search) = (None, None);
+        self.reading.to_find.get_mut().clear();
+        self.reading.found.get_mut().clear();
+        self.reading.linked_for = None;
+        self.reading.linked = Rc::default();
+        *self.reading.drawn.get_mut() = None;
+        self.drawings.get_mut().clear();
+        self.heights.fill(None);
+        self.forget_listing();
+        cx.notify();
     }
 
     /// Markup hides away from the lines being edited: in Live Preview, and always when rendered.
@@ -177,7 +194,7 @@ impl Editor {
         }
         let beside = self.folder().join(target);
         let found = beside.is_file().then_some(beside);
-        if found.is_none() && !links::has_scheme(target) {
+        if found.is_none() && self.vault.is_some() && !links::has_scheme(target) && !target.is_empty() {
             self.reading.to_find.borrow_mut().push(target.to_owned());
         }
         self.reading.found.borrow_mut().insert(target.to_owned(), found.clone());
@@ -190,17 +207,21 @@ impl Editor {
         if self.reading.finding.is_some() || self.reading.to_find.get_mut().is_empty() {
             return;
         }
+        let Some(vault) = self.vault.clone() else { return };
         let targets = std::mem::take(self.reading.to_find.get_mut());
-        let (note, window_folder) = (self.path.clone(), self.reading.window_folder.clone());
-        let folder = self.folder().to_owned();
+        let note = self.path.clone();
         self.reading.finding = Some(cx.spawn(async move |this, cx| {
             let found = cx
-                .background_spawn(async move {
-                    let find = |target: String| {
-                        let found = rendered::find(&target, &folder, window_folder.as_deref());
-                        (target, found)
-                    };
-                    targets.into_iter().map(find).collect::<Vec<_>>()
+                .background_spawn({
+                    let note = note.clone();
+                    async move {
+                        let from = (!note.as_os_str().is_empty()).then_some(note.as_path());
+                        let find = |target: String| {
+                            let found = vault.resolve(&target, from);
+                            (target, found)
+                        };
+                        targets.into_iter().map(find).collect::<Vec<_>>()
+                    }
                 })
                 .await;
             // Fails only when the editor is gone.
@@ -231,11 +252,10 @@ impl Editor {
         self.reading.on = self.opens_rendered(text);
     }
 
-    // shortcut: libnevis 06, reads the folder's notes from disk; the host is to supply a `Vault`.
-    /// The notes linking here, looked for in the background once the rendered view shows (in a
-    /// window with a folder, as GTK nevis).
+    /// The notes linking here, looked for in the vault in the background once the rendered view
+    /// shows.
     fn search_backlinks(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.reading.window_folder.clone() else { return };
+        let Some(vault) = self.vault.clone() else { return };
         if self.path.as_os_str().is_empty() || self.reading.linked_for.as_ref() == Some(&self.path) {
             return;
         }
@@ -245,7 +265,7 @@ impl Editor {
             let found = cx
                 .background_spawn({
                     let note = note.clone();
-                    async move { rendered::linked_from(&note, &text, &folder) }
+                    async move { vault.backlinks(&note, &text) }
                 })
                 .await;
             // Fails only when the editor is gone.
@@ -350,7 +370,7 @@ impl Editor {
     pub fn new_mirror(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
         let (path, text, disk, options) = (self.path.clone(), self.rope.to_string(), self.disk, self.options.clone());
         let style = self.theme.clone();
-        let (version, top, folder) = (self.version, (self.top_line, self.top_offset), self.reading.window_folder.clone());
+        let (version, top, vault) = (self.version, (self.top_line, self.top_offset), self.vault.clone());
         cx.new(|cx| {
             let mut mirror = Editor::new(path, &text, disk, style, options, window, cx);
             // The source follows the file; this follows the source.
@@ -358,7 +378,7 @@ impl Editor {
             mirror.reading.on = true;
             mirror.reading.mirror = true;
             mirror.reading.followed = version;
-            mirror.reading.window_folder = folder;
+            mirror.vault = vault;
             (mirror.top_line, mirror.top_offset) = top;
             mirror
         })

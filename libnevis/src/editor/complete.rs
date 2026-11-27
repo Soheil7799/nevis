@@ -4,10 +4,11 @@
 //! tags, `> [!` the callout types. ↑ and ↓ choose, Enter or Tab puts it in, Esc closes it until
 //! something else is typed, a click puts in that row. Drawn under the caret.
 //!
-//! The vault's files and notes are read in the background each time a completion starts; the
-//! last reading is used meanwhile.
+//! The vault (the host's `Vault`; none, and only callouts complete) is asked for its files and
+//! notes in the background each time a completion starts; the last answer is used meanwhile.
+//! Another note's headings are read in the background too, once per note named.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
@@ -15,11 +16,11 @@ use gpui::{
     prelude::*, px,
 };
 use nevis_core::complete::{self as offers, Context as Typed, Offer};
-use nevis_core::vault::{self, Note};
-use nevis_core::{daily, links, listing, outline};
+use nevis_core::{links, outline};
 
 use super::Editor;
 use crate::theme::hsla;
+use crate::vault::Listing;
 
 actions!(
     complete,
@@ -47,18 +48,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
     ]);
 }
 
-/// The vault as last read: its files (relative to it), its notes, and the daily notes'
-/// paths for "today", "tomorrow" and "yesterday".
-struct Vault {
-    root: PathBuf,
-    files: Vec<String>,
-    notes: Vec<Note>,
-    days: Vec<(&'static str, String)>,
-}
-
 #[derive(Default)]
 pub struct CompleteState {
-    offers: Vec<Offer>,
+    pub(super) offers: Vec<Offer>,
     chosen: usize,
     /// Where the text a choice replaces starts (a byte of the note).
     start: usize,
@@ -68,8 +60,12 @@ pub struct CompleteState {
     dismissed: Option<usize>,
     /// Something was being completed at the last look.
     active: bool,
-    vault: Option<Arc<Vault>>,
+    /// The vault's listing as last read, and the note it was read for.
+    listing: Option<(PathBuf, Arc<Listing>)>,
     _reading: Option<Task<()>>,
+    /// Another note's headings as last read, by the note as typed (`[[Note#`).
+    headings: Option<(String, Vec<String>)>,
+    _reading_headings: Option<Task<()>>,
 }
 
 /// The byte where the last `chars` characters of `text` start.
@@ -92,7 +88,7 @@ impl Editor {
     }
 
     /// Looks again at what is typed, once the text or the caret moved.
-    fn look_for_completion(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_for_completion(&mut self, cx: &mut Context<Self>) {
         let key = (self.version, self.cursor());
         if self.complete.seen == Some(key) {
             return;
@@ -107,36 +103,77 @@ impl Editor {
             self.complete.active = true;
             self.read_vault(cx);
         }
+        if let Typed::Heading(note, _) = &typed
+            && !note.is_empty()
+            && self.complete.headings.as_ref().is_none_or(|(named, _)| named != note)
+        {
+            self.read_headings(note.clone(), cx);
+        }
         self.complete.start = start;
         self.complete.offers = self.offers_for(&typed);
         self.complete.chosen = 0;
     }
 
-    /// The note's folder relative to the vault, which is the one with `.obsidian` above it or
-    /// the window's folder.
+    /// The note's file; none while it has none.
+    pub(super) fn note_path(&self) -> Option<&Path> {
+        (!self.path.as_os_str().is_empty()).then_some(self.path.as_path())
+    }
+
+    /// The folder of the note's vault, as the host's `Vault` tells.
     pub(super) fn vault_root(&self) -> Option<PathBuf> {
-        let folder = if self.path.as_os_str().is_empty() { self.window_folder.clone()? } else { self.folder().to_owned() };
-        // shortcut: libnevis 06, completion reads the vault from disk; the host is to supply a `Vault`.
-        Some(vault::root_of(&folder, self.window_folder.as_deref()))
+        self.vault.as_ref()?.root(self.note_path())
+    }
+
+    /// The vault's listing is no longer the one to complete from (another vault was set).
+    pub(super) fn forget_listing(&mut self) {
+        self.complete.listing = None;
+        self.complete.headings = None;
+        (self.complete._reading, self.complete._reading_headings) = (None, None);
+        self.complete.seen = None;
     }
 
     fn read_vault(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.vault_root() else { return };
+        let Some(vault) = self.vault.clone() else { return };
+        let note = self.path.clone();
+        // Other notes' headings are read again too, as the vault is.
+        self.complete.headings = None;
         self.complete._reading = Some(cx.spawn(async move |this, cx| {
-            let vault = cx
-                .background_spawn(async move {
-                    let files = vault::files_in(&root);
-                    let notes: Vec<String> = files.iter().filter(|p| listing::is_note(p)).cloned().collect();
-                    let notes = vault::read_notes(&root, &notes);
-                    let settings = std::fs::read_to_string(root.join(".obsidian/daily-notes.json")).ok();
-                    let days = [("today", 0), ("tomorrow", 1), ("yesterday", -1)]
-                        .map(|(word, days)| (word, daily::path(crate::clock::today(days), settings.as_deref(), &[])))
-                        .to_vec();
-                    Vault { root, files, notes, days }
+            let listing = cx
+                .background_spawn({
+                    let note = note.clone();
+                    async move { vault.listing((!note.as_os_str().is_empty()).then_some(note.as_path())) }
                 })
                 .await;
+            // Fails only when the editor is gone.
             this.update(cx, |editor, cx| {
-                editor.complete.vault = Some(Arc::new(vault));
+                editor.complete.listing = Some((note, Arc::new(listing)));
+                editor.complete.seen = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the headings of the note `named` (as typed after `[[`) through the vault.
+    fn read_headings(&mut self, named: String, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else { return };
+        let note = self.path.clone();
+        // Marked as read at once, so it is asked once while the reading goes on.
+        self.complete.headings = Some((named.clone(), Vec::new()));
+        self.complete._reading_headings = Some(cx.spawn(async move |this, cx| {
+            let headings = cx
+                .background_spawn({
+                    let named = named.clone();
+                    async move {
+                        let from = (!note.as_os_str().is_empty()).then_some(note.as_path());
+                        let text = vault.resolve(&links::split(&named).path, from).and_then(|path| vault.read(&path));
+                        text.map(|t| outline::headings(&t).into_iter().map(|h| h.text).collect()).unwrap_or_default()
+                    }
+                })
+                .await;
+            // Fails only when the editor is gone.
+            this.update(cx, |editor, cx| {
+                editor.complete.headings = Some((named, headings));
                 editor.complete.seen = None;
                 cx.notify();
             })
@@ -146,24 +183,19 @@ impl Editor {
 
     /// What fits `typed`, best first.
     fn offers_for(&self, typed: &Typed) -> Vec<Offer> {
-        let vault = self.complete.vault.as_ref().filter(|v| Some(&v.root) == self.vault_root().as_ref());
+        let listing = self.complete.listing.as_ref().filter(|(note, _)| *note == self.path).map(|(_, l)| l);
         match typed {
-            Typed::Link(query) => vault.map_or_else(Vec::new, |v| offers::links(query, &v.files, &v.notes, &v.days)),
-            Typed::Tag(query) => vault.map_or_else(Vec::new, |v| offers::tags(query, &v.notes)),
+            Typed::Link(query) => listing.map_or_else(Vec::new, |l| offers::links(query, &l.files, &l.notes, &l.days)),
+            Typed::Tag(query) => listing.map_or_else(Vec::new, |l| offers::tags(query, &l.notes)),
             Typed::Callout(query) => offers::callouts(query),
-            Typed::Heading(note, query) => {
-                let text = if note.is_empty() {
-                    Some(self.rope.to_string())
-                } else {
-                    vault.and_then(|v| {
-                        let from = self.folder().strip_prefix(&v.root).ok()?.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-                        let found = vault::resolve(&links::split(note).path, &from, &v.files)?;
-                        std::fs::read_to_string(v.root.join(found)).ok()
-                    })
-                };
-                let headings: Vec<String> = text.map(|t| outline::headings(&t).into_iter().map(|h| h.text).collect()).unwrap_or_default();
+            Typed::Heading(note, query) if note.is_empty() => {
+                let headings: Vec<String> = outline::headings(&self.rope.to_string()).into_iter().map(|h| h.text).collect();
                 offers::headings(query, &headings)
             }
+            Typed::Heading(note, query) => match &self.complete.headings {
+                Some((named, headings)) if named == note => offers::headings(query, headings),
+                _ => Vec::new(),
+            },
         }
     }
 
