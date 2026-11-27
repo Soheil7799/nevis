@@ -396,4 +396,57 @@ mod leading_digits {
         assert_digits_drawn("page ۲۸۶ and ٢٨٦ of 300");
         assert_digits_drawn("hello سلام 286 world");
     }
+
+    /// Onest is one variable file (wght 100-900): bold must shape and draw heavier, not at 400
+    /// (vendor/PATCHES.md, "Variable fonts draw the weight asked for").
+    #[test]
+    fn a_variable_font_draws_bold() {
+        use gpui::{Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, px};
+        use gpui_wgpu::CosmicTextSystem;
+
+        let ts = CosmicTextSystem::new("Onest");
+        let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
+        ts.add_fonts(vec![onest.into()]).unwrap();
+        let font = |weight| Font {
+            family: "Onest".into(),
+            features: Default::default(),
+            fallbacks: None,
+            weight,
+            style: FontStyle::Normal,
+        };
+        let regular = ts.font_id(&font(FontWeight::NORMAL)).unwrap();
+        let bold = ts.font_id(&font(FontWeight::BOLD)).unwrap();
+        assert_ne!(regular, bold);
+        assert_eq!(ts.font_id(&font(FontWeight::BOLD)).unwrap(), bold);
+        assert_eq!(ts.font_weight_and_style(bold).unwrap(), (FontWeight::BOLD, FontStyle::Normal));
+        assert_eq!(
+            ts.font_weight_and_style(regular).unwrap(),
+            (FontWeight::NORMAL, FontStyle::Normal)
+        );
+
+        let text = "Hello wide world";
+        let width = |font_id| {
+            let layout = ts.layout_line(text, px(14.67), &[FontRun { len: text.len(), font_id }]);
+            assert!(layout.runs.iter().all(|run| run.font_id == font_id));
+            layout.width
+        };
+        assert!(width(bold) > width(regular));
+
+        let ink = |font_id| {
+            let params = gpui::RenderGlyphParams {
+                font_id,
+                glyph_id: ts.glyph_for_char(font_id, 'l').unwrap(),
+                font_size: px(32.),
+                subpixel_variant: Default::default(),
+                scale_factor: 1.,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
+            };
+            let bounds = ts.glyph_raster_bounds(&params).unwrap();
+            let (_, bytes) = ts.rasterize_glyph(&params, bounds).unwrap();
+            bytes.iter().map(|&b| u64::from(b)).sum::<u64>()
+        };
+        assert!(ink(bold) > ink(regular) * 5 / 4, "{} vs {}", ink(bold), ink(regular));
+    }
 }

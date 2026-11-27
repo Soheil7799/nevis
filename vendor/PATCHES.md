@@ -55,6 +55,22 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   `Hitbox::is_hovered` said no to every hitbox and `on_drop` never ran once a key had been
   pressed. A `FileDrop` event now counts as the pointer's. Checked in a test flow: a drop right
   after typing. Carry it to loom; upstream it as a PR.
+- Variable fonts draw the weight asked for (asked for by loom while embedding libnevis).
+  `gpui_wgpu/src/cosmic_text_system.rs` loaded every face once at weight 400 and drew its glyphs
+  without variation coordinates. fontdb sees a variable file (Onest, wght 100–900) as one face
+  of weight 400, so bold, semibold and 650 all drew at 400. Static families (a separate Bold
+  file) were fine. Now:
+  - a variable face gets one `FontId` per weight asked for (`LoadedFontKey` holds the weight);
+  - each loaded font keeps its weight and its normalized wght coordinates (empty for a static
+    face);
+  - the coordinates are used for metrics, advances and rasterizing; the weight is what shaping
+    asks cosmic-text for and what `font_weight_and_style` reports;
+  - a glyph shaped in a variable face at another weight (a bold run falling back to a variable
+    family) resolves to that weight's `FontId`.
+
+  Italic is unchanged: a face with no italic is still drawn upright. Tested by `libnevis`
+  `bidi::leading_digits::a_variable_font_draws_bold`, which fails without the change. Carry it
+  to loom; worth an upstream PR, only with Soheil's OK.
 
 ## cosmic-text 0.19.0, vendored with one local fix (nevis only)
 
