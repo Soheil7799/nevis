@@ -208,7 +208,7 @@ impl Editor {
             return note;
         }
         let c = &self.theme.colors;
-        let muted = crate::theme::muted(cx);
+        let (muted, body) = (crate::theme::muted(c), self.theme.body.clone());
         let rows = self.complete.offers.iter().enumerate().map(|(ix, offer)| {
             let chosen = ix == self.complete.chosen;
             let spoken = if offer.hint.is_empty() { offer.label.clone() } else { format!("{}, {}", offer.label, offer.hint) };
@@ -226,9 +226,9 @@ impl Editor {
                 .text_color(hsla(c.text))
                 .hover(|s| s.bg(hsla(c.selection)))
                 .when(chosen, |s| s.bg(hsla(c.selection)))
-                .child(div().truncate().child(crate::fonts::text(offer.label.clone(), hsla(c.text), None, cx)))
+                .child(div().truncate().child(crate::fonts::text(offer.label.clone(), hsla(c.text), None, &body)))
                 .when(!offer.hint.is_empty(), |d| {
-                    d.child(div().flex_none().truncate().child(crate::fonts::text(offer.hint.clone(), muted, None, cx)))
+                    d.child(div().flex_none().truncate().child(crate::fonts::text(offer.hint.clone(), muted, None, &body)))
                 })
                 .on_click(cx.listener(move |e, _, w, cx| e.accept_completion(ix, w, cx)))
         });

@@ -42,7 +42,7 @@ use crate::history::History;
 use crate::lines::Lines;
 use crate::markdown::{self, Styling, View};
 use crate::syntax::Highlights;
-use crate::theme::{Theme, hsla};
+use crate::theme::{self, hsla};
 use crate::{aids, bidi, fonts, gutter, words};
 use nevis_core::color::Rgb;
 use nevis_core::links;
@@ -186,7 +186,6 @@ pub fn bind_keys(cx: &mut App) {
     complete::bind_keys(cx);
 }
 
-const LINE_HEIGHT: f32 = 1.6;
 /// Space left and right of the text column, and above the first paragraph.
 const PAD: Pixels = px(40.);
 
@@ -305,9 +304,9 @@ pub struct Editor {
     drag: (usize, Range<usize>),
     pub bench: Option<Bench>,
     dev_input_done: bool,
-    /// Text size in pixels: the settings' points, at 96 dpi as GTK's.
+    /// Text size in pixels (the style's).
     font_size: f32,
-    theme: Theme,
+    theme: theme::Style,
     /// Markdown is in Live Preview, in the text font; anything else is source, in the code font.
     markdown: bool,
     /// Live Preview hides markup away from the lines being edited (the setting; else Markdown
@@ -351,8 +350,7 @@ pub struct Editor {
     /// The rendered view (`reading.rs`) and what it keeps.
     reading: reading::Reading,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
-    _theme_changed: Subscription,
-    /// Follows Settings (`prefs::Current`): size, Live Preview, line numbers, spelling, width.
+    /// Follows Settings (`prefs::Current`): Live Preview, line numbers, spelling, width.
     _settings_changed: Subscription,
     /// Text is centred in a readable column (Settings → Width).
     centered: bool,
@@ -367,11 +365,13 @@ fn is_markdown(path: &std::path::Path) -> bool {
 }
 
 impl Editor {
-    /// `disk`: the file's stamp, taken before `text` was read from it.
+    /// `disk`: the file's stamp, taken before `text` was read from it; `style`: how it looks
+    /// (`set_style` changes it).
     pub fn new(
         path: PathBuf,
         text: &str,
         disk: Option<Stamp>,
+        style: theme::Style,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -402,10 +402,9 @@ impl Editor {
             // shortcut: libnevis 04, the timing runs read NEVIS_BENCH here; the host is to switch them on.
             bench: Bench::from_env(),
             dev_input_done: false,
-            // shortcut: libnevis 04, nevis's settings file read here (and below); the host is to pass `Options`.
-            font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
-            // shortcut: libnevis 03, nevis's `Theme` global (and its observer below); the host is to pass a `Style`.
-            theme: cx.global::<Theme>().clone(),
+            // shortcut: libnevis 04, nevis's settings file read below; the host is to pass `Options`.
+            font_size: style.text_size.into(),
+            theme: style.clone(),
             // A new note is a Markdown note.
             markdown: is_markdown(&path) || path.as_os_str().is_empty(),
             live: nevis_core::settings::get().live_preview,
@@ -418,7 +417,7 @@ impl Editor {
             kept_mine: false,
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
-            find: find::FindState::new(cx),
+            find: find::FindState::new(&style, cx),
             spell: spelling::SpellState::new(),
             complete: complete::CompleteState::default(),
             window_folder: None,
@@ -436,13 +435,6 @@ impl Editor {
             _settings_changed: cx.observe_global::<crate::prefs::Current>(Self::follow_settings),
             centered: nevis_core::settings::get().centered,
             autosave_due: None,
-            _theme_changed: cx.observe_global::<Theme>(|editor, cx| {
-                editor.theme = cx.global::<Theme>().clone();
-                // The fonts may have changed with it, and the drawings' colours.
-                editor.heights.fill(None);
-                editor.forget_drawings();
-                cx.notify();
-            }),
             path,
         };
         editor.watch(window, cx);
@@ -791,7 +783,7 @@ impl Editor {
     fn shape_inner(&self, ix: usize, width: Pixels, window: &Window) -> Shaped {
         let text = self.line_text(ix);
         let first = self.rope.line_to_char(ix);
-        let row = px((self.font_size * LINE_HEIGHT).round());
+        let row = px((self.font_size * self.theme.line_height).round());
         // In a block drawn whole, its first line holds the drawing and the others nothing.
         let block = self.styled.as_ref().and_then(|styled| {
             let (range, block) = styled.block_at(first)?.clone();
@@ -823,7 +815,7 @@ impl Editor {
         } else if view.fence && !self.numbered() {
             px(1.)
         } else {
-            px((self.font_size * scale * LINE_HEIGHT).round())
+            px((self.font_size * scale * self.theme.line_height).round())
         };
         // The IME's text being composed is underlined.
         let marked = self.marked.as_ref().and_then(|m| {
@@ -1449,12 +1441,24 @@ impl Editor {
         crate::prefs::change(|s| s.line_numbers = on, cx);
     }
 
+    /// Draws in `style` from now on (the host's theme changed).
+    pub fn set_style(&mut self, style: theme::Style, cx: &mut Context<Self>) {
+        if style == self.theme {
+            return;
+        }
+        self.find.set_style(&style, cx);
+        self.font_size = style.text_size.into();
+        self.theme = style;
+        // The fonts and sizes may have changed with it, and the drawings' colours.
+        self.heights.fill(None);
+        self.forget_drawings();
+        cx.notify();
+    }
+
     /// The settings changed (in Settings, or a shortcut in any window): this note follows.
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
         let now = cx.global::<crate::prefs::Current>().0;
-        let font_size = now.text_size as f32 * 4. / 3.;
-        if font_size != self.font_size || now.centered != self.centered {
-            self.font_size = font_size;
+        if now.centered != self.centered {
             self.centered = now.centered;
             self.heights.fill(None);
         }
@@ -1506,7 +1510,7 @@ impl Editor {
     }
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let dy = e.delta.pixel_delta(px(self.font_size * LINE_HEIGHT)).y;
+        let dy = e.delta.pixel_delta(px(self.font_size * self.theme.line_height)).y;
         self.pending_scroll -= dy;
         cx.notify();
     }
@@ -2110,7 +2114,7 @@ impl Editor {
     /// Page Up/Down: scrolls a page (less a row) and takes the caret along, at the same place on
     /// screen.
     fn page(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
-        let row = px(self.font_size * LINE_HEIGHT);
+        let row = px(self.font_size * self.theme.line_height);
         let page = (self.view_height - row).max(row);
         if !select && self.read_scroll(if down { page / row } else { -page / row }, cx) {
             return;
@@ -2467,7 +2471,7 @@ impl Editor {
 /// kinds overlap, the later one's look wins, as tag priority does there): Persian in
 /// Vazirmatn (named per run, so bold stays bold), the rest in the text font, code in the code
 /// font (all of a file that isn't Markdown); the IME's `marked` range underlined.
-pub fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdown: bool) -> Vec<TextRun> {
+pub fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &theme::Style, markdown: bool) -> Vec<TextRun> {
     let c = &theme.colors;
     let mut out = Vec::new();
     let mut at = 0;
@@ -2558,7 +2562,7 @@ pub fn runs_for(view: &View, marked: Option<Range<usize>>, theme: &Theme, markdo
 /// on each row: highlights' (GTK nevis's tag background), and the rounded chips behind inline
 /// code and #tags (as its `chips`). Drawn here rather than by GPUI's text runs, which go
 /// wrong in right-to-left text.
-fn chips(view: &View, lines: &Lines, origin: Point<Pixels>, theme: &Theme) -> Vec<PaintQuad> {
+fn chips(view: &View, lines: &Lines, origin: Point<Pixels>, theme: &theme::Style) -> Vec<PaintQuad> {
     let c = &theme.colors;
     let mut out = Vec::new();
     let kinds = [

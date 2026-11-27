@@ -138,7 +138,7 @@ impl Editor {
     /// 0), as in GTK nevis's, which has no caret to move: true if so.
     pub(super) fn read_scroll(&mut self, rows: f32, cx: &mut Context<Self>) -> bool {
         if self.reading.on {
-            self.pending_scroll += px(self.font_size * super::LINE_HEIGHT) * rows;
+            self.pending_scroll += px(self.font_size * self.theme.line_height) * rows;
             cx.notify();
         }
         self.reading.on
@@ -352,9 +352,10 @@ impl Editor {
     /// The rendered half of a side by side view of this note, at the same place.
     pub fn new_mirror(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
         let (path, text, disk) = (self.path.clone(), self.rope.to_string(), self.disk);
+        let style = self.theme.clone();
         let (version, top, folder) = (self.version, (self.top_line, self.top_offset), self.reading.window_folder.clone());
         cx.new(|cx| {
-            let mut mirror = Editor::new(path, &text, disk, window, cx);
+            let mut mirror = Editor::new(path, &text, disk, style, window, cx);
             // The source follows the file; this follows the source.
             mirror._watch = None;
             mirror.reading.on = true;

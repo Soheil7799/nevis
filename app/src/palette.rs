@@ -62,7 +62,7 @@ impl Picker {
         pick: Pick,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| Field::new(name, placeholder, cx));
+        let field = cx.new(|cx| Field::new(name, placeholder, crate::theme::style(cx), cx));
         let typed = cx.subscribe(&field, |picker, _, _: &field::Changed, cx| picker.refilter(None, cx));
         let mut picker = Picker {
             title,

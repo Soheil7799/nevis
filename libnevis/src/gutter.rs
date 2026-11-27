@@ -5,7 +5,7 @@
 use gpui::{Pixels, Point, ShapedLine, SharedString, TextRun, Window, point, px};
 
 use crate::fonts;
-use crate::theme::{Theme, hsla};
+use crate::theme::{Style, hsla};
 
 /// Space between the numbers and the text.
 const GAP: Pixels = px(16.);
@@ -46,7 +46,7 @@ pub fn number(
     text_left: Pixels,
     top: Pixels,
     font: (&SharedString, Pixels),
-    theme: &Theme,
+    theme: &Style,
     window: &Window,
 ) -> (ShapedLine, Point<Pixels>) {
     let (family, font_size) = font;

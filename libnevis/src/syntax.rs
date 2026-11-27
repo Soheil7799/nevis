@@ -24,7 +24,7 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 
 use crate::editor::Editor;
 use crate::fonts;
-use crate::theme::{Theme, hsla};
+use crate::theme::{Style, hsla};
 
 /// What a piece of code is, as far as its colour goes (GtkSourceView's `def:` styles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,7 +453,7 @@ pub fn runs(
     text: &str,
     tokens: &[(usize, Token)],
     marked: Option<Range<usize>>,
-    theme: &Theme,
+    theme: &Style,
 ) -> Vec<TextRun> {
     let boundary = |mut at: usize| {
         at = at.min(text.len());
@@ -715,13 +715,7 @@ mod tests {
     #[test]
     fn stale_tokens_fit_the_new_text() {
         // Adwaita's dark palette: what nevis's theme is with no settings and no GTK colours.
-        let palette = nevis_core::palettes::built_in().into_iter().find(|p| p.id == "adwaita-dark").unwrap();
-        let theme = Theme {
-            colors: nevis_core::palettes::Colors::from(&palette),
-            palette,
-            body: crate::theme::DEFAULT_BODY.into(),
-            mono: crate::theme::DEFAULT_MONO.into(),
-        };
+        let theme = Style::default();
         // Tokens of "ab": a two-byte Persian letter now sits where the cut was.
         let runs = runs(
             "aسb",

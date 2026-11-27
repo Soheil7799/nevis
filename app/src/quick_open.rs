@@ -117,7 +117,7 @@ impl EventEmitter<Event> for QuickOpen {}
 impl QuickOpen {
     /// The switcher on the files under `root`, its field focused.
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Field::new("Go to file", "Go to file", cx));
+        let field = cx.new(|cx| Field::new("Go to file", "Go to file", crate::theme::style(cx), cx));
         let typed = cx.subscribe(&field, |this, _, _: &field::Changed, cx| this.refresh(cx));
         window.focus(&field.focus_handle(cx), cx);
         let vault = vault::root_of(&root, Some(&root));

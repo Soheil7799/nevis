@@ -18,7 +18,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::lines::Lines;
-use crate::theme::{Theme, hsla};
+use crate::theme::{self, hsla};
 use crate::{bidi, fonts};
 
 actions!(
@@ -76,12 +76,13 @@ pub struct Field {
     /// The text as last laid out, and its top-left corner on screen.
     laid: Option<(Lines, Point<Pixels>)>,
     selecting: bool,
+    style: theme::Style,
 }
 
 impl EventEmitter<Changed> for Field {}
 
 impl Field {
-    pub fn new(label: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(label: &str, placeholder: &str, style: theme::Style, cx: &mut Context<Self>) -> Self {
         Field {
             focus: cx.focus_handle(),
             label: SharedString::from(label.to_owned()),
@@ -92,6 +93,15 @@ impl Field {
             marked: None,
             laid: None,
             selecting: false,
+            style,
+        }
+    }
+
+    /// Draws in `style` from now on.
+    pub fn set_style(&mut self, style: theme::Style, cx: &mut Context<Self>) {
+        if style != self.style {
+            self.style = style;
+            cx.notify();
         }
     }
 
@@ -268,11 +278,11 @@ impl Field {
         self.offset_to_utf16(r.start)..self.offset_to_utf16(r.end)
     }
 
-    fn runs(&self, text: &str, color: gpui::Hsla, theme: &Theme) -> Vec<TextRun> {
+    fn runs(&self, text: &str, color: gpui::Hsla) -> Vec<TextRun> {
         let mut at = 0;
         let mut out = Vec::new();
         for (len, persian) in fonts::by_script(text) {
-            let family = if persian { fonts::PERSIAN.into() } else { theme.body.clone() };
+            let family = if persian { fonts::PERSIAN.into() } else { self.style.body.clone() };
             let run = TextRun {
                 len,
                 font: fonts::font(family, FontWeight::NORMAL),
@@ -306,8 +316,7 @@ impl Focusable for Field {
 
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // shortcut: libnevis 03, nevis's `Theme` global (and in `paint` below).
-        let c = &cx.global::<Theme>().colors;
+        let c = &self.style.colors;
         div()
             .id(ElementId::Name(self.label.clone()))
             .role(gpui::Role::TextInput)
@@ -396,17 +405,16 @@ impl Element for FieldElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Painted {
-        let theme = cx.global::<Theme>().clone();
         let line_height = window.line_height();
         let font_size = text_size(window);
         self.field.update(cx, |field, _| {
-            let c = &theme.colors;
+            let c = &field.style.colors.clone();
             let (shown, color) = if field.text.is_empty() {
                 (field.placeholder.to_string(), hsla(c.dim))
             } else {
                 (field.text.clone(), hsla(c.text))
             };
-            let runs = field.runs(&shown, color, &theme);
+            let runs = field.runs(&shown, color);
             let line = window
                 .text_system()
                 .shape_text(shown.clone().into(), font_size, &runs, None, None)

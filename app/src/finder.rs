@@ -47,7 +47,12 @@ pub fn step(selected: usize, count: usize, by: isize) -> usize {
 }
 
 // The completion popup draws its rows the same way, so these are libnevis's.
-pub use libnevis::{fonts::text, theme::muted};
+pub use crate::theme::muted;
+
+/// `text` in `color` and the text font (Persian in Vazirmatn), with `mark`'s bytes on its background.
+pub fn text(text: impl Into<SharedString>, color: gpui::Hsla, mark: Option<(std::ops::Range<usize>, gpui::Hsla)>, cx: &App) -> gpui::StyledText {
+    libnevis::fonts::text(text, color, mark, &cx.global::<Theme>().body)
+}
 
 /// A list row: the chosen one tinted in the accent, the others on hover.
 pub fn row(

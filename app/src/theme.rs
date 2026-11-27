@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, AsyncApp, Global, Task, WindowAppearance};
+use gpui::{App, AsyncApp, Global, Hsla, SharedString, Task, WindowAppearance, px};
 use nevis_core::color::Rgb;
 use nevis_core::gtkcolors::Named;
 use nevis_core::palettes::{self, Colors, Palette};
@@ -20,8 +20,45 @@ use notify::Watcher;
 /// The palette that follows the GTK theme.
 pub const SYSTEM: &str = "system";
 
-// The type is libnevis's, so the editor reads it; this module sets it and follows its files.
-pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, Theme, hsla};
+pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, hsla};
+use libnevis::Style;
+
+/// The page panel's corners (GTK nevis's `.nevis-island`), which the find bar's top follows.
+pub const PAGE_RADIUS: f32 = 12.;
+
+/// The colours and fonts in use (a global, set at start and on every change). The editors get
+/// theirs as a `libnevis::Style` (`style`), pushed to them on every change (`tabs.rs`).
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub palette: Palette,
+    pub colors: Colors,
+    pub body: SharedString,
+    pub mono: SharedString,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    /// Whether `other` draws differently (Colors follows from the palette).
+    pub fn same_as(&self, other: &Theme) -> bool {
+        self.palette == other.palette && self.body == other.body && self.mono == other.mono
+    }
+}
+
+/// The editor's look: the theme's, at the settings' text size (points, at 96 dpi as GTK's).
+pub fn style(cx: &App) -> Style {
+    let theme = cx.global::<Theme>();
+    let points = cx.try_global::<crate::prefs::Current>().map_or(nevis_core::settings::DEFAULT_TEXT_SIZE, |c| c.0.text_size);
+    Style::from_palette(&theme.palette)
+        .with_fonts(theme.body.clone(), theme.mono.clone())
+        .with_text_size(px(points as f32 * 4. / 3.))
+        .with_radius(px(PAGE_RADIUS))
+}
+
+/// The dimmed text colour of the popups (the tab bar's).
+pub fn muted(cx: &App) -> Hsla {
+    libnevis::theme::muted(&cx.global::<Theme>().colors)
+}
 
 /// `$XDG_CONFIG_HOME`, by default `~/.config`, as GLib's user config folder (and
 /// `nevis_core::settings`). Test runs set `XDG_CONFIG_HOME`, as with GTK nevis.
