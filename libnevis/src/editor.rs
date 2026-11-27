@@ -27,7 +27,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style,
+    Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Subscription,
     Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div,
     fill, point, prelude::*, px, relative, size,
 };
@@ -55,6 +55,7 @@ mod complete;
 mod find;
 mod reading;
 mod spelling;
+pub use spelling::add_word;
 
 actions!(
     editor,
@@ -243,8 +244,28 @@ enum Picture {
     Failed,
 }
 
-/// What the editor asks of the window around it (`tabs.rs`).
+/// What the editor asks of the window around it (`tabs.rs`). The editor never opens URLs or
+/// other files, picks paths or writes settings itself: it sends one of these and the host acts.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
+    /// The text changed (typing, undo, a reload from disk).
+    Edited,
+    /// The text now differs from its file (`true`), or matches it again (`false`).
+    DirtyChanged(bool),
+    /// Ctrl+S: the host saves (nevis-editor calls `save_now`, which writes the file safely).
+    SaveRequested,
+    /// Save As (or Save of a note with no file yet): the host picks a path, starting in `dir`
+    /// with `name` suggested, and hands it to `save_as_to`.
+    SaveAsRequested { dir: PathBuf, name: String },
+    /// A web address (it has a scheme) was clicked: the host opens it, if it wants to.
+    OpenUrl(String),
+    /// The editor lost focus.
+    FocusOut,
+    /// Add to Dictionary: the host adds `word` to the personal word list of `language`, in
+    /// `options().personal_dictionary_dir()` (`add_word` does it as GTK nevis did). Sent only
+    /// when the options name that folder.
+    AddWord { language: String, word: String },
     /// Follow a link to a note or file (its path part, decoded: `Plans`, `Trips/Sicily.md`),
     /// found through the folder (`tabs.rs`): in a tab of its own when `new_tab`.
     Link { target: String, heading: Option<String>, new_tab: bool },
@@ -259,12 +280,10 @@ pub enum Event {
     /// The rendered half of a side-by-side view: this checkbox (its "[ ]"'s bytes) clicked, to
     /// tick in the source.
     Tick(Range<usize>),
-    /// The rendered half of a side-by-side view: Ctrl+S there saves the source.
-    Save,
     /// The view scrolled (a rendered half beside it follows).
     Scrolled,
     /// The tab may close now (its unsaved changes were saved or let go).
-    Close,
+    CloseRequested,
     /// The user changed this editor's options from its own menus or keys (line numbers, spell
     /// checking, the spelling language): `options()` has them. A host that shares options
     /// keeps them and passes them on.
@@ -360,6 +379,11 @@ pub struct Editor {
     centered: bool,
     /// With autosave on: the save waiting for typing to stop, and the text's version it is for.
     autosave_due: Option<(u64, Task<()>)>,
+    /// The text's version and whether it was unsaved, as last told (`Event::Edited`,
+    /// `Event::DirtyChanged`).
+    told: (u64, bool),
+    /// Tells the host of edits and of focus leaving (`tell`, `Event::FocusOut`).
+    _events: [Subscription; 2],
 }
 
 fn is_markdown(path: &std::path::Path) -> bool {
@@ -382,8 +406,9 @@ impl Editor {
     ) -> Self {
         let rope = Rope::from_str(text);
         let lines = rope.len_lines();
+        let focus = cx.focus_handle();
         let mut editor = Editor {
-            focus: cx.focus_handle(),
+            focus: focus.clone(),
             rope,
             sel: 0..0,
             reversed: false,
@@ -437,6 +462,12 @@ impl Editor {
             centered: options.centered(),
             options,
             autosave_due: None,
+            told: (0, false),
+            // Every change notifies: compared there, so no edit path can forget to tell.
+            _events: [
+                cx.observe_self(Self::tell),
+                cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(Event::FocusOut)),
+            ],
             path,
         };
         editor.watch(window, cx);
@@ -1410,6 +1441,18 @@ impl Editor {
         cx.emit(Event::OptionsChanged);
     }
 
+    /// After every notify: tells the host if the text changed, or became saved or unsaved.
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        let now = (self.version, self.history.is_modified());
+        if now.0 != self.told.0 {
+            cx.emit(Event::Edited);
+        }
+        if now.1 != self.told.1 {
+            cx.emit(Event::DirtyChanged(now.1));
+        }
+        self.told = now;
+    }
+
     /// Draws in `style` from now on (the host's theme changed).
     pub fn set_style(&mut self, style: theme::Style, cx: &mut Context<Self>) {
         if style == self.theme {
@@ -1575,7 +1618,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.asking = true;
-        // shortcut: libnevis 05, asks through the host's prompt builder; the host is to get an `Event`.
+        // The host's own dialog: `window.prompt` shows what the host's prompt builder draws.
         let answer = window.prompt(level, message, Some(detail), answers, cx);
         cx.spawn_in(window, async move |this, cx| {
             let choice = answer.await.ok();
@@ -1593,16 +1636,16 @@ impl Editor {
         .detach();
     }
 
-    fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows `message` and `detail` in the host's dialog (and on stderr); the editor has the focus
+    /// again once it is closed.
+    pub fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
         eprintln!("nevis-gpui: {message}: {detail}");
         self.ask(PromptLevel::Critical, (message, detail), &["OK"], |_, _, _, _| {}, window, cx);
     }
 
-    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading.mirror {
-            return cx.emit(Event::Save);
-        }
-        self.write(false, window, cx);
+    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        // The host decides (nevis-editor calls `save_now`); from a rendered half, for its source.
+        cx.emit(Event::SaveRequested);
     }
 
     /// Saves to the file; true if saved. Asks first if another program changed the file since
@@ -1663,7 +1706,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_as(&mut self, _: &SaveAs, _: &mut Window, cx: &mut Context<Self>) {
         // The rendered half of a side-by-side view: the source is saved under a new name.
         if self.reading.mirror {
             return;
@@ -1673,40 +1716,27 @@ impl Editor {
             .parent()
             .filter(|d| d.is_dir())
             .map_or_else(|| PathBuf::from("."), |d| d.to_owned());
-        // shortcut: libnevis 05, Save As picks a path itself; the host is to get `SaveRequested`.
-        let picked = cx.prompt_for_new_path(&dir, Some(&self.display_name()));
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = match picked.await {
-                Ok(Ok(Some(path))) => Ok(path),
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(err)) => Err(err.to_string()),
-            };
-            let done = this.update_in(cx, |editor, window, cx| match picked {
-                Ok(path) => {
-                    // The dialog already asked before replacing a file. Written first: if that
-                    // fails, the tab stays on its old file and no attachment moves.
-                    if editor.save_to(&path, window, cx).is_none() {
-                        return;
-                    }
-                    let first = editor.path.as_os_str().is_empty();
-                    editor.moved_to(path, window, cx);
-                    editor.saved(cx);
-                    if first {
-                        // Pasted images move beside the note now it has a folder; their links
-                        // follow, saved again.
-                        editor.settle_attachments(window, cx);
-                        if editor.is_modified() {
-                            editor.write(true, window, cx);
-                        }
-                    }
-                }
-                Err(err) => editor.alert("No file dialog", &err, window, cx),
-            });
-            if let Err(err) = done {
-                eprintln!("nevis-gpui: no editor for the new name: {err}");
+        cx.emit(Event::SaveAsRequested { dir, name: self.display_name() });
+    }
+
+    /// Saves to `path`, the host's answer to `Event::SaveAsRequested` (its dialog already asked
+    /// before replacing a file); the tab follows the file there.
+    pub fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Written first: if that fails, the tab stays on its old file and no attachment moves.
+        if self.save_to(&path, window, cx).is_none() {
+            return;
+        }
+        let first = self.path.as_os_str().is_empty();
+        self.moved_to(path, window, cx);
+        self.saved(cx);
+        if first {
+            // Pasted images move beside the note now it has a folder; their links follow, saved
+            // again.
+            self.settle_attachments(window, cx);
+            if self.is_modified() {
+                self.write(true, window, cx);
             }
-        })
-        .detach();
+        }
     }
 
     /// The file was renamed or moved to `path` (from the sidebar): the tab follows it, unsaved
@@ -1729,7 +1759,7 @@ impl Editor {
     /// Before the tab closes: true if it may close now; otherwise asks about the unsaved
     /// changes and sends `Event::Close` once they are saved or let go.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.unless_unsaved(|_, _, cx| cx.emit(Event::Close), window, cx)
+        self.unless_unsaved(|_, _, cx| cx.emit(Event::CloseRequested), window, cx)
     }
 
     /// True if nothing is unsaved; otherwise asks to save, and runs `then` once the changes are
@@ -1777,7 +1807,7 @@ impl Editor {
             .map(|_| at)
     }
 
-    /// Follows the link at byte `at`: web addresses in the browser, a heading of this note
+    /// Follows the link at byte `at`: web addresses through the host, a heading of this note
     /// there, other notes and files through the window (a new tab with `new_tab`: Ctrl+click);
     /// a #tag there is searched for in the folder.
     fn follow(&mut self, at: usize, new_tab: bool, cx: &mut Context<Self>) {
@@ -1790,8 +1820,7 @@ impl Editor {
             return;
         };
         if links::has_scheme(&url) {
-            // shortcut: libnevis 05, opens the URL itself; the host is to get `OpenLink`.
-            return cx.open_url(&url);
+            return cx.emit(Event::OpenUrl(url));
         }
         let target = links::split(&url);
         if target.path.is_empty() {

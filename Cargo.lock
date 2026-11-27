@@ -2943,6 +2943,7 @@ version = "0.3.0"
 dependencies = [
  "futures",
  "gpui",
+ "gpui_platform",
  "gpui_wgpu",
  "libc",
  "nevis-core",

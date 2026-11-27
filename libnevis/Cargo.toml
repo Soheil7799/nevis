@@ -33,3 +33,5 @@ spellbook = "0.4"
 
 [dev-dependencies]
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }
+# The headless platform the events test opens its window on (tests/events.rs).
+gpui_platform = { path = "../vendor/zed/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }

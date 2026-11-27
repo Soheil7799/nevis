@@ -562,10 +562,10 @@ impl Editor {
                 let Some((_, word)) = menu.word else { return };
                 if item == Item::Add
                     && let Some(d) = &self.spell.dictionaries
-                    && let Some(dir) = self.options.personal_dictionary_dir()
-                    && let Err(err) = add_word(dir, d.language_of(&word), &word)
+                    && self.options.personal_dictionary_dir().is_some()
                 {
-                    self.alert("The word wasn't added to the dictionary", &err, window, cx);
+                    let language = d.language_of(&word).to_owned();
+                    cx.emit(Event::AddWord { language, word: word.clone() });
                 }
                 let mut known = (*self.spell.known).clone();
                 known.insert(word);
@@ -839,7 +839,9 @@ fn personal_file(dir: &Path, language: &str) -> PathBuf {
     dir.join(format!("{language}.dic"))
 }
 
-fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), String> {
+/// Adds `word` to the personal word list for `language` in `dir` (`Options`'
+/// `personal_dictionary_dir`), for the host to call on `Event::AddWord`.
+pub fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), String> {
     use std::io::Write;
     let path = personal_file(dir, language);
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());

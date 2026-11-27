@@ -90,10 +90,7 @@ impl Tabs {
                 let task = task.clone();
                 source.update(cx, |e, cx| e.tick_from_mirror(task, version, window, cx));
             }
-            editor::Event::Save => {
-                source.update(cx, |e, cx| e.save_now(window, cx));
-            }
-            editor::Event::Scrolled | editor::Event::Close => {}
+            editor::Event::Scrolled | editor::Event::CloseRequested => {}
             // Links, tags and notes: as from the source.
             event => self.editor_event(source, event, window, cx),
         }
@@ -117,13 +114,49 @@ impl Tabs {
                 let how = if *new_tab { How::NewTab } else { How::Replace };
                 self.open(path.clone(), None, how, window, cx);
             }
-            editor::Event::Close => self.remove(editor.entity_id(), window, cx),
+            editor::Event::CloseRequested => self.remove(editor.entity_id(), window, cx),
             editor::Event::Scrolled => self.follow_scroll(editor, cx),
+            editor::Event::SaveRequested => {
+                editor.update(cx, |e, cx| e.save_now(window, cx));
+            }
+            editor::Event::SaveAsRequested { dir, name } => self.save_as(editor, dir, name, window, cx),
+            // Only a link the user clicked: the editor sends nothing else.
+            editor::Event::OpenUrl(url) => cx.open_url(url),
             // Kept by `prefs::init`, for every editor.
             editor::Event::OptionsChanged => {}
-            // From a rendered half only.
-            editor::Event::EditAt(_) | editor::Event::Tick(_) | editor::Event::Save => {}
+            editor::Event::AddWord { language, word } => {
+                let dir = editor.read(cx).options().personal_dictionary_dir().map(Path::to_owned);
+                if let Some(dir) = dir
+                    && let Err(err) = editor::add_word(&dir, language, word)
+                {
+                    let alert = "The word wasn't added to the dictionary";
+                    editor.update(cx, |e, cx| e.alert(alert, &err, window, cx));
+                }
+            }
+            // From a rendered half only; the rest the tab follows by observing the editor.
+            _ => {}
         }
+    }
+
+    /// Save As: the path picked in the file dialog, then saved there by the editor.
+    fn save_as(&mut self, editor: &Entity<Editor>, dir: &Path, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_new_path(dir, Some(name));
+        let editor = editor.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let picked = match picked.await {
+                Ok(Ok(Some(path))) => Ok(path),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => Err(err.to_string()),
+            };
+            let done = editor.update_in(cx, |editor, window, cx| match picked {
+                Ok(path) => editor.save_as_to(path, window, cx),
+                Err(err) => editor.alert("No file dialog", &err, window, cx),
+            });
+            if let Err(err) = done {
+                eprintln!("nevis-gpui: no editor for the new name: {err}");
+            }
+        })
+        .detach();
     }
 
     /// The source scrolled: its rendered half shows the same paragraph at the top.
