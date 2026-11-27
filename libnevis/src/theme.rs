@@ -7,7 +7,9 @@ use gpui::{Hsla, Pixels, Rgba, SharedString, px};
 use nevis_core::color::Rgb;
 use nevis_core::palettes::{self, Colors, Palette};
 
+/// The text font unless the host names one.
 pub const DEFAULT_BODY: &str = "Inter";
+/// The code font unless the host names one.
 pub const DEFAULT_MONO: &str = "JetBrains Mono";
 
 /// How the editor looks: its colours, fonts, text size and the corners of the page it sits on.

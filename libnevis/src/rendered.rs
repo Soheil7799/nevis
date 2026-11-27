@@ -29,11 +29,14 @@ type Line = (Rc<WrappedLine>, Point<Pixels>, Pixels, Option<PathBuf>);
 pub struct Backlinks {
     /// Its lines, top to bottom.
     lines: Vec<Line>,
+    /// Their height.
     pub height: Pixels,
+    /// Their width.
     pub width: Pixels,
 }
 
 impl Backlinks {
+    /// The list for `found`, laid out to `width`.
     pub fn new(found: &[Linked], width: Pixels, font_size: Pixels, theme: &Style, window: &Window) -> Backlinks {
         let c = &theme.colors;
         let small = font_size * 0.9;

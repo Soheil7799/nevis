@@ -226,6 +226,26 @@ enum Picture {
 
 /// What the editor asks of the window around it (`tabs.rs`). The editor never opens URLs or
 /// other files, picks paths or writes settings itself: it sends one of these and the host acts.
+///
+/// ```
+/// use gpui::{Context, Entity, Window};
+/// use libnevis::editor::{Editor, Event};
+///
+/// struct Host;
+///
+/// impl Host {
+///     // Subscribed with `cx.subscribe_in(&editor, window, Host::on_event)`.
+///     fn on_event(&mut self, editor: &Entity<Editor>, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
+///         match event {
+///             Event::SaveRequested => {
+///                 editor.update(cx, |editor, cx| editor.save_now(window, cx));
+///             }
+///             Event::OpenUrl(url) => println!("the host opens {url}, if it wants to"),
+///             _ => {}
+///         }
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Event {
@@ -237,7 +257,12 @@ pub enum Event {
     SaveRequested,
     /// Save As (or Save of a note with no file yet): the host picks a path, starting in `dir`
     /// with `name` suggested, and hands it to `save_as_to`.
-    SaveAsRequested { dir: PathBuf, name: String },
+    SaveAsRequested {
+        /// The folder the dialog starts in.
+        dir: PathBuf,
+        /// The file name suggested.
+        name: String,
+    },
     /// A web address (it has a scheme) was clicked: the host opens it, if it wants to.
     OpenUrl(String),
     /// The editor lost focus.
@@ -245,15 +270,32 @@ pub enum Event {
     /// Add to Dictionary: the host adds `word` to the personal word list of `language`, in
     /// `options().personal_dictionary_dir()` (`add_word` does it as GTK nevis did). Sent only
     /// when the options name that folder.
-    AddWord { language: String, word: String },
+    AddWord {
+        /// The dictionary's name (`en_GB`).
+        language: String,
+        /// The word to add.
+        word: String,
+    },
     /// Follow a link to a note or file (its path part, decoded: `Plans`, `Trips/Sicily.md`),
     /// found through the folder (`tabs.rs`): in a tab of its own when `new_tab`.
-    Link { target: String, heading: Option<String>, new_tab: bool },
+    Link {
+        /// The link's path part, decoded.
+        target: String,
+        /// The heading after `#`, if any.
+        heading: Option<String>,
+        /// Ctrl+click: in a tab of its own.
+        new_tab: bool,
+    },
     /// A #tag was clicked: search the folder for it.
     Tag(String),
     /// Open this file (a note linking here, under the rendered one): in a tab of its own when
     /// `new_tab`.
-    Open { path: PathBuf, new_tab: bool },
+    Open {
+        /// The file.
+        path: PathBuf,
+        /// Ctrl+click: in a tab of its own.
+        new_tab: bool,
+    },
     /// The rendered half of a side-by-side view, double-clicked here (a byte of its text, the
     /// source's too): the source to edit there.
     EditAt(usize),
@@ -272,11 +314,31 @@ pub enum Event {
 
 impl EventEmitter<Event> for Editor {}
 
+/// The editor: one note's text, drawn and edited. Hosted as an `Entity<Editor>` (`Render`,
+/// `Focusable`, `EventEmitter<Event>`), in a window the host opens:
+///
+/// ```no_run
+/// use std::path::PathBuf;
+/// use gpui::{App, AppContext, WindowOptions};
+/// use libnevis::editor::Editor;
+/// use libnevis::{Options, Style};
+///
+/// fn open(cx: &mut App) {
+///     let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+///         cx.new(|cx| Editor::new(PathBuf::new(), "# A new note", None, Style::default(), Options::default(), window, cx))
+///     });
+///     if let Err(err) = opened {
+///         eprintln!("no window: {err}");
+///     }
+/// }
+/// ```
 pub struct Editor {
     focus: FocusHandle,
+    /// The text.
     pub rope: Rope,
     /// Empty for a note not saved yet (no file).
     path: PathBuf,
+    /// The selection, in bytes (empty: the caret).
     pub sel: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -306,6 +368,7 @@ pub struct Editor {
     selecting: bool,
     /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
     drag: (usize, Range<usize>),
+    /// The timing run under way, if any (`bench` feature).
     pub bench: Option<Bench>,
     /// The host's options, as last set (`set_options`); the fields below follow them.
     options: Options,
@@ -515,6 +578,12 @@ impl Editor {
         self.top_line
     }
 
+    /// The whole text, as a `String` (`text_now` gives the rope, cheaply).
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// The caret's byte offset.
     pub fn cursor(&self) -> usize {
         if self.reversed {
             self.sel.start

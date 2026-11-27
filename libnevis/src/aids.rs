@@ -17,9 +17,13 @@ const TAB: usize = 4;
 /// `reversed`, else at its end).
 #[derive(Debug, PartialEq)]
 pub struct Change {
+    /// The bytes replaced.
     pub range: Range<usize>,
+    /// What replaces them.
     pub text: String,
+    /// The selection after the edit.
     pub sel: Range<usize>,
+    /// The caret is at `sel`'s start.
     pub reversed: bool,
 }
 

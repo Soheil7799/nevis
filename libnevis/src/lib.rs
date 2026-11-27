@@ -17,6 +17,7 @@
 //! them off the editor still edits text, without that part.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod aids;
 pub mod bench;

@@ -65,10 +65,12 @@ pub(super) enum Target {
 }
 
 impl Editor {
+    /// The rendered view shows, not the source.
     pub fn is_reading(&self) -> bool {
         self.reading.on
     }
 
+    /// The note is Markdown (by its extension; a new note is).
     pub fn is_markdown(&self) -> bool {
         self.markdown
     }

@@ -34,10 +34,12 @@ use nevis_core::{links, tables};
 /// How far a callout's or code block's box reaches past its text, above and below; how far a
 /// panel reaches out into the margins.
 pub const PANEL_PAD: Pixels = px(10.);
+/// How far a panel reaches out into the margins.
 pub const PANEL_OUT: Pixels = px(8.);
 /// Room above and below a drawn block; a table's padding, inside its border, and the space
 /// between its columns and rows (as the rendered view's).
 pub const ABOVE: Pixels = px(4.);
+/// Room below a drawn block.
 pub const BELOW: Pixels = px(10.);
 const CELL_SIDE: Pixels = px(10.);
 const CELL_TOP: Pixels = px(6.);
@@ -78,6 +80,7 @@ pub fn callout_color(kind: &str, theme: &Style) -> Rgb {
 /// Something painted over the text or behind it.
 #[allow(clippy::large_enum_variant, reason = "a frame's worth, made and painted once")]
 pub enum Paint {
+    /// A filled or bordered box.
     Quad(PaintQuad),
     /// A ticked checkbox's tick, inside this square.
     Tick(Bounds<Pixels>, Hsla),
@@ -85,13 +88,16 @@ pub enum Paint {
     Text(ShapedLine, Point<Pixels>, Pixels),
     /// A paragraph wrapped to a width, with its top-left and row height.
     Wrapped(Rc<WrappedLine>, Point<Pixels>, Pixels),
+    /// A formula with its top-left corner.
     Formula(Rc<Formula>, Point<Pixels>),
+    /// A picture, in these bounds.
     Picture(Arc<RenderImage>, Bounds<Pixels>),
     /// A block drawn at this top-left corner, in a column this wide.
     Drawing(Rc<Drawing>, Point<Pixels>, Pixels),
 }
 
 impl Paint {
+    /// Paints it in the current frame.
     pub fn paint(&self, window: &mut Window, cx: &mut App) {
         let done = match self {
             Paint::Quad(quad) => {
@@ -188,6 +194,7 @@ impl Formula {
         }
     }
 
+    /// Its size.
     pub fn size(&self) -> Size<Pixels> {
         let wide = self.rows.iter().map(|(_, w)| *w).fold(px(0.), Pixels::max);
         size(wide, self.row_height * self.rows.len())
@@ -464,7 +471,9 @@ pub enum Drawing {
     Picture(Arc<RenderImage>, Size<Pixels>),
     /// A formula block, centred.
     Math(Formula),
+    /// A table, in this style.
     Table(Table, Style),
+    /// An embedded note, in this style.
     Embed(Embed, Style),
     #[cfg(feature = "diagrams")]
     /// A Mermaid diagram, centred (`diagrams`).
@@ -526,8 +535,11 @@ impl Drawing {
 /// beside the note, else in its vault), an embedded note's text (`Vault::read`), and the
 /// pictures loaded so far.
 pub struct Finder<'a> {
+    /// The file a link's target names.
     pub find: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+    /// An embedded note's text.
     pub read: &'a dyn Fn(&Path) -> Option<String>,
+    /// A picture already loaded.
     pub picture: &'a dyn Fn(&Path) -> Option<Arc<RenderImage>>,
 }
 
@@ -689,11 +701,15 @@ pub fn tick(mark: char, at: usize) -> (Range<usize>, &'static str) {
 
 /// Everything about one paragraph that the marks over it need.
 pub struct Para<'a> {
+    /// Its text as drawn.
     pub view: &'a View,
+    /// Its rows as laid out.
     pub lines: &'a Lines,
     /// Its top-left corner on screen, and the text column's width.
     pub origin: Point<Pixels>,
+    /// The text column's width.
     pub width: Pixels,
+    /// The body text's size.
     pub font_size: Pixels,
 }
 

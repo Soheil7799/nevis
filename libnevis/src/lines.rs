@@ -9,10 +9,15 @@ use gpui::{Bounds, Pixels, Point, TextAlign, WrappedLineLayout, point, px};
 
 use crate::bidi::{self, Row};
 
+/// One hard line, wrapped into rows.
 pub struct Para {
+    /// Its start byte in the text.
     pub start: usize,
+    /// Its length in bytes.
     pub len: usize,
+    /// Left or right, by its first strong letter.
     pub align: TextAlign,
+    /// Its rows, top to bottom.
     pub rows: Vec<Row>,
     /// Where each row starts, from the line's start.
     row_starts: Vec<usize>,
@@ -20,9 +25,13 @@ pub struct Para {
     all: Vec<usize>,
 }
 
+/// A text's hard lines, laid out to a width.
 pub struct Lines {
+    /// Its lines.
     pub paras: Vec<Para>,
+    /// The width wrapped to.
     pub width: Pixels,
+    /// Each row's height.
     pub line_height: Pixels,
 }
 
@@ -38,6 +47,7 @@ pub fn split(text: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
+/// Right for a line whose first strong letter reads right to left, else left.
 pub fn line_align(line: &str) -> TextAlign {
     if bidi::first_strong_rtl(line) {
         TextAlign::Right
@@ -92,6 +102,7 @@ impl Lines {
     }
 
     #[allow(dead_code)] // nevis: kept for the full editor (ticket 04)
+    /// All the rows.
     pub fn row_count(&self) -> usize {
         self.paras.iter().map(|p| p.rows.len()).sum()
     }

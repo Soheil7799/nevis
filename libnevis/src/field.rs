@@ -72,11 +72,13 @@ actions!(
 /// The text changed.
 pub struct Changed;
 
+/// A one-line text field (the find bar's), with its own keys under the `Field` context.
 pub struct Field {
     focus: FocusHandle,
     /// What a screen reader calls it.
     label: SharedString,
     placeholder: SharedString,
+    /// Its text.
     pub text: String,
     sel: Range<usize>,
     reversed: bool,
@@ -90,6 +92,7 @@ pub struct Field {
 impl EventEmitter<Changed> for Field {}
 
 impl Field {
+    /// An empty field: `label` for screen readers, `placeholder` shown while empty.
     pub fn new(label: &str, placeholder: &str, style: theme::Style, cx: &mut Context<Self>) -> Self {
         Field {
             focus: cx.focus_handle(),

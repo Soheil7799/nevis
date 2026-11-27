@@ -14,15 +14,21 @@ use gpui::{LineLayout, Pixels, ShapedGlyph, TextAlign, WrappedLineLayout, px};
 /// and whether it reads right to left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
+    /// The cluster's start byte in the line.
     pub index: usize,
+    /// Its left edge, from the row's left.
     pub left: Pixels,
+    /// Its right edge, from the row's left.
     pub right: Pixels,
+    /// It reads right to left.
     pub rtl: bool,
 }
 
 /// One drawn row of a line: its cells in visual order and its width.
 pub struct Row {
+    /// The row's glyphs, left to right on screen.
     pub cells: Vec<Cell>,
+    /// The row's width.
     pub width: Pixels,
 }
 
@@ -32,6 +38,7 @@ pub fn first_strong_rtl(text: &str) -> bool {
     text.chars().find_map(strong_dir).unwrap_or(false)
 }
 
+/// `Some(true)` for a strong right-to-left letter, `Some(false)` for a strong left-to-right one, `None` for a weak or neutral character.
 pub fn strong_dir(c: char) -> Option<bool> {
     let u = c as u32;
     // Letters only: Persian/Arabic digits (۱۲۳) and punctuation (، ؟) are weak or neutral in bidi.

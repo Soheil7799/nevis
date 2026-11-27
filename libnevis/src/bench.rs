@@ -22,6 +22,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 const KEYS: usize = 300;
 const KEY_EVERY: Duration = Duration::from_millis(33);
 const FRAME_KEYS: usize = 600;
+/// How far one frame of a scroll run scrolls, in pixels.
 pub const SCROLL_STEP: f32 = 50.;
 /// A scroll run stops here even if the end isn't reached.
 const SCROLL_FRAMES: usize = 12_000;
@@ -51,6 +52,7 @@ impl Mode {
     }
 }
 
+/// A timing run under way (`NEVIS_BENCH`, the `bench` feature only).
 pub struct Bench {
     mode: Mode,
     /// Milliseconds between exec (`NEVIS_T0`) and `start`.
@@ -71,6 +73,7 @@ pub struct Bench {
 }
 
 impl Bench {
+    /// The run `NEVIS_BENCH` names; `None` without the `bench` feature or the variable.
     pub fn from_env() -> Option<Self> {
         if !cfg!(feature = "bench") {
             return None;

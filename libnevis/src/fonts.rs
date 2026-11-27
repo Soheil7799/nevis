@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, SharedString, StyledText, TextRun};
 
+/// The font Persian and Arabic text falls back to.
 pub const PERSIAN: &str = "Vazirmatn";
 
 const FILES: &[&[u8]] = &[

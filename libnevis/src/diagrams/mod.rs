@@ -51,12 +51,15 @@ pub fn fit(width: f32, room: f32) -> f32 {
 
 /// Where text goes and how it looks: the theme, the body font's size, the window to shape in.
 pub struct Pen<'a> {
+    /// The colours.
     pub theme: &'a Style,
+    /// The body text's size.
     pub font_size: Pixels,
     window: &'a Window,
 }
 
 impl Pen<'_> {
+    /// The colour `pick` takes from the theme, at `alpha` of its opacity.
     pub fn color(&self, pick: fn(&nevis_core::palettes::Colors) -> Rgb, alpha: f32) -> Hsla {
         let c = pick(&self.theme.colors);
         hsla(Rgb { a: c.a * f64::from(alpha), ..c })
@@ -116,6 +119,7 @@ pub struct Label {
     wrap: Option<Pixels>,
     lines: std::rc::Rc<[WrappedLine]>,
     line_height: Pixels,
+    /// Its size, laid out.
     pub size: Size<Pixels>,
 }
 
@@ -180,19 +184,24 @@ pub fn widest_row(line: &gpui::WrappedLineLayout, text: &str) -> Pixels {
 /// A piece of a path.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
+    /// Starts a new piece here.
     Move(Point<Pixels>),
+    /// A straight line to here.
     Line(Point<Pixels>),
     /// A quadratic curve: its control point, then where it ends.
     Curve(Point<Pixels>, Point<Pixels>),
     /// An elliptical arc with these radii, the short way round clockwise (`sweep`) or not, to.
     Arc(Point<Pixels>, bool, Point<Pixels>),
+    /// Back to the piece's start.
     Close,
 }
 
 /// How a path is drawn: filled, or stroked this wide (dashed 3, 4 or not).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ink {
+    /// Filled.
     Fill,
+    /// Stroked this wide, dashed when `true`.
     Stroke(f32, bool),
 }
 
@@ -213,10 +222,12 @@ pub struct Canvas {
     max: Point<Pixels>,
 }
 
+/// A point from a layout's coordinates.
 pub fn p(x: f64, y: f64) -> Point<Pixels> {
     point(px(x as f32), px(y as f32))
 }
 
+/// Bounds from a layout's rectangle.
 pub fn rect(r: &nevis_core::flowchart::Rect) -> Bounds<Pixels> {
     Bounds::new(p(r.x, r.y), size(px(r.width as f32), px(r.height as f32)))
 }
@@ -233,16 +244,19 @@ impl Canvas {
         self.max = point(self.max.x.max(bounds.right()), self.max.y.max(bounds.bottom()));
     }
 
+    /// A box: its corners' radius, its fill, its border (width and colour).
     pub fn boxed(&mut self, bounds: Bounds<Pixels>, radius: f32, fill: Option<Hsla>, border: Option<(f32, Hsla)>) {
         self.items.push(Item::Box(bounds, px(radius), fill, border.map(|(w, c)| (px(w), c))));
     }
 
+    /// A path, filled or stroked (nothing for no ops).
     pub fn path(&mut self, ops: Vec<Op>, ink: Ink, color: Hsla) {
         if !ops.is_empty() {
             self.items.push(Item::Path(ops, ink, color));
         }
     }
 
+    /// Words with their top-left corner at `top_left`.
     pub fn text(&mut self, label: &Label, top_left: Point<Pixels>) {
         self.items.push(Item::Text(label.clone(), top_left));
     }
@@ -291,6 +305,7 @@ impl Canvas {
 /// A diagram ready to paint: what it draws from its top left corner, and how big it is.
 pub struct Diagram {
     items: Vec<Item>,
+    /// Its size.
     pub size: Size<Pixels>,
 }
 
@@ -357,6 +372,7 @@ pub fn polygon(points: &[Point<Pixels>]) -> Vec<Op> {
     ops
 }
 
+/// The straight distance from `a` to `b`.
 pub fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
     f32::from(a.x - b.x).hypot(f32::from(a.y - b.y))
 }

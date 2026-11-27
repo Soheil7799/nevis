@@ -35,20 +35,32 @@ use crate::theme::{Style, hsla};
 /// What a piece of code is, as far as its colour goes (GtkSourceView's `def:` styles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Token {
+    /// Text with no colour of its own.
     Plain,
+    /// A comment.
     Comment,
+    /// A string.
     String,
     /// Escapes inside strings, operators, built-ins (`def:special-char`, `def:operator`,
     /// `def:builtin`).
     Special,
+    /// A number.
     Number,
+    /// A keyword.
     Keyword,
+    /// A type.
     Type,
+    /// A function's name.
     Function,
+    /// A heading.
     Heading,
+    /// A link.
     Link,
+    /// An added line.
     Added,
+    /// A removed line.
     Removed,
+    /// A changed line.
     Changed,
 }
 
@@ -232,6 +244,7 @@ const AHEAD: usize = 200;
 
 #[cfg(feature = "syntax")]
 impl Highlights {
+    /// Highlighting for the file at `path` (its language from its name), with `line_count` lines.
     pub fn new(path: &Path, line_count: usize, markdown: bool) -> Self {
         let name = path
             .file_name()
@@ -477,16 +490,20 @@ pub struct Highlights;
 
 #[cfg(not(feature = "syntax"))]
 impl Highlights {
+    /// No highlighting, whatever the file.
     pub fn new(_path: &Path, _line_count: usize, _markdown: bool) -> Self {
         Highlights
     }
 
+    /// Nothing to follow.
     pub fn edited(&mut self, _first: usize, _last: usize, _added: usize) {}
 
+    /// Never code: every file is plain text.
     pub fn is_code(&self) -> bool {
         false
     }
 
+    /// No tokens.
     pub fn tokens(&self, _ix: usize) -> Option<&[(usize, Token)]> {
         None
     }

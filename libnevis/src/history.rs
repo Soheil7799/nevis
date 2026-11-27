@@ -11,8 +11,11 @@ use std::ops::Range;
 /// One step: at `start`, `old` became `new`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
+    /// Where the step starts, in bytes.
     pub start: usize,
+    /// The text it replaced.
     pub old: String,
+    /// The text it put there.
     pub new: String,
     /// The selection before the step, put back by undo.
     pub sel_before: Range<usize>,
@@ -21,6 +24,7 @@ pub struct Edit {
 }
 
 #[derive(Default)]
+/// Undo and redo, and whether the text matches its file.
 pub struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,

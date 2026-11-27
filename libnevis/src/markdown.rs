@@ -19,11 +19,15 @@ pub const CLEAR: Kinds = 1 << 31;
 /// quote's side, a code block's box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Panel {
+    /// A callout's box, of this kind.
     Callout(&'static str),
+    /// A bar down a quote's side.
     Quote,
+    /// A code block's box.
     Code,
 }
 
+/// `kinds` includes `kind`.
 pub fn has(kinds: Kinds, kind: Kind) -> bool {
     kinds & (1 << kind as usize) != 0
 }
@@ -40,8 +44,11 @@ pub struct Styling {
     /// `style::pictures`, each line with its pictures), and the panels behind blocks (whatever is
     /// edited): character ranges, sorted by their start.
     pub marks: Vec<(Range<usize>, Mark)>,
+    /// Blocks drawn in place of their lines, by character range.
     pub blocks: Vec<(Range<usize>, Block)>,
+    /// Table rows: each row's range and its cells' ranges.
     pub rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
+    /// The panels behind blocks.
     pub panels: Vec<(Range<usize>, Panel)>,
     /// The lines being edited when `hidden` was worked out.
     pub editing: RangeInclusive<usize>,
@@ -50,6 +57,7 @@ pub struct Styling {
     /// the editor's text is still `version`).
     text: String,
     spans: Spans,
+    /// The editor's text version this was parsed from.
     pub version: u64,
 }
 
@@ -290,6 +298,7 @@ fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
 /// A paragraph's text as drawn, with its source offsets.
 #[derive(Debug, PartialEq)]
 pub struct View {
+    /// The text drawn.
     pub text: String,
     /// (byte length, kinds), covering `text`.
     pub runs: Vec<(usize, Kinds)>,
