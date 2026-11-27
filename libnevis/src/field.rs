@@ -482,7 +482,7 @@ impl Element for FieldElement {
                     .line
                     .paint(bounds.origin, painted.line_height, painted.align, Some(bounds), window, cx)
             {
-                eprintln!("nevis-gpui: paint: {err}");
+                eprintln!("libnevis: paint: {err}");
             }
             if focus.is_focused(window)
                 && let Some(cursor) = painted.cursor.take()

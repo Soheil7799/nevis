@@ -14,7 +14,7 @@ mod window;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext, Global, KeyBinding, WindowHandle, actions, px, size};
-use libnevis::Options;
+use libnevis::{MenuItem, Options};
 use libnevis::editor::{Editor, Event};
 use nevis_core::settings::{self, Settings};
 
@@ -74,6 +74,27 @@ pub fn options(cx: &App) -> Options {
         .with_dictionary_dirs(dictionary_dirs())
         // Enchant's personal word lists, where libspelling added words for GTK nevis.
         .with_personal_dictionary_dir(Some(config_dir().join("enchant")))
+        .with_menu_items(menu_items())
+}
+
+/// The note's right-click menu, as GTK nevis's text menu and its extra items have it: the
+/// editor's commands with the window's own among them.
+/// shortcut: Export, Print and the reading views join once nevis-gpui has them (#11, #19).
+fn menu_items() -> Vec<MenuItem> {
+    let mut items = MenuItem::defaults();
+    // Before Save, in its group.
+    let at = items.iter().position(|i| i.action() == "libnevis::Save").unwrap_or(items.len());
+    items.splice(
+        at..at,
+        [
+            MenuItem::new("New Tab", "tabs::NewTab", 3),
+            MenuItem::new("Open…", "tabs::Open", 3),
+            MenuItem::new("Open Folder…", "tabs::OpenFolder", 3),
+        ],
+    );
+    items.push(MenuItem::new("Keyboard Shortcuts", "commands::ShowHelp", 5));
+    items.push(MenuItem::new("About nevis", "commands::About", 5));
+    items
 }
 
 /// An editor's own change of its options (`Event::OptionsChanged`): kept, and every editor
@@ -240,5 +261,18 @@ pub fn themes_changed(cx: &mut App) {
         && let Err(err) = handle.update(cx, |settings, _, cx| settings.reread(cx))
     {
         eprintln!("nevis-gpui: Settings: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_menu_lists_the_window_commands_among_the_editors() {
+        let labels: Vec<String> = super::menu_items().iter().map(|i| format!("{}:{}", i.group(), i.label())).collect();
+        let wanted = [
+            "2:Cut", "2:Copy", "2:Paste", "2:Select All", "2:Make Link", "3:New Tab", "3:Open…", "3:Open Folder…", "3:Save",
+            "3:Save As…", "4:Find…", "5:Keyboard Shortcuts", "5:About nevis",
+        ];
+        assert_eq!(labels, wanted);
     }
 }

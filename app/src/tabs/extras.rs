@@ -217,7 +217,7 @@ fn relink_file(
     on_disk: &Path,
     edit: &dyn Fn(&str) -> Option<String>,
     open: impl FnOnce(&Path) -> bool,
-) -> std::io::Result<()> {
+) -> Result<(), libnevis::Error> {
     if open(on_disk) {
         return Ok(());
     }

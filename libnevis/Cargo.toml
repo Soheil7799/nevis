@@ -6,6 +6,19 @@ description = "nevis's GPUI editor, as a library (nevis-editor hosts it)"
 license = "MIT"
 
 [features]
+# Additive, all on by default. With any one off the editor still edits text, plainer, and
+# that feature's crates are not built.
+default = ["preview", "diagrams", "spell", "syntax", "vault"]
+# Live Preview's drawing: blocks, pictures, embeds and the rendered view.
+preview = ["dep:pulldown-cmark"]
+# Mermaid diagrams, drawn in Live Preview.
+diagrams = ["preview"]
+# Spell checking with Hunspell dictionaries, and its menu items.
+spell = ["dep:spellbook"]
+# Code colours.
+syntax = ["dep:syntect", "dep:two-face"]
+# `Editor::set_vault`: completion, links and backlinks through the host's `Vault`.
+vault = []
 # The timing runs of NEVIS_BENCH (src/bench.rs); without it they are off.
 bench = []
 
@@ -18,18 +31,20 @@ nevis-core = { path = "../core" }
 # Follows the note's file on disk (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"
-# Moving files without replacing one (file.rs) and the local time (clock.rs).
-libc = "0.2"
+# Moving files without replacing one (file.rs): renameat2 with no unsafe code here.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# The local time (clock.rs); GPUI builds it already.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The find bar (Unicode word boundaries and case folding).
 regex = "1"
 # Live Preview's pictures and embeds read from their Markdown (nevis-core's parser).
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 # Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.
-syntect = { version = "5", default-features = false, features = ["parsing", "regex-fancy"] }
+syntect = { version = "5", default-features = false, features = ["parsing", "regex-fancy"], optional = true }
 # bat's grammar set (TOML, TypeScript and more than syntect's own); MIT OR Apache-2.0.
-two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"], optional = true }
 # Spell checking with the system's Hunspell dictionaries (decision D1; MPL-2.0, pure Rust).
-spellbook = "0.4"
+spellbook = { version = "0.4", optional = true }
 
 [dev-dependencies]
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }

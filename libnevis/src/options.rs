@@ -27,6 +27,67 @@ pub struct Options {
     dictionary_dirs: Vec<PathBuf>,
     personal_dictionary_dir: Option<PathBuf>,
     key_context: SharedString,
+    menu_items: Vec<MenuItem>,
+}
+
+/// A command in the note's right-click menu: its label, the action it runs (by its full
+/// name, as `App::build_action` takes it) and its group, 2 to 8 (a line is drawn between two
+/// groups; corrections and the spelling languages are kept around them).
+///
+/// ```
+/// use libnevis::{MenuItem, Options};
+///
+/// let mut items = MenuItem::defaults();
+/// items.push(MenuItem::new("About", "my_app::About", 5));
+/// let options = Options::default().with_menu_items(items);
+/// assert_eq!(options.menu_items().last().map(|i| i.action()), Some("my_app::About"));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuItem {
+    label: SharedString,
+    action: SharedString,
+    group: u8,
+}
+
+impl MenuItem {
+    /// An item for `action`, in `group`.
+    pub fn new(label: impl Into<SharedString>, action: impl Into<SharedString>, group: u8) -> Self {
+        MenuItem { label: label.into(), action: action.into(), group }
+    }
+
+    /// The library's own commands, as the menu has them unless the host sets its list: Cut,
+    /// Copy, Paste, Select All and Make Link (group 2), Save and Save As (3), Find (4). Cut and
+    /// Copy show only with a selection, Make Link only in Markdown.
+    pub fn defaults() -> Vec<MenuItem> {
+        [
+            ("Cut", "libnevis::Cut", 2),
+            ("Copy", "libnevis::Copy", 2),
+            ("Paste", "libnevis::Paste", 2),
+            ("Select All", "libnevis::SelectAll", 2),
+            ("Make Link", "libnevis::MakeLink", 2),
+            ("Save", "libnevis::Save", 3),
+            ("Save As…", "libnevis::SaveAs", 3),
+            ("Find…", "libnevis::Find", 4),
+        ]
+        .into_iter()
+        .map(|(label, action, group)| MenuItem::new(SharedString::new_static(label), SharedString::new_static(action), group))
+        .collect()
+    }
+
+    /// What the menu shows.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The action's full name.
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    /// Its group.
+    pub fn group(&self) -> u8 {
+        self.group
+    }
 }
 
 impl Default for Options {
@@ -46,6 +107,7 @@ impl Default for Options {
             dictionary_dirs: Vec::new(),
             personal_dictionary_dir: None,
             key_context: SharedString::new_static(crate::keys::DEFAULT_CONTEXT),
+            menu_items: MenuItem::defaults(),
         }
     }
 }
@@ -173,6 +235,17 @@ impl Options {
     /// Sets `key_context`.
     pub fn with_key_context(mut self, context: impl Into<SharedString>) -> Self {
         self.key_context = context.into();
+        self
+    }
+
+    /// The commands in the note's right-click menu, in order (`MenuItem::defaults` unless set):
+    /// the host adds its own here, the library names none of the host's actions.
+    pub fn menu_items(&self) -> &[MenuItem] {
+        &self.menu_items
+    }
+    /// Sets `menu_items`.
+    pub fn with_menu_items(mut self, items: Vec<MenuItem>) -> Self {
+        self.menu_items = items;
         self
     }
 }

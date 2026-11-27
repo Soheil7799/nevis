@@ -20,26 +20,46 @@
 //! leaves it (libspelling's "not while typing").
 //!
 //! Right-click, or Shift+F10 / the Menu key at the caret, opens the note's menu, as GTK nevis's:
-//! on a misspelled word its corrections, Add to Dictionary and Ignore first; then Cut, Copy,
-//! Paste, Select All and Make Link, the window's file commands, and with spell checking on the
-//! languages installed. A correction is one undo step.
+//! on a misspelled word its corrections, Add to Dictionary and Ignore first; then the commands
+//! (`Options::menu_items`: Cut, Copy, Paste, Select All, Make Link, Save, Save As and Find, and
+//! any the host adds), and with spell checking on the languages installed. A correction is one
+//! undo step.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(feature = "spell")]
+use std::sync::Mutex;
 
 use gpui::{
     AppContext, Context, MouseButton, MouseDownEvent, Pixels, Point, Task,
     UnderlineStyle, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
+#[cfg(feature = "spell")]
 use spellbook::Dictionary;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Built without the `spell` feature: no dictionary ever loads, spell checking stays off and
+/// the menu has its commands only.
+#[cfg(not(feature = "spell"))]
+enum Dictionary {}
+
+#[cfg(not(feature = "spell"))]
+impl Dictionary {
+    fn check(&self, _word: &str) -> bool {
+        match *self {}
+    }
+
+    fn suggest(&self, _word: &str, _out: &mut Vec<String>) {
+        match *self {}
+    }
+}
+
 use super::{Editor, Event};
-use crate::Options;
+use crate::{MenuItem, Options};
 use crate::syntax::Token;
 use crate::theme::hsla;
 use nevis_core::style;
@@ -121,8 +141,8 @@ enum Item {
     Correct(String),
     Add,
     Ignore,
-    /// A command: its label, its action's name, and its group (a line between groups).
-    Run(&'static str, &'static str, u8),
+    /// A command (a line between its group and the next).
+    Run(MenuItem),
     Language(String),
 }
 
@@ -132,41 +152,25 @@ impl Item {
         match self {
             Item::Correct(_) => 0,
             Item::Add | Item::Ignore => 1,
-            Item::Run(_, _, group) => *group,
+            Item::Run(item) => item.group(),
             Item::Language(_) => 9,
         }
     }
 }
 
-/// The menu's commands, as GTK nevis's text menu and its extra items have them.
-/// shortcut: Export, Print and the reading views join once nevis-gpui has them (#11, #19).
-const COMMANDS: [(&str, &str, u8); 13] = [
-    ("Cut", "libnevis::Cut", 2),
-    ("Copy", "libnevis::Copy", 2),
-    ("Paste", "libnevis::Paste", 2),
-    ("Select All", "libnevis::SelectAll", 2),
-    ("Make Link", "libnevis::MakeLink", 2),
-    ("New Tab", "tabs::NewTab", 3),
-    ("Open…", "tabs::Open", 3),
-    ("Open Folder…", "tabs::OpenFolder", 3),
-    ("Save", "libnevis::Save", 3),
-    ("Save As…", "libnevis::SaveAs", 3),
-    ("Find…", "libnevis::Find", 4),
-    ("Keyboard Shortcuts", "commands::ShowHelp", 5),
-    ("About nevis", "commands::About", 5),
-];
-
-/// The commands the menu offers: Cut and Copy only with a selection, Make Link in Markdown.
+/// The commands the menu offers (the host's list, `Options::menu_items`): Cut and Copy only
+/// with a selection, Make Link in Markdown.
 /// shortcut: left out rather than shown greyed as GTK does.
-fn commands(selected: bool, markdown: bool) -> impl Iterator<Item = Item> {
-    COMMANDS
-        .into_iter()
-        .filter(move |(label, _, _)| match *label {
-            "Cut" | "Copy" => selected,
-            "Make Link" => markdown,
+fn commands(items: &[MenuItem], selected: bool, markdown: bool) -> impl Iterator<Item = Item> + '_ {
+    items
+        .iter()
+        .filter(move |item| match item.action() {
+            "libnevis::Cut" | "libnevis::Copy" => selected,
+            "libnevis::MakeLink" => markdown,
             _ => true,
         })
-        .map(|(label, action, group)| Item::Run(label, action, group))
+        .cloned()
+        .map(Item::Run)
 }
 
 pub struct SpellState {
@@ -194,7 +198,7 @@ pub struct SpellState {
 impl SpellState {
     pub fn new(on: bool) -> Self {
         SpellState {
-            on,
+            on: on && cfg!(feature = "spell"),
             dictionaries: None,
             known: Arc::default(),
             loading: None,
@@ -212,7 +216,7 @@ impl SpellState {
 
     /// Turned on or off from Settings (or another window): no menu left over.
     pub fn follow(&mut self, on: bool) {
-        self.on = on;
+        self.on = on && cfg!(feature = "spell");
         self.menu = None;
     }
 
@@ -395,7 +399,7 @@ impl Editor {
                         editor.spell.forget();
                     }
                     Err(err) => {
-                        eprintln!("nevis-gpui: spell checking: {err}");
+                        eprintln!("libnevis: spell checking: {err}");
                         editor.spell.on = false;
                         if std::mem::take(&mut editor.spell.tell_missing) {
                             editor.options = editor.options.clone().with_spell_check(false);
@@ -415,8 +419,9 @@ impl Editor {
     }
 
     /// Turns spell checking on or off for this note, and tells the host
-    /// (`Event::OptionsChanged`).
+    /// (`Event::OptionsChanged`). Never on without the `spell` feature.
     pub fn set_spell_check(&mut self, on: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let on = on && cfg!(feature = "spell");
         self.spell.on = on;
         self.spell.tell_missing = on;
         self.spell.menu = None;
@@ -511,7 +516,7 @@ impl Editor {
         if menu.word.is_some() {
             items.extend([Item::Add, Item::Ignore]);
         }
-        items.extend(commands(!self.sel.is_empty(), self.markdown));
+        items.extend(commands(self.options.menu_items(), !self.sel.is_empty(), self.markdown));
         if let Some(d) = self.spell.dictionaries.as_ref().filter(|_| self.spell.on) {
             items.extend(d.installed.iter().cloned().map(Item::Language));
         }
@@ -562,9 +567,9 @@ impl Editor {
                 self.spell.known = Arc::new(known);
                 self.spell.forget();
             }
-            Item::Run(_, action, _) => match cx.build_action(action, None) {
+            Item::Run(item) => match cx.build_action(item.action(), None) {
                 Ok(action) => window.dispatch_action(action, cx),
-                Err(err) => eprintln!("nevis-gpui: no command {action}: {err}"),
+                Err(err) => eprintln!("libnevis: no command {}: {err}", item.action()),
             },
             Item::Language(language) => {
                 self.options = self.options.clone().with_spell_language(Some(language));
@@ -633,7 +638,7 @@ impl Editor {
                 Item::Correct(word) => word.clone(),
                 Item::Add => "Add to Dictionary".to_owned(),
                 Item::Ignore => "Ignore".to_owned(),
-                Item::Run(label, ..) => (*label).to_owned(),
+                Item::Run(item) => item.label().to_owned(),
                 Item::Language(name) => name.clone(),
             };
             if id.checked_sub(1).and_then(|before| items.get(before)).is_some_and(|before| before.group() != item.group()) {
@@ -769,7 +774,13 @@ pub fn pick_language(installed: &[String], saved: Option<&str>, locales: &[Strin
     installed.first().cloned()
 }
 
+#[cfg(not(feature = "spell"))]
+fn dictionary(_path: &Path) -> Result<Arc<Dictionary>, String> {
+    Err("built without the spell feature".to_owned())
+}
+
 /// A dictionary, parsed once for every editor.
+#[cfg(feature = "spell")]
 fn dictionary(path: &Path) -> Result<Arc<Dictionary>, String> {
     static PARSED: Mutex<Vec<(PathBuf, Arc<Dictionary>)>> = Mutex::new(Vec::new());
     // Held while parsing: a second editor waits for the first one's parse.
@@ -808,7 +819,7 @@ fn load(options: &Options) -> Result<(Dictionaries, HashSet<String>), String> {
         Some((name, path)) => match dictionary(&path) {
             Ok(d) => Some((name.to_owned(), d)),
             Err(err) => {
-                eprintln!("nevis-gpui: spell checking: {err}");
+                eprintln!("libnevis: spell checking: {err}");
                 None
             }
         },
@@ -831,13 +842,12 @@ fn personal_file(dir: &Path, language: &str) -> PathBuf {
 
 /// Adds `word` to the personal word list for `language` in `dir` (`Options`'
 /// `personal_dictionary_dir`), for the host to call on `Event::AddWord`.
-pub fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), String> {
+#[cfg(feature = "spell")]
+pub fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), crate::Error> {
     use std::io::Write;
-    let path = personal_file(dir, language);
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    std::fs::create_dir_all(dir).map_err(fail)?;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(fail)?;
-    writeln!(file, "{word}").map_err(fail)
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(personal_file(dir, language))?;
+    Ok(writeln!(file, "{word}")?)
 }
 
 #[cfg(test)]
@@ -856,6 +866,7 @@ mod tests {
         assert!(is_arabic("می\u{200C}خواهم") && !is_arabic("word"));
     }
 
+    #[cfg(feature = "spell")]
     /// A tiny Hunspell dictionary.
     fn dictionary(words: &str) -> Arc<Dictionary> {
         let dic = format!("{}\n{words}\n", words.lines().count());
@@ -863,6 +874,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "spell")]
     fn persian_is_checked_only_with_a_persian_dictionary() {
         let mut d = Dictionaries {
             language: "en_US".into(),

@@ -3,16 +3,11 @@
 
 /// Now, `days` from today, in the local time zone: (year, month, day, hour, minute, second).
 pub fn local(days: i64) -> (i32, u32, u32, u32, u32, u32) {
-    // SAFETY: `time(NULL)` only reads the clock.
-    let now = unsafe { libc::time(std::ptr::null_mut()) } + days as libc::time_t * 86_400;
-    // SAFETY: a zeroed `tm` is a valid value (plain integers and a null zone name pointer).
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are to live locals; `localtime_r` is the thread-safe form.
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+    use chrono::{Datelike, Local, TimeDelta, Timelike};
+    let Some(t) = TimeDelta::try_days(days).and_then(|d| Local::now().checked_add_signed(d)) else {
         return (1970, 1, 1, 0, 0, 0);
-    }
-    let part = |n: libc::c_int| u32::try_from(n).unwrap_or(0);
-    (tm.tm_year + 1900, part(tm.tm_mon + 1), part(tm.tm_mday), part(tm.tm_hour), part(tm.tm_min), part(tm.tm_sec))
+    };
+    (t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second())
 }
 
 /// The date `days` from today (0: today).

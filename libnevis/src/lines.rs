@@ -166,10 +166,10 @@ impl Lines {
     /// gpui's own text does); a per-row "end of row" affinity would fix it.
     pub fn index_at(&self, p: Point<Pixels>) -> usize {
         let mut row_ix = (p.y / self.line_height).max(0.) as usize;
-        for para in &self.paras {
-            if row_ix < para.rows.len() || std::ptr::eq(para, self.paras.last().unwrap()) {
-                let r = row_ix.min(para.rows.len() - 1);
-                let row = &para.rows[r];
+        let last = self.paras.len().saturating_sub(1);
+        for (ix, para) in self.paras.iter().enumerate() {
+            if row_ix < para.rows.len() || ix == last {
+                let Some(row) = para.rows.get(row_ix.min(para.rows.len().saturating_sub(1))) else { break };
                 let x = p.x - self.row_left(para, row);
                 return para.start + bidi::index_for_x_in(row, &para.all, para.len, x);
             }

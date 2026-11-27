@@ -5,17 +5,28 @@
 //! shortcut: libnevis 01 extracted it as it was, so every module is public; later tickets give
 //! it a small API.
 //!
-//! Its look comes from the host (`Style`), its behaviour too (`Options`), and the notes around
-//! the open one (`Vault`, optional: the editor reads no other note itself); the timing runs
-//! (`bench`, the `bench` feature) read the environment, and only in that build.
+//! Its look comes from the host (`Style`), its behaviour too (`Options`, with the host's own
+//! commands for the note's menu), and the notes around the open one (`Vault`, optional: the
+//! editor reads no other note itself); the timing runs (`bench`, the `bench` feature) read the
+//! environment, and only in that build. Fallible functions return `Error`.
+//!
+//! Cargo features, all on by default and additive: `preview` (Live Preview's drawing, pictures,
+//! embeds and the rendered view), `diagrams` (Mermaid; turns on `preview`), `spell` (spell
+//! checking), `syntax` (code colours) and `vault` (`Editor::set_vault`: links, completion and
+//! backlinks through the host's `Vault`). With any of
+//! them off the editor still edits text, without that part.
+
+#![forbid(unsafe_code)]
 
 pub mod aids;
 pub mod bench;
 pub mod bidi;
 pub mod blocks;
 pub mod clock;
+#[cfg(feature = "diagrams")]
 pub mod diagrams;
 pub mod editor;
+mod error;
 pub mod field;
 pub mod file;
 pub mod fonts;
@@ -31,7 +42,8 @@ pub mod theme;
 pub mod vault;
 pub mod words;
 
+pub use error::Error;
 pub use keys::{bind_default_keys, init};
-pub use options::Options;
+pub use options::{MenuItem, Options};
 pub use theme::Style;
 pub use vault::Vault;

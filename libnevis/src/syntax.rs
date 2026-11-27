@@ -13,13 +13,19 @@
 
 use std::ops::Range;
 use std::path::Path;
+#[cfg(feature = "syntax")]
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "syntax")]
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext, Context, FontStyle, FontWeight, Task, TextRun, UnderlineStyle, px};
+use gpui::{Context, FontStyle, FontWeight, TextRun, UnderlineStyle, px};
+#[cfg(feature = "syntax")]
+use gpui::{AppContext, Task};
 use nevis_core::color::Rgb;
 use nevis_core::palettes::Colors;
+#[cfg(feature = "syntax")]
 use ropey::Rope;
+#[cfg(feature = "syntax")]
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 use crate::editor::Editor;
@@ -65,6 +71,7 @@ pub fn style(token: Token, c: &Colors) -> (Rgb, bool, bool) {
     }
 }
 
+#[cfg(feature = "syntax")]
 /// TextMate scope prefixes and their tokens, the more specific first.
 const SCOPES: &[(&str, Token)] = &[
     ("comment", Token::Comment),
@@ -96,6 +103,7 @@ const SCOPES: &[(&str, Token)] = &[
     ("meta.diff.header", Token::Number),
 ];
 
+#[cfg(feature = "syntax")]
 /// The token of the innermost scope that has one.
 fn token(stack: &[Scope]) -> Token {
     static TABLE: OnceLock<Vec<(Scope, Token)>> = OnceLock::new();
@@ -117,11 +125,13 @@ fn token(stack: &[Scope]) -> Token {
         .unwrap_or(Token::Plain)
 }
 
+#[cfg(feature = "syntax")]
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
+#[cfg(feature = "syntax")]
 /// Extensions of languages syntect has no grammar for, read as a close one.
 const ALIASES: &[(&str, &str)] = &[
     ("mts", "ts"),
@@ -130,6 +140,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("kts", "kt"),
 ];
 
+#[cfg(feature = "syntax")]
 /// The language of a file called `name` that starts with `first_line`: by its whole name
 /// (`Makefile`), its extension, or how it starts (`#!/bin/sh`, `<?xml`). None for plain text.
 pub fn language(name: &str, first_line: &str) -> Option<&'static SyntaxReference> {
@@ -147,6 +158,7 @@ pub fn language(name: &str, first_line: &str) -> Option<&'static SyntaxReference
         .filter(|s| s.name != "Plain Text")
 }
 
+#[cfg(feature = "syntax")]
 /// Whether a file is never coloured: Markdown (styled by nevis itself) and `.txt`.
 fn plain_by_name(path: &Path, markdown: bool) -> bool {
     markdown
@@ -156,6 +168,7 @@ fn plain_by_name(path: &Path, markdown: bool) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("text"))
 }
 
+#[cfg(feature = "syntax")]
 /// Where the parser is between two lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
@@ -163,10 +176,12 @@ struct State {
     scopes: ScopeStack,
 }
 
+#[cfg(feature = "syntax")]
 fn same(a: &Arc<State>, b: &Arc<State>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
+#[cfg(feature = "syntax")]
 #[derive(Debug)]
 struct Line {
     /// The state it was parsed from; `None` once its text changed (its old colours still show).
@@ -176,6 +191,7 @@ struct Line {
     tokens: Vec<(usize, Token)>,
 }
 
+#[cfg(feature = "syntax")]
 enum Language {
     /// Looked up on the first pass, off the UI thread (loading the grammars takes a while).
     Unknown(String),
@@ -183,6 +199,7 @@ enum Language {
     Some(&'static SyntaxReference),
 }
 
+#[cfg(feature = "syntax")]
 /// One file's colours, line by line.
 pub struct Highlights {
     language: Language,
@@ -199,16 +216,21 @@ pub struct Highlights {
     task: Option<Task<()>>,
 }
 
+#[cfg(feature = "syntax")]
 /// Lines longer than this are left plain, the parse state passing over them unchanged.
 /// shortcut: a minified file stays mostly plain; parse long lines in pieces if that matters.
 const LONGEST: usize = 20_000;
 /// How long one chunk of parsing may take before its lines go to the UI (the parse is off the UI
 /// thread: this only sets how soon colours show, and how often the UI thread takes them).
+#[cfg(feature = "syntax")]
 const CHUNK: Duration = Duration::from_millis(25);
+#[cfg(feature = "syntax")]
 const FIRST_CHUNK: usize = 32;
+#[cfg(feature = "syntax")]
 /// Lines parsed past the bottom of the view, so a short scroll finds them coloured.
 const AHEAD: usize = 200;
 
+#[cfg(feature = "syntax")]
 impl Highlights {
     pub fn new(path: &Path, line_count: usize, markdown: bool) -> Self {
         let name = path
@@ -304,6 +326,7 @@ impl Highlights {
     }
 }
 
+#[cfg(feature = "syntax")]
 /// Parses lines `from..` of `rope` from `start` (the syntax's own start if none) until `until`,
 /// or `budget` has passed.
 fn parse(
@@ -378,6 +401,7 @@ fn parse(
     out
 }
 
+#[cfg(feature = "syntax")]
 /// Neighbouring tokens of one kind as one.
 fn merge(tokens: Vec<(usize, Token)>) -> Vec<(usize, Token)> {
     let mut out: Vec<(usize, Token)> = Vec::with_capacity(tokens.len());
@@ -390,6 +414,7 @@ fn merge(tokens: Vec<(usize, Token)>) -> Vec<(usize, Token)> {
     out
 }
 
+#[cfg(feature = "syntax")]
 impl Editor {
     /// Colours the lines up to `last_shown` (and a little past), in the background; a no-op
     /// while that is done or under way.
@@ -444,6 +469,33 @@ impl Editor {
             this.update(cx, |editor, _| editor.syntax.task = None).ok();
         }));
     }
+}
+
+/// Built without the `syntax` feature: every file is plain text, no grammar is loaded.
+#[cfg(not(feature = "syntax"))]
+pub struct Highlights;
+
+#[cfg(not(feature = "syntax"))]
+impl Highlights {
+    pub fn new(_path: &Path, _line_count: usize, _markdown: bool) -> Self {
+        Highlights
+    }
+
+    pub fn edited(&mut self, _first: usize, _last: usize, _added: usize) {}
+
+    pub fn is_code(&self) -> bool {
+        false
+    }
+
+    pub fn tokens(&self, _ix: usize) -> Option<&[(usize, Token)]> {
+        None
+    }
+}
+
+#[cfg(not(feature = "syntax"))]
+impl Editor {
+    /// Nothing to colour without the `syntax` feature.
+    pub fn highlight_to(&mut self, _last_shown: usize, _cx: &mut Context<Self>) {}
 }
 
 /// A line's text runs from its tokens, in the code font (Persian in Vazirmatn), the IME's
@@ -533,6 +585,7 @@ pub fn runs(
     out
 }
 
+#[cfg(feature = "syntax")]
 #[cfg(test)]
 mod tests {
     use super::*;

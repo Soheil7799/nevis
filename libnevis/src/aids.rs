@@ -113,10 +113,10 @@ pub fn table(rope: &Rope, caret: usize, how: tables::Edit) -> Option<Change> {
     let texts: Vec<String> = (low..=high).map(|i| line_text(rope, i)).collect();
     let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
     let (first, last) = tables::around(&lines, ix - low)?;
-    let table = tables::Table::parse(&lines[first..=last])?;
+    let table = tables::Table::parse(lines.get(first..=last)?)?;
     let here = lines[ix - low];
-    let column = here[..caret - rope.line_to_byte(ix)].chars().count();
-    let (written, at, cells) = table.step(ix - low - first, tables::cell_at(here, column), how);
+    let column = here.get(..caret - rope.line_to_byte(ix))?.chars().count();
+    let (written, at, cells) = table.step((ix - low).checked_sub(first)?, tables::cell_at(here, column), how);
     // A table in a list item keeps its indent.
     let indent = leading_space(lines[first]);
     let written: Vec<String> = written.iter().map(|line| format!("{indent}{line}")).collect();
@@ -129,8 +129,8 @@ pub fn table(rope: &Rope, caret: usize, how: tables::Edit) -> Option<Change> {
         text.push_str(indent);
         return Some(Change::typed(range, text));
     }
-    let row_start = start + written[..at].iter().map(|line| line.len() + 1).sum::<usize>();
-    let row = &written[at];
+    let row_start = start + written.get(..at)?.iter().map(|line| line.len() + 1).sum::<usize>();
+    let row = written.get(at)?;
     let byte = |chars: usize| {
         row.char_indices().nth(indent.chars().count() + chars).map_or(row.len(), |(i, _)| i)
     };

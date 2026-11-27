@@ -112,6 +112,7 @@ impl Editor {
         self.vault.as_ref()?.root(self.note_path())
     }
 
+    #[cfg(feature = "vault")]
     /// The vault's listing is no longer the one to complete from (another vault was set).
     pub(super) fn forget_listing(&mut self) {
         self.complete.listing = None;

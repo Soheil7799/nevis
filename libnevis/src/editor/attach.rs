@@ -41,7 +41,7 @@ fn settle_into(text: &str, aside: &Path, aside_text: &str, folder: &Path) -> (St
         }
         let moved = std::fs::create_dir_all(folder).and_then(|()| {
             let placed = attachments::free(name, |n| folder.join(n).symlink_metadata().is_ok());
-            crate::file::move_noreplace(&from, &folder.join(&placed)).map(|()| placed)
+            crate::file::move_io(&from, &folder.join(&placed)).map(|()| placed)
         });
         match moved {
             Ok(placed) => Some(placed),
@@ -160,7 +160,7 @@ impl Editor {
                 }
             });
             if done.is_err() {
-                eprintln!("nevis-gpui: the note closed before its dropped files were linked: {copied:?} {failed:?}");
+                eprintln!("libnevis: the note closed before its dropped files were linked: {copied:?} {failed:?}");
             }
         })
         .detach();

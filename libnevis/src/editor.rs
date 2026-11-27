@@ -55,8 +55,9 @@ mod complete;
 mod find;
 mod reading;
 mod spelling;
-#[cfg(test)]
+#[cfg(all(test, feature = "vault", feature = "preview"))]
 mod vault_tests;
+#[cfg(feature = "spell")]
 pub use spelling::add_word;
 
 actions!(
@@ -338,7 +339,7 @@ pub struct Editor {
     complete: complete::CompleteState,
     /// The notes around this one, as the host knows them (`set_vault`): none, and links
     /// complete to nothing and are found only beside the note.
-    vault: Option<Arc<dyn crate::Vault>>,
+    vault: Option<Arc<dyn crate::vault::Vault>>,
     /// Live Preview's drawings of blocks by kind and source (none for one that can't be drawn,
     /// shown as written), the pictures by file, formulas by LaTeX and size; and where each
     /// checkbox was last drawn, with its "[ ]".
@@ -415,7 +416,8 @@ impl Editor {
             theme: style.clone(),
             // A new note is a Markdown note.
             markdown: is_markdown(&path) || path.as_os_str().is_empty(),
-            live: options.live_preview(),
+            // Without the `preview` feature markup always shows and no block is drawn.
+            live: options.live_preview() && cfg!(feature = "preview"),
             styled: None,
             version: 0,
             parsing: None,
@@ -478,7 +480,7 @@ impl Editor {
         let watcher = match watcher {
             Ok(watcher) => watcher,
             Err(err) => {
-                eprintln!("nevis-gpui: {} not followed: {err}", dir.display());
+                eprintln!("libnevis: {} not followed: {err}", dir.display());
                 return;
             }
         };
@@ -502,8 +504,7 @@ impl Editor {
 
     /// Selects bytes `anchor..caret` (either way round, clamped to the text) and shows the caret.
     pub fn select(&mut self, anchor: usize, caret: usize, cx: &mut Context<Self>) {
-        let len = self.rope.len_bytes();
-        self.sel = anchor.min(caret).min(len)..anchor.max(caret).min(len);
+        self.sel = self.snap(anchor.min(caret))..self.snap(anchor.max(caret));
         self.reversed = caret < anchor;
         self.reveal = true;
         cx.notify();
@@ -522,9 +523,9 @@ impl Editor {
         }
     }
 
-    /// Paragraph `ix`'s text, without its '\n'.
+    /// Paragraph `ix`'s text, without its '\n' (empty past the last one).
     pub fn line_text(&self, ix: usize) -> String {
-        let mut text = self.rope.line(ix).to_string();
+        let mut text = self.rope.get_line(ix).map(|line| line.to_string()).unwrap_or_default();
         if text.ends_with('\n') {
             text.pop();
         }
@@ -533,6 +534,12 @@ impl Editor {
 
     fn line_start(&self, ix: usize) -> usize {
         self.rope.line_to_byte(ix)
+    }
+
+    /// `offset` (bytes, from the host or a stale event) clamped to the text and moved back to
+    /// a character boundary, so no rope call on it panics.
+    fn snap(&self, offset: usize) -> usize {
+        self.rope.char_to_byte(self.rope.byte_to_char(offset.min(self.rope.len_bytes())))
     }
 
     /// The start and end of the paragraph holding `offset`.
@@ -612,8 +619,8 @@ impl Editor {
     /// Replaces `range` with `text` as an undo step, or as part of the last one when `single`
     /// (one character typed or deleted by a key).
     pub fn apply(&mut self, range: Range<usize>, text: &str, single: bool) {
-        let len = self.rope.len_bytes();
-        let range = range.start.min(len)..range.end.min(len).max(range.start.min(len));
+        let start = self.snap(range.start);
+        let range = start..self.snap(range.end).max(start);
         let old = self.rope.byte_slice(range.clone()).to_string();
         self.history
             .record(range.start, old, text.to_owned(), self.sel.clone(), single);
@@ -637,7 +644,7 @@ impl Editor {
 
     /// The caret to `offset`, the selection running from its other end when `select`.
     fn place(&mut self, offset: usize, select: bool) {
-        let offset = offset.min(self.rope.len_bytes());
+        let offset = self.snap(offset);
         if !select {
             self.sel = offset..offset;
             self.reversed = false;
@@ -921,7 +928,7 @@ impl Editor {
                 None => {}
                 Some(Ok(image)) => (*picture, changed) = (Picture::Loaded(image), true),
                 Some(Err(err)) => {
-                    eprintln!("nevis-gpui: picture {}: {err}", path.display());
+                    eprintln!("libnevis: picture {}: {err}", path.display());
                     (*picture, changed) = (Picture::Failed, true);
                 }
             }
@@ -1460,8 +1467,9 @@ impl Editor {
             self.centered = now.centered();
             self.heights.fill(None);
         }
-        if now.live_preview() != self.live {
-            self.live = now.live_preview();
+        let live = now.live_preview() && cfg!(feature = "preview");
+        if live != self.live {
+            self.live = live;
             // Styled again with the markup hidden, or shown.
             self.styled = None;
             self.parsing = None;
@@ -1611,7 +1619,7 @@ impl Editor {
                 }
             });
             if let Err(err) = done {
-                eprintln!("nevis-gpui: no editor for the answer: {err}");
+                eprintln!("libnevis: no editor for the answer: {err}");
             }
         })
         .detach();
@@ -1620,7 +1628,7 @@ impl Editor {
     /// Shows `message` and `detail` in the host's dialog (and on stderr); the editor has the focus
     /// again once it is closed.
     pub fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("nevis-gpui: {message}: {detail}");
+        eprintln!("libnevis: {message}: {detail}");
         self.ask(PromptLevel::Critical, (message, detail), &["OK"], |_, _, _, _| {}, window, cx);
     }
 
@@ -1861,6 +1869,7 @@ impl Editor {
 
     /// The caret to the start of the heading on `line`, that line at the top of the view.
     pub fn go_to_heading_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let line = line.min(self.rope.len_lines() - 1);
         (self.top_line, self.top_offset) = (line, px(0.));
         self.move_to(self.line_start(line), cx);
     }
@@ -1882,7 +1891,7 @@ impl Editor {
                 let text = match std::fs::read_to_string(&self.path) {
                     Ok(text) => text,
                     Err(err) => {
-                        eprintln!("nevis-gpui: {}: {err}", self.path.display());
+                        eprintln!("libnevis: {}: {err}", self.path.display());
                         self.note = Some("changed on disk, unreadable");
                         cx.notify();
                         return;
@@ -2803,7 +2812,7 @@ impl Element for EditorElement {
                 if let Err(err) =
                     line.paint(*origin, *line_height, *align, Some(line_bounds), window, cx)
                 {
-                    eprintln!("nevis-gpui: paint: {err}");
+                    eprintln!("libnevis: paint: {err}");
                 }
             }
             for item in &painted.over {
@@ -2816,7 +2825,7 @@ impl Element for EditorElement {
                 if let Err(err) =
                     number.paint(*origin, *line_height, TextAlign::Left, None, window, cx)
                 {
-                    eprintln!("nevis-gpui: paint: {err}");
+                    eprintln!("libnevis: paint: {err}");
                 }
             }
             if focus.is_focused(window)

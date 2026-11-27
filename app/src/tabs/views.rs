@@ -130,7 +130,8 @@ impl Tabs {
                     && let Err(err) = editor::add_word(&dir, language, word)
                 {
                     let alert = "The word wasn't added to the dictionary";
-                    editor.update(cx, |e, cx| e.alert(alert, &err, window, cx));
+                    let detail = format!("{err} ({})", dir.display());
+                    editor.update(cx, |e, cx| e.alert(alert, &detail, window, cx));
                 }
             }
             // From a rendered half only; the rest the tab follows by observing the editor.

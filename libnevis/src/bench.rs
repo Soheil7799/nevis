@@ -83,7 +83,7 @@ impl Bench {
             "idle" => Mode::Idle,
             other => {
                 eprintln!(
-                    "nevis-gpui: NEVIS_BENCH={other}: not a mode (open, type, type-frames, scroll, idle)"
+                    "libnevis: NEVIS_BENCH={other}: not a mode (open, type, type-frames, scroll, idle)"
                 );
                 return None;
             }

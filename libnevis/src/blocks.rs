@@ -25,7 +25,9 @@ use crate::markdown::{Styling, View};
 use crate::theme::{Style, hsla};
 use crate::{bidi, editor};
 use nevis_core::color::Rgb;
-use nevis_core::markdown::{caption_and_size, display_width, events};
+use nevis_core::markdown::display_width;
+#[cfg(feature = "preview")]
+use nevis_core::markdown::{caption_and_size, events};
 use nevis_core::style::{Block, Mark};
 use nevis_core::{links, tables};
 
@@ -113,7 +115,7 @@ impl Paint {
             Paint::Drawing(drawing, origin, room) => drawing.paint(*origin, *room, window, cx),
         };
         if let Err(err) = done {
-            eprintln!("nevis-gpui: paint: {err}");
+            eprintln!("libnevis: paint: {err}");
         }
     }
 }
@@ -456,6 +458,7 @@ impl Part {
 
 /// What Live Preview draws for a block (see `style::blocks`).
 #[allow(clippy::large_enum_variant, reason = "kept behind an `Rc`, one per block")]
+#[non_exhaustive]
 pub enum Drawing {
     /// A picture, this big (smaller to fit).
     Picture(Arc<RenderImage>, Size<Pixels>),
@@ -463,6 +466,7 @@ pub enum Drawing {
     Math(Formula),
     Table(Table, Style),
     Embed(Embed, Style),
+    #[cfg(feature = "diagrams")]
     /// A Mermaid diagram, centred (`diagrams`).
     Diagram(crate::diagrams::Diagram),
 }
@@ -476,6 +480,7 @@ impl Drawing {
             Drawing::Math(formula) => formula.size(),
             Drawing::Table(table, _) => table.size(),
             Drawing::Embed(embed, _) => size(room, embed.height()),
+            #[cfg(feature = "diagrams")]
             Drawing::Diagram(diagram) => diagram.size,
         }
     }
@@ -489,6 +494,7 @@ impl Drawing {
                 window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false)
             }
             Drawing::Math(formula) => formula.paint(point((origin.x + (room - s.width) / 2.).round(), origin.y), window, cx),
+            #[cfg(feature = "diagrams")]
             Drawing::Diagram(diagram) => diagram.paint(point(origin.x + (room - s.width) / 2., origin.y), window, cx),
             Drawing::Table(table, theme) => table.paint(origin, room, theme, window, cx),
             Drawing::Embed(embed, theme) => {
@@ -530,6 +536,13 @@ pub type Asked = Option<(i32, Option<i32>)>;
 
 /// A picture's file and the size asked for (Obsidian's `|300`, `|300x200`), from its Markdown
 /// (`![…](…)`, `![[…]]`); none for one on the web, as GTK nevis.
+#[cfg(not(feature = "preview"))]
+pub fn picture_source(_source: &str, _find: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> Option<(std::path::PathBuf, Asked)> {
+    None
+}
+
+/// The picture a block's Markdown shows (see above).
+#[cfg(feature = "preview")]
 pub fn picture_source(source: &str, find: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> Option<(std::path::PathBuf, Asked)> {
     use pulldown_cmark::{Event, Tag, TagEnd};
     let (mut url, mut alt) = (None, String::new());
@@ -591,11 +604,22 @@ pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size
             let pixels = Size { width: s.width.0 as f32, height: s.height.0 as f32 };
             Some(Drawing::Picture(image, picture_size(pixels, asked)))
         }
+        #[cfg(feature = "diagrams")]
         Block::Chart => crate::diagrams::make(source, room, font_size, theme, window).map(Drawing::Diagram),
+        #[cfg(not(feature = "diagrams"))]
+        Block::Chart => None,
     }
 }
 
-/// The link an embed (`![[Note]]`, `![](Note.md)`) is made of, as written.
+/// The link an embed (`![[Note]]`, `![](Note.md)`) is made of, as written; none without the
+/// `preview` feature.
+#[cfg(not(feature = "preview"))]
+pub fn embed_url(_source: &str) -> Option<String> {
+    None
+}
+
+/// The link an embed is made of (see above).
+#[cfg(feature = "preview")]
 pub fn embed_url(source: &str) -> Option<String> {
     use pulldown_cmark::{Event, Tag};
     events(source).find_map(|(event, _)| match event {
@@ -840,6 +864,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "preview")]
     fn pictures_keep_their_shape_and_shrink_to_fit() {
         let s = |w: f32, h: f32| Size { width: w, height: h };
         assert_eq!(picture_size(s(1000., 500.), None), size(px(720.), px(360.)));

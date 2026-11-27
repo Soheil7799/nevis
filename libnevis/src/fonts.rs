@@ -19,7 +19,7 @@ const FILES: &[&[u8]] = &[
 pub fn load(cx: &mut App) {
     let fonts = FILES.iter().map(|f| Cow::Borrowed(*f)).collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("nevis-gpui: fonts not loaded: {err}");
+        eprintln!("libnevis: fonts not loaded: {err}");
     }
 }
 

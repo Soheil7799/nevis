@@ -23,6 +23,7 @@ pub const DEFAULT_CONTEXT: &str = "Editor";
 
 /// Where a default key works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scope {
     /// Inside the editor: under the host's context, and in the part of it the predicate names
     /// (`""` for anywhere in the editor, else for example `"Text"` or `"FindBar"`).

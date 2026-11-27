@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(feature = "vault")]
 use std::sync::Arc;
 
 use gpui::{AppContext, Bounds, Context, Entity, MouseDownEvent, Pixels, Point, Task, Window, point, px};
@@ -17,7 +18,9 @@ use ropey::Rope;
 use super::{Editor, Event, Paint};
 use crate::blocks;
 use crate::rendered;
-use crate::vault::{Linked, Vault};
+use crate::vault::Linked;
+#[cfg(feature = "vault")]
+use crate::vault::Vault;
 use nevis_core::links;
 use nevis_core::style::Block;
 
@@ -73,6 +76,7 @@ impl Editor {
     /// The notes around this one, as the host knows them: what links and tags complete from,
     /// where pictures and embeds are found when they aren't beside the note, and the notes
     /// linking here. `None` turns all of that off (links still emit `Event::Link`).
+    #[cfg(feature = "vault")]
     pub fn set_vault(&mut self, vault: Option<Arc<dyn Vault>>, cx: &mut Context<Self>) {
         let same = match (&vault, &self.vault) {
             (Some(new), Some(old)) => Arc::ptr_eq(new, old),
@@ -109,7 +113,8 @@ impl Editor {
     /// A note with `text` opens rendered: a Markdown file with something in it, unless the
     /// options say otherwise (as GTK nevis).
     pub(super) fn opens_rendered(&self, text: &str) -> bool {
-        self.markdown
+        cfg!(feature = "preview")
+            && self.markdown
             && self.disk.is_some()
             && !text.is_empty()
             && self.options.open_rendered()
@@ -117,8 +122,9 @@ impl Editor {
 
     /// Shows the rendered view (`on`) or the source. Both show the same paragraph at the top;
     /// leaving the rendered view, a caret scrolled out of sight comes to the top line in view.
+    /// Without the `preview` feature the source always shows.
     pub fn set_reading(&mut self, on: bool, cx: &mut Context<Self>) {
-        if on == self.reading.on || (on && !self.markdown) || self.reading.mirror {
+        if on == self.reading.on || (on && !(self.markdown && cfg!(feature = "preview"))) || self.reading.mirror {
             return;
         }
         if !on {
@@ -165,7 +171,7 @@ impl Editor {
             && cfg!(feature = "bench")
         {
             let ms = started.elapsed().as_secs_f64() * 1000.;
-            eprintln!("nevis-gpui: switched to the {} in {ms:.1} ms", if self.reading.on { "rendered view" } else { "source" });
+            eprintln!("libnevis: switched to the {} in {ms:.1} ms", if self.reading.on { "rendered view" } else { "source" });
         }
     }
 
@@ -375,7 +381,8 @@ impl Editor {
             let mut mirror = Editor::new(path, &text, disk, style, options, window, cx);
             // The source follows the file; this follows the source.
             mirror._watch = None;
-            mirror.reading.on = true;
+            // Without the `preview` feature, a second source that follows this one.
+            mirror.reading.on = cfg!(feature = "preview");
             mirror.reading.mirror = true;
             mirror.reading.followed = version;
             mirror.vault = vault;
