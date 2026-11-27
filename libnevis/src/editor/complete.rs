@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, KeyBinding, MouseButton, Task, Window, actions, anchored, deferred, div, point,
+    AppContext, Context, MouseButton, Task, Window, actions, anchored, deferred, div, point,
     prelude::*, px,
 };
 use nevis_core::complete::{self as offers, Context as Typed, Offer};
@@ -23,7 +23,7 @@ use crate::theme::hsla;
 use crate::vault::Listing;
 
 actions!(
-    complete,
+    libnevis,
     [
         /// The completion row above.
         CompleteUp,
@@ -35,18 +35,6 @@ actions!(
         CompleteDismiss,
     ]
 );
-
-/// Bound after the editor's keys: while the list shows, these win over the caret's moves.
-pub fn bind_keys(cx: &mut gpui::App) {
-    let shown = Some("Complete");
-    cx.bind_keys([
-        KeyBinding::new("up", CompleteUp, shown),
-        KeyBinding::new("down", CompleteDown, shown),
-        KeyBinding::new("enter", CompleteAccept, shown),
-        KeyBinding::new("tab", CompleteAccept, shown),
-        KeyBinding::new("escape", CompleteDismiss, shown),
-    ]);
-}
 
 #[derive(Default)]
 pub struct CompleteState {
@@ -280,7 +268,7 @@ impl Editor {
             .text_size(px(14.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(rows);
-        note.key_context("Editor Complete")
+        note.key_context("Text Complete")
             .on_action(cx.listener(|e, _: &CompleteUp, _, cx| e.step_completion(false, cx)))
             .on_action(cx.listener(|e, _: &CompleteDown, _, cx| e.step_completion(true, cx)))
             .on_action(cx.listener(|e, _: &CompleteAccept, w, cx| e.accept_completion(e.complete.chosen, w, cx)))

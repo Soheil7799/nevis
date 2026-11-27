@@ -98,8 +98,8 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("tabs::OpenFolder", "Open a folder", File),
     ("tabs::QuickOpen", "Go to a file, heading or #tag", File),
     ("tabs::SearchFolder", "Search in the folder", File),
-    ("editor::Save", "Save", File),
-    ("editor::SaveAs", "Save as", File),
+    ("libnevis::Save", "Save", File),
+    ("libnevis::SaveAs", "Save as", File),
     ("tabs::CloseTab", "Close tab", File),
     ("tabs::ReopenTab", "Reopen closed tab", File),
     ("tabs::CloseWindow", "Close window", File),
@@ -117,17 +117,17 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("tabs::Tab7", "Tab 7", Tabs),
     ("tabs::Tab8", "Tab 8", Tabs),
     ("tabs::Tab9", "Last tab", Tabs),
-    ("find::Find", "Find", Find),
-    ("find::Replace", "Replace", Find),
-    ("find::FindNext", "Next match", Find),
-    ("find::FindPrevious", "Previous match", Find),
-    ("find::ReplaceOne", "Replace this match", FindBar),
-    ("find::ReplaceAll", "Replace all", FindBar),
-    ("find::ToggleCase", "Match case", FindBar),
-    ("find::ToggleWholeWords", "Whole words", FindBar),
-    ("find::ToggleRegex", "Regular expression", FindBar),
-    ("find::SwitchField", "Find field ⇄ replace field", FindBar),
-    ("find::CloseFind", "Close the find bar", FindBar),
+    ("libnevis::Find", "Find", Find),
+    ("libnevis::Replace", "Replace", Find),
+    ("libnevis::FindNext", "Next match", Find),
+    ("libnevis::FindPrevious", "Previous match", Find),
+    ("libnevis::ReplaceOne", "Replace this match", FindBar),
+    ("libnevis::ReplaceAll", "Replace all", FindBar),
+    ("libnevis::ToggleCase", "Match case", FindBar),
+    ("libnevis::ToggleWholeWords", "Whole words", FindBar),
+    ("libnevis::ToggleRegex", "Regular expression", FindBar),
+    ("libnevis::SwitchField", "Find field ⇄ replace field", FindBar),
+    ("libnevis::CloseFind", "Close the find bar", FindBar),
     ("commands::ShowHelp", "This cheat sheet", Help),
     ("commands::ShowPalette", "Command palette: run any command by name", Help),
     ("commands::About", "About nevis", Help),
@@ -135,77 +135,77 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("tabs::ToggleSidebar", "Folder sidebar", View),
     ("tabs::ToggleReading", "Rendered view ⇄ source", View),
     ("tabs::SideBySide", "Source and rendered side by side", View),
-    ("editor::ToggleLineNumbers", "Line numbers", View),
-    ("spelling::ToggleSpellCheck", "Check spelling", View),
-    ("editor::Undo", "Undo", Edit),
-    ("editor::Redo", "Redo", Edit),
-    ("editor::Cut", "Cut", Edit),
-    ("editor::Copy", "Copy", Edit),
-    ("editor::Paste", "Paste", Edit),
-    ("editor::SelectAll", "Select all", Edit),
-    ("editor::MakeLink", "Make a link", Edit),
-    ("spelling::SpellMenu", "The note's menu: corrections, cut, copy, paste, link", Edit),
-    ("editor::MoveLinesUp", "Move lines up", Edit),
-    ("editor::MoveLinesDown", "Move lines down", Edit),
-    ("editor::Outdent", "Outdent, or the previous table cell", Edit),
-    ("editor::TableAddColumn", "Table: add a column", Table),
-    ("editor::TableDeleteColumn", "Table: delete the column", Table),
-    ("editor::TableAlignLeft", "Table: align the column left", Table),
-    ("editor::TableAlignCenter", "Table: center the column", Table),
-    ("editor::TableAlignRight", "Table: align the column right", Table),
-    ("editor::Enter", "New line, continuing a list or table", Typing),
-    ("editor::Newline", "Line break only", Typing),
-    ("editor::Tab", "Indent, or the next table cell", Typing),
-    ("editor::Backspace", "Delete the character before", Typing),
-    ("editor::Delete", "Delete the character after", Typing),
-    ("editor::DeleteWordBack", "Delete the word before", Typing),
-    ("editor::DeleteWordForward", "Delete the word after", Typing),
+    ("libnevis::ToggleLineNumbers", "Line numbers", View),
+    ("libnevis::ToggleSpellCheck", "Check spelling", View),
+    ("libnevis::Undo", "Undo", Edit),
+    ("libnevis::Redo", "Redo", Edit),
+    ("libnevis::Cut", "Cut", Edit),
+    ("libnevis::Copy", "Copy", Edit),
+    ("libnevis::Paste", "Paste", Edit),
+    ("libnevis::SelectAll", "Select all", Edit),
+    ("libnevis::MakeLink", "Make a link", Edit),
+    ("libnevis::SpellMenu", "The note's menu: corrections, cut, copy, paste, link", Edit),
+    ("libnevis::MoveLinesUp", "Move lines up", Edit),
+    ("libnevis::MoveLinesDown", "Move lines down", Edit),
+    ("libnevis::Outdent", "Outdent, or the previous table cell", Edit),
+    ("libnevis::TableAddColumn", "Table: add a column", Table),
+    ("libnevis::TableDeleteColumn", "Table: delete the column", Table),
+    ("libnevis::TableAlignLeft", "Table: align the column left", Table),
+    ("libnevis::TableAlignCenter", "Table: center the column", Table),
+    ("libnevis::TableAlignRight", "Table: align the column right", Table),
+    ("libnevis::Enter", "New line, continuing a list or table", Typing),
+    ("libnevis::Newline", "Line break only", Typing),
+    ("libnevis::Tab", "Indent, or the next table cell", Typing),
+    ("libnevis::Backspace", "Delete the character before", Typing),
+    ("libnevis::Delete", "Delete the character after", Typing),
+    ("libnevis::DeleteWordBack", "Delete the word before", Typing),
+    ("libnevis::DeleteWordForward", "Delete the word after", Typing),
     ("sidebar::RowUp", "Row up", Sidebar),
     ("sidebar::RowDown", "Row down", Sidebar),
     ("sidebar::Expand", "Open the folder, or go into it", Sidebar),
     ("sidebar::Collapse", "Close the folder, or go up", Sidebar),
     ("sidebar::Activate", "Open the file, or open or close the folder", Sidebar),
     ("sidebar::RowMenu", "The row's menu: new note, rename, trash, show in the file manager", Sidebar),
-    ("editor::Left", "Left", Moving),
-    ("editor::Right", "Right", Moving),
-    ("editor::Up", "Up", Moving),
-    ("editor::Down", "Down", Moving),
-    ("editor::WordLeft", "A word left", Moving),
-    ("editor::WordRight", "A word right", Moving),
-    ("editor::ParagraphUp", "Paragraph up", Moving),
-    ("editor::ParagraphDown", "Paragraph down", Moving),
-    ("editor::Home", "Start of the row", Moving),
-    ("editor::End", "End of the row", Moving),
-    ("editor::NoteStart", "Start of the note", Moving),
-    ("editor::NoteEnd", "End of the note", Moving),
-    ("editor::PageUp", "Page up", Moving),
-    ("editor::PageDown", "Page down", Moving),
-    ("editor::SelectLeft", "Select left", Moving),
-    ("editor::SelectRight", "Select right", Moving),
-    ("editor::SelectUp", "Select up", Moving),
-    ("editor::SelectDown", "Select down", Moving),
-    ("editor::SelectWordLeft", "Select a word left", Moving),
-    ("editor::SelectWordRight", "Select a word right", Moving),
-    ("editor::SelectHome", "Select to the start of the row", Moving),
-    ("editor::SelectEnd", "Select to the end of the row", Moving),
-    ("editor::SelectNoteStart", "Select to the start of the note", Moving),
-    ("editor::SelectNoteEnd", "Select to the end of the note", Moving),
-    ("editor::SelectPageUp", "Select a page up", Moving),
-    ("editor::SelectPageDown", "Select a page down", Moving),
+    ("libnevis::Left", "Left", Moving),
+    ("libnevis::Right", "Right", Moving),
+    ("libnevis::Up", "Up", Moving),
+    ("libnevis::Down", "Down", Moving),
+    ("libnevis::WordLeft", "A word left", Moving),
+    ("libnevis::WordRight", "A word right", Moving),
+    ("libnevis::ParagraphUp", "Paragraph up", Moving),
+    ("libnevis::ParagraphDown", "Paragraph down", Moving),
+    ("libnevis::Home", "Start of the row", Moving),
+    ("libnevis::End", "End of the row", Moving),
+    ("libnevis::NoteStart", "Start of the note", Moving),
+    ("libnevis::NoteEnd", "End of the note", Moving),
+    ("libnevis::PageUp", "Page up", Moving),
+    ("libnevis::PageDown", "Page down", Moving),
+    ("libnevis::SelectLeft", "Select left", Moving),
+    ("libnevis::SelectRight", "Select right", Moving),
+    ("libnevis::SelectUp", "Select up", Moving),
+    ("libnevis::SelectDown", "Select down", Moving),
+    ("libnevis::SelectWordLeft", "Select a word left", Moving),
+    ("libnevis::SelectWordRight", "Select a word right", Moving),
+    ("libnevis::SelectHome", "Select to the start of the row", Moving),
+    ("libnevis::SelectEnd", "Select to the end of the row", Moving),
+    ("libnevis::SelectNoteStart", "Select to the start of the note", Moving),
+    ("libnevis::SelectNoteEnd", "Select to the end of the note", Moving),
+    ("libnevis::SelectPageUp", "Select a page up", Moving),
+    ("libnevis::SelectPageDown", "Select a page down", Moving),
 ];
 
 /// Keys that only work inside one widget, as its own (the text field's are the editor's
 /// again; the popups' and prompts' say so in them): by namespace, or by name.
 const INTERNAL: &[&str] = &[
-    "field::",
+    "libnevis::Field",
     "finder::",
     "prompt::",
     "help::",
-    "spelling::SpellMenuUp",
-    "spelling::SpellMenuDown",
-    "spelling::SpellMenuPick",
-    "spelling::SpellMenuClose",
-    "complete::",
+    "libnevis::SpellMenuUp",
+    "libnevis::SpellMenuDown",
+    "libnevis::SpellMenuPick",
+    "libnevis::SpellMenuClose",
+    "libnevis::Complete",
 ];
 
 /// A command as the palette lists it.
@@ -307,7 +307,7 @@ mod tests {
         let missing: Vec<&str> = gpui::generate_list_of_all_registered_actions()
             .map(|action| action.name)
             .filter(|name| !INTERNAL.iter().any(|internal| name.starts_with(internal)))
-            .filter(|name| ["editor::", "find::", "tabs::", "nevis::", "commands::", "sidebar::", "spelling::"].iter().any(|ns| name.starts_with(ns)))
+            .filter(|name| ["libnevis::", "tabs::", "nevis::", "commands::", "sidebar::"].iter().any(|ns| name.starts_with(ns)))
             .filter(|name| !NAMES.iter().any(|(n, _, _)| n == name))
             .collect();
         assert!(missing.is_empty(), "no name for {missing:?}");
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn the_sheet_lists_bound_actions_in_their_section_with_every_key() {
-        let keys = bound(&[("editor::Copy", "Ctrl+C"), ("editor::Copy", "Ctrl+Insert"), ("editor::Save", "Ctrl+S")]);
+        let keys = bound(&[("libnevis::Copy", "Ctrl+C"), ("libnevis::Copy", "Ctrl+Insert"), ("libnevis::Save", "Ctrl+S")]);
         assert_eq!(rows(Some(Section::Edit), &keys), [Row { label: "Copy".into(), keys: vec!["Ctrl+C".into(), "Ctrl+Insert".into()] }]);
         // Unbound actions (Undo here) are not shortcuts.
         assert!(!rows(Some(Section::Edit), &keys).iter().any(|r| r.label == "Undo"));
@@ -347,12 +347,12 @@ mod tests {
 
     #[test]
     fn the_palette_offers_commands_with_their_keys_but_no_caret_moves() {
-        let keys = bound(&[("tabs::NewTab", "Ctrl+T"), ("editor::Left", "Left")]);
+        let keys = bound(&[("tabs::NewTab", "Ctrl+T"), ("libnevis::Left", "Left")]);
         let commands = palette(&keys);
         let new_tab = commands.iter().find(|c| c.name == "tabs::NewTab").expect("New tab");
         assert_eq!(new_tab.keys, ["Ctrl+T"]);
-        assert!(commands.iter().any(|c| c.name == "editor::TableAddColumn"));
-        assert!(!commands.iter().any(|c| c.name == "editor::Left" || c.name == "find::ToggleCase"));
+        assert!(commands.iter().any(|c| c.name == "libnevis::TableAddColumn"));
+        assert!(!commands.iter().any(|c| c.name == "libnevis::Left" || c.name == "libnevis::ToggleCase"));
     }
 
     #[test]
@@ -362,7 +362,7 @@ mod tests {
         let found = nevis_core::fuzzy::rank("close tab", &labels);
         assert_eq!(commands[found[0]].name, "tabs::CloseTab");
         let found = nevis_core::fuzzy::rank("tbl del", &labels);
-        assert_eq!(commands[found[0]].name, "editor::TableDeleteColumn");
+        assert_eq!(commands[found[0]].name, "libnevis::TableDeleteColumn");
         assert!(nevis_core::fuzzy::rank("zzzz", &labels).is_empty());
     }
 }

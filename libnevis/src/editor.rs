@@ -26,7 +26,7 @@ use gpui::EventEmitter;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Subscription,
     Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div,
     fill, point, prelude::*, px, relative, size,
@@ -60,44 +60,69 @@ mod vault_tests;
 pub use spelling::add_word;
 
 actions!(
-    editor,
+    libnevis,
     [
+        /// Deletes the selection, or the character before the caret.
         Backspace,
+        /// Deletes the selection, or the character after the caret.
         Delete,
         /// Deletes from the caret to the start of the word before it.
         DeleteWordBack,
         /// Deletes from the caret to the end of the word after it.
         DeleteWordForward,
+        /// One character left on screen.
         Left,
+        /// One character right on screen.
         Right,
+        /// One row up.
         Up,
+        /// One row down.
         Down,
+        /// Extends the selection one character left.
         SelectLeft,
+        /// Extends the selection one character right.
         SelectRight,
+        /// Extends the selection one row up.
         SelectUp,
+        /// Extends the selection one row down.
         SelectDown,
-        /// One word left or right on screen (forward in a right-to-left paragraph).
+        /// One word left on screen (forward in a right-to-left paragraph).
         WordLeft,
+        /// One word right on screen.
         WordRight,
+        /// Extends the selection one word left.
         SelectWordLeft,
+        /// Extends the selection one word right.
         SelectWordRight,
-        /// To the start or end of the paragraph, or of the one before or after.
+        /// To the start of the paragraph, or of the one before.
         ParagraphUp,
+        /// To the end of the paragraph, or of the one after.
         ParagraphDown,
-        /// To the start or end of the wrapped row.
+        /// To the start of the wrapped row.
         Home,
+        /// To the end of the wrapped row.
         End,
+        /// Extends the selection to the start of the wrapped row.
         SelectHome,
+        /// Extends the selection to the end of the wrapped row.
         SelectEnd,
-        /// To the start or end of the note.
+        /// To the start of the note.
         NoteStart,
+        /// To the end of the note.
         NoteEnd,
+        /// Extends the selection to the start of the note.
         SelectNoteStart,
+        /// Extends the selection to the end of the note.
         SelectNoteEnd,
+        /// One screen up.
         PageUp,
+        /// One screen down.
         PageDown,
+        /// Extends the selection one screen up.
         SelectPageUp,
+        /// Extends the selection one screen down.
         SelectPageDown,
+        /// Selects the whole note.
         SelectAll,
         /// A line break; in Markdown it continues a list or quote, or adds a table row.
         Enter,
@@ -107,22 +132,33 @@ actions!(
         Tab,
         /// The previous table cell, or one indent off the lines.
         Outdent,
-        /// The caret's lines (or the selected ones) swap with the line above or below.
+        /// The caret's lines (or the selected ones) swap with the line above.
         MoveLinesUp,
+        /// The caret's lines (or the selected ones) swap with the line below.
         MoveLinesDown,
         /// Makes a Markdown link of the selection, or an empty one.
         MakeLink,
-        /// Table commands, on the caret's cell.
+        /// Adds a column to the caret's table.
         TableAddColumn,
+        /// Deletes the caret's table column.
         TableDeleteColumn,
+        /// Aligns the caret's table column left.
         TableAlignLeft,
+        /// Centers the caret's table column.
         TableAlignCenter,
+        /// Aligns the caret's table column right.
         TableAlignRight,
+        /// Undoes the last edit.
         Undo,
+        /// Redoes the last undone edit.
         Redo,
+        /// Copies the selection.
         Copy,
+        /// Cuts the selection.
         Cut,
+        /// Pastes the clipboard at the caret.
         Paste,
+        /// Asks the host to save the note (`Event::SaveRequested`).
         Save,
         /// Saves under a new name, asked for in the file dialog.
         SaveAs,
@@ -130,65 +166,6 @@ actions!(
         ToggleLineNumbers,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    find::bind_keys(cx);
-    let context = Some("Editor");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("shift-backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("ctrl-backspace", DeleteWordBack, context),
-        KeyBinding::new("ctrl-delete", DeleteWordForward, context),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new("ctrl-left", WordLeft, context),
-        KeyBinding::new("ctrl-right", WordRight, context),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
-        KeyBinding::new("ctrl-up", ParagraphUp, context),
-        KeyBinding::new("ctrl-down", ParagraphDown, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new("shift-home", SelectHome, context),
-        KeyBinding::new("shift-end", SelectEnd, context),
-        KeyBinding::new("ctrl-home", NoteStart, context),
-        KeyBinding::new("ctrl-end", NoteEnd, context),
-        KeyBinding::new("ctrl-shift-home", SelectNoteStart, context),
-        KeyBinding::new("ctrl-shift-end", SelectNoteEnd, context),
-        KeyBinding::new("pageup", PageUp, context),
-        KeyBinding::new("pagedown", PageDown, context),
-        KeyBinding::new("shift-pageup", SelectPageUp, context),
-        KeyBinding::new("shift-pagedown", SelectPageDown, context),
-        KeyBinding::new("ctrl-a", SelectAll, context),
-        KeyBinding::new("enter", Enter, context),
-        KeyBinding::new("shift-enter", Newline, context),
-        KeyBinding::new("tab", Tab, context),
-        KeyBinding::new("shift-tab", Outdent, context),
-        KeyBinding::new("alt-up", MoveLinesUp, context),
-        KeyBinding::new("alt-down", MoveLinesDown, context),
-        KeyBinding::new("ctrl-k", MakeLink, context),
-        KeyBinding::new("ctrl-z", Undo, context),
-        KeyBinding::new("ctrl-shift-z", Redo, context),
-        KeyBinding::new("ctrl-c", Copy, context),
-        KeyBinding::new("ctrl-insert", Copy, context),
-        KeyBinding::new("ctrl-x", Cut, context),
-        KeyBinding::new("shift-delete", Cut, context),
-        KeyBinding::new("ctrl-v", Paste, context),
-        KeyBinding::new("shift-insert", Paste, context),
-        KeyBinding::new("ctrl-s", Save, context),
-        KeyBinding::new("ctrl-shift-s", SaveAs, context),
-        KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, context),
-    ]);
-    spelling::bind_keys(cx);
-    complete::bind_keys(cx);
-}
 
 /// Space left and right of the text column, and above the first paragraph.
 const PAD: Pixels = px(40.);
@@ -2864,7 +2841,7 @@ impl Render for Editor {
             .id("editor")
             .role(if self.reading.on { gpui::Role::Document } else { gpui::Role::MultilineTextInput })
             .aria_label(if self.reading.on { "Note, rendered" } else { "Note" })
-            .key_context("Editor")
+            .key_context("Text")
             .track_focus(&self.focus)
             .cursor(if self.hand { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .size_full()

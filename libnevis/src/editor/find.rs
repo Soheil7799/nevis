@@ -15,7 +15,7 @@
 use std::ops::Range;
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, KeyBinding, MouseButton, SharedString,
+    App, AppContext, Context, Entity, Focusable, MouseButton, SharedString,
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use regex::RegexBuilder;
@@ -25,49 +25,32 @@ use crate::field::{self, Field};
 use crate::theme::{Style, hsla};
 
 actions!(
-    find,
+    libnevis,
     [
         /// Opens the find bar, with the selected text when it is one line.
         Find,
         /// Opens the find bar with the replace field.
         Replace,
+        /// Goes to the next match.
         FindNext,
+        /// Goes to the previous match.
         FindPrevious,
+        /// Closes the find bar.
         CloseFind,
         /// Replaces the current match and goes to the next one.
         ReplaceOne,
+        /// Replaces every match.
         ReplaceAll,
+        /// Turns match case on or off.
         ToggleCase,
+        /// Turns whole words on or off.
         ToggleWholeWords,
+        /// Turns regular expressions on or off.
         ToggleRegex,
         /// Between the find field and the replace field.
         SwitchField,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    field::bind_keys(cx);
-    // "Note" is the editor with its bar: these work in either.
-    let note = Some("Note");
-    let bar = Some("FindBar");
-    cx.bind_keys([
-        KeyBinding::new("ctrl-f", Find, note),
-        KeyBinding::new("ctrl-h", Replace, note),
-        KeyBinding::new("f3", FindNext, note),
-        KeyBinding::new("ctrl-g", FindNext, note),
-        KeyBinding::new("shift-f3", FindPrevious, note),
-        KeyBinding::new("ctrl-shift-g", FindPrevious, note),
-        KeyBinding::new("escape", CloseFind, bar),
-        KeyBinding::new("enter", FindNext, Some("FindBar && !Replacement")),
-        KeyBinding::new("shift-enter", FindPrevious, Some("FindBar && !Replacement")),
-        KeyBinding::new("enter", ReplaceOne, Some("Replacement")),
-        KeyBinding::new("alt-c", ToggleCase, bar),
-        KeyBinding::new("alt-w", ToggleWholeWords, bar),
-        KeyBinding::new("alt-r", ToggleRegex, bar),
-        KeyBinding::new("tab", SwitchField, bar),
-        KeyBinding::new("shift-tab", SwitchField, bar),
-    ]);
-}
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Options {
@@ -382,7 +365,7 @@ impl Editor {
     pub(super) fn with_find_bar(&self, note: impl IntoElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let bar = if self.find.open { Some(self.find_bar(window, cx)) } else { None };
         div()
-            .key_context("Note")
+            .key_context(self.options().key_context())
             .size_full()
             .flex()
             .flex_col()

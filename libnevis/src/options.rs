@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui::SharedString;
+
 /// The editor's behaviour. Built from `Default` with the `with_*` setters:
 ///
 /// ```
@@ -24,6 +26,7 @@ pub struct Options {
     spell_locales: Vec<String>,
     dictionary_dirs: Vec<PathBuf>,
     personal_dictionary_dir: Option<PathBuf>,
+    key_context: SharedString,
 }
 
 impl Default for Options {
@@ -42,6 +45,7 @@ impl Default for Options {
             spell_locales: Vec::new(),
             dictionary_dirs: Vec::new(),
             personal_dictionary_dir: None,
+            key_context: SharedString::new_static(crate::keys::DEFAULT_CONTEXT),
         }
     }
 }
@@ -158,6 +162,17 @@ impl Options {
     /// Sets `personal_dictionary_dir`.
     pub fn with_personal_dictionary_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.personal_dictionary_dir = dir;
+        self
+    }
+
+    /// The key context of the editor's root element, the one `bind_default_keys` was given
+    /// (`keys::DEFAULT_CONTEXT` unless set).
+    pub fn key_context(&self) -> &str {
+        &self.key_context
+    }
+    /// Sets `key_context`.
+    pub fn with_key_context(mut self, context: impl Into<SharedString>) -> Self {
+        self.key_context = context.into();
         self
     }
 }

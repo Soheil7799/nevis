@@ -21,6 +21,7 @@ pub mod file;
 pub mod fonts;
 pub mod gutter;
 pub mod history;
+pub mod keys;
 pub mod lines;
 pub mod markdown;
 mod options;
@@ -30,6 +31,7 @@ pub mod theme;
 pub mod vault;
 pub mod words;
 
+pub use keys::{bind_default_keys, init};
 pub use options::Options;
 pub use theme::Style;
 pub use vault::Vault;

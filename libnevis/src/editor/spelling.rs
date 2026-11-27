@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    AppContext, Context, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Task,
+    AppContext, Context, MouseButton, MouseDownEvent, Pixels, Point, Task,
     UnderlineStyle, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 use spellbook::Dictionary;
@@ -45,32 +45,22 @@ use crate::theme::hsla;
 use nevis_core::style;
 
 actions!(
-    spelling,
+    libnevis,
     [
         /// Turns spell checking on or off (Settings → Check spelling).
         ToggleSpellCheck,
         /// The note's menu at the caret: corrections for its word, editing and file commands.
         SpellMenu,
+        /// The menu row above.
         SpellMenuUp,
+        /// The menu row below.
         SpellMenuDown,
+        /// Runs the chosen menu row.
         SpellMenuPick,
+        /// Closes the menu.
         SpellMenuClose,
     ]
 );
-
-pub fn bind_keys(cx: &mut gpui::App) {
-    let note = Some("Editor");
-    // Bound after the editor's keys: in the open menu these win over the caret's moves.
-    let menu = Some("SpellMenu");
-    cx.bind_keys([
-        KeyBinding::new("shift-f10", SpellMenu, note),
-        KeyBinding::new("menu", SpellMenu, note),
-        KeyBinding::new("up", SpellMenuUp, menu),
-        KeyBinding::new("down", SpellMenuDown, menu),
-        KeyBinding::new("enter", SpellMenuPick, menu),
-        KeyBinding::new("escape", SpellMenuClose, menu),
-    ]);
-}
 
 /// Paragraphs checked above and below the ones in view, so a short scroll finds them done.
 const MARGIN: usize = 30;
@@ -151,17 +141,17 @@ impl Item {
 /// The menu's commands, as GTK nevis's text menu and its extra items have them.
 /// shortcut: Export, Print and the reading views join once nevis-gpui has them (#11, #19).
 const COMMANDS: [(&str, &str, u8); 13] = [
-    ("Cut", "editor::Cut", 2),
-    ("Copy", "editor::Copy", 2),
-    ("Paste", "editor::Paste", 2),
-    ("Select All", "editor::SelectAll", 2),
-    ("Make Link", "editor::MakeLink", 2),
+    ("Cut", "libnevis::Cut", 2),
+    ("Copy", "libnevis::Copy", 2),
+    ("Paste", "libnevis::Paste", 2),
+    ("Select All", "libnevis::SelectAll", 2),
+    ("Make Link", "libnevis::MakeLink", 2),
     ("New Tab", "tabs::NewTab", 3),
     ("Open…", "tabs::Open", 3),
     ("Open Folder…", "tabs::OpenFolder", 3),
-    ("Save", "editor::Save", 3),
-    ("Save As…", "editor::SaveAs", 3),
-    ("Find…", "find::Find", 4),
+    ("Save", "libnevis::Save", 3),
+    ("Save As…", "libnevis::SaveAs", 3),
+    ("Find…", "libnevis::Find", 4),
     ("Keyboard Shortcuts", "commands::ShowHelp", 5),
     ("About nevis", "commands::About", 5),
 ];
@@ -658,7 +648,7 @@ impl Editor {
             };
             list = list.child(row.on_click(cx.listener(move |e, _, w, cx| e.spell_pick(item.clone(), w, cx))));
         }
-        note.key_context("Editor SpellMenu")
+        note.key_context("Text SpellMenu")
             .on_action(cx.listener(|e, _: &SpellMenuUp, _, cx| e.spell_menu_move(false, cx)))
             .on_action(cx.listener(|e, _: &SpellMenuDown, _, cx| e.spell_menu_move(true, cx)))
             .on_action(cx.listener(Self::spell_menu_pick))

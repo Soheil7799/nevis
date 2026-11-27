@@ -11,7 +11,7 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
     div, fill, point, prelude::*, px, relative, size,
 };
@@ -22,44 +22,52 @@ use crate::theme::{self, hsla};
 use crate::{bidi, fonts};
 
 actions!(
-    field,
+    libnevis,
     [
+        /// Deletes the selection, or the character before the caret.
+        #[action(name = "FieldBackspace")]
         Backspace,
+        /// Deletes the selection, or the character after the caret.
+        #[action(name = "FieldDelete")]
         Delete,
+        /// One character left on screen.
+        #[action(name = "FieldLeft")]
         Left,
+        /// One character right on screen.
+        #[action(name = "FieldRight")]
         Right,
+        /// Extends the selection one character left.
+        #[action(name = "FieldSelectLeft")]
         SelectLeft,
+        /// Extends the selection one character right.
+        #[action(name = "FieldSelectRight")]
         SelectRight,
+        /// To the start of the field.
+        #[action(name = "FieldHome")]
         Home,
+        /// To the end of the field.
+        #[action(name = "FieldEnd")]
         End,
+        /// Extends the selection to the start.
+        #[action(name = "FieldSelectHome")]
         SelectHome,
+        /// Extends the selection to the end.
+        #[action(name = "FieldSelectEnd")]
         SelectEnd,
+        /// Selects the whole text.
+        #[action(name = "FieldSelectAll")]
         SelectAll,
+        /// Copies the selection.
+        #[action(name = "FieldCopy")]
         Copy,
+        /// Cuts the selection.
+        #[action(name = "FieldCut")]
         Cut,
+        /// Pastes the clipboard's text.
+        #[action(name = "FieldPaste")]
         Paste,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some("Field");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new("shift-home", SelectHome, context),
-        KeyBinding::new("shift-end", SelectEnd, context),
-        KeyBinding::new("ctrl-a", SelectAll, context),
-        KeyBinding::new("ctrl-c", Copy, context),
-        KeyBinding::new("ctrl-x", Cut, context),
-        KeyBinding::new("ctrl-v", Paste, context),
-    ]);
-}
 
 /// The text changed.
 pub struct Changed;

@@ -50,7 +50,11 @@ fn main() {
         theme::init(cx);
         prefs::init(cx);
         devhooks::start(cx);
-        editor::bind_keys(cx);
+        libnevis::init(cx);
+        // Each editor keeps `Options`' default key context, the one bound here.
+        if let Err(err) = libnevis::bind_default_keys(cx, libnevis::keys::DEFAULT_CONTEXT) {
+            eprintln!("nevis-gpui: the editor's keys: {err}");
+        }
         tabs::bind_keys(cx);
         commands::bind_keys(cx);
         // Every question a window asks, in nevis's own dialog (GPUI's own is white, mouse only).
