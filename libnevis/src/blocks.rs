@@ -22,7 +22,7 @@ use gpui::{
 
 use crate::lines::{Lines, line_align};
 use crate::markdown::{Styling, View};
-use crate::theme::{Theme, hsla};
+use crate::theme::{Style, hsla};
 use crate::{bidi, editor};
 use nevis_core::color::Rgb;
 use nevis_core::markdown::{caption_and_size, display_width, events};
@@ -59,7 +59,7 @@ fn row_height(font_size: Pixels) -> Pixels {
 }
 
 /// A callout kind's colour, from the theme (GTK nevis's `render::callout_color`).
-pub fn callout_color(kind: &str, theme: &Theme) -> Rgb {
+pub fn callout_color(kind: &str, theme: &Style) -> Rgb {
     let c = &theme.colors;
     match kind {
         "abstract" | "tip" => c.function,
@@ -119,7 +119,7 @@ impl Paint {
 }
 
 /// The text font at `weight`, as the editor sets it.
-fn body(theme: &Theme, weight: FontWeight) -> Font {
+fn body(theme: &Style, weight: FontWeight) -> Font {
     crate::fonts::font(theme.body.clone(), weight)
 }
 
@@ -257,7 +257,7 @@ impl Table {
     /// hidden), the header bold; long cells wrap, as in the rendered view.
     /// shortcut: cells show formulas and pictures as written; draw them with the rendered view
     /// (ticket 11).
-    fn new(source: &str, font_size: Pixels, theme: &Theme, window: &Window) -> Option<Table> {
+    fn new(source: &str, font_size: Pixels, theme: &Style, window: &Window) -> Option<Table> {
         let lines: Vec<&str> = source.lines().collect();
         let table = tables::Table::parse(&lines)?;
         let digit = window
@@ -325,7 +325,7 @@ impl Table {
 
     /// As the rendered view draws one: a rule under the header (in dim) and between the rows, no
     /// box; the header dim.
-    fn paint(&self, origin: Point<Pixels>, room: Pixels, theme: &Theme, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
+    fn paint(&self, origin: Point<Pixels>, room: Pixels, theme: &Style, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         let c = &theme.colors;
         let frame = Bounds::new(origin, size(self.size().width.min(room), self.size().height));
         let mut result = Ok(());
@@ -396,7 +396,7 @@ impl Embed {
     /// shortcut: nothing drawn over its text (checkboxes, inline formulas, rules show as
     /// written); draw `marks` here too if that is missed.
     #[allow(clippy::too_many_arguments, reason = "`make`'s, passed on")]
-    fn new(title: &str, text: &str, room: Pixels, font_size: Pixels, depth: u8, finder: &Finder, theme: &Theme, window: &Window) -> Embed {
+    fn new(title: &str, text: &str, room: Pixels, font_size: Pixels, depth: u8, finder: &Finder, theme: &Style, window: &Window) -> Embed {
         let link = hsla(theme.colors.link);
         let name = window
             .text_system()
@@ -461,8 +461,8 @@ pub enum Drawing {
     Picture(Arc<RenderImage>, Size<Pixels>),
     /// A formula block, centred.
     Math(Formula),
-    Table(Table, Theme),
-    Embed(Embed, Theme),
+    Table(Table, Style),
+    Embed(Embed, Style),
     /// A Mermaid diagram, centred (`diagrams`).
     Diagram(crate::diagrams::Diagram),
 }
@@ -570,7 +570,7 @@ pub fn row(pictures: &[Size<Pixels>], room: Pixels) -> Vec<Size<Pixels>> {
 /// `None` when it can't be drawn, and then it shows as written. `depth`: how many embedded notes
 /// deep it is (as in GTK nevis, a note embedded two deep shows its name only).
 #[allow(clippy::too_many_arguments, reason = "all of it needed, at two call sites")]
-pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size: Pixels, depth: u8, theme: &Theme, window: &Window) -> Option<Drawing> {
+pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size: Pixels, depth: u8, theme: &Style, window: &Window) -> Option<Drawing> {
     match block {
         Block::Table => Table::new(source, font_size, theme, window).map(|t| Drawing::Table(t, theme.clone())),
         Block::Math => {
@@ -677,7 +677,7 @@ pub struct Para<'a> {
 pub fn marks(
     para: &Para,
     found: &[(Range<usize>, &Mark)],
-    theme: &Theme,
+    theme: &Style,
     formula: &dyn Fn(&str, Pixels) -> Rc<Formula>,
     window: &Window,
 ) -> (Vec<Paint>, Vec<Bounds<Pixels>>) {
@@ -749,7 +749,7 @@ pub fn marks(
 /// A panel behind lines `top..bottom` (on screen) of a text column from `left`, `width` wide:
 /// a callout's or code block's rounded box, or a quote's bar (down the right side in a
 /// right-to-left quote), as GTK nevis's `draw_panels`.
-pub fn panel(look: crate::markdown::Panel, rtl: bool, top: Pixels, bottom: Pixels, left: Pixels, width: Pixels, theme: &Theme) -> PaintQuad {
+pub fn panel(look: crate::markdown::Panel, rtl: bool, top: Pixels, bottom: Pixels, left: Pixels, width: Pixels, theme: &Style) -> PaintQuad {
     use crate::markdown::Panel;
     let c = &theme.colors;
     let (start, end) = (left - PANEL_OUT, left + width + PANEL_OUT);

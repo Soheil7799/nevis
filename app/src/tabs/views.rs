@@ -24,6 +24,16 @@ pub(super) struct Mirror {
 const FOLLOW_AFTER: Duration = Duration::from_millis(300);
 
 impl Tabs {
+    /// Gives every editor, the rendered halves too, the theme's look as it is now.
+    pub(super) fn restyle(&mut self, cx: &mut Context<Self>) {
+        let style = crate::theme::style(cx);
+        for tab in &self.tabs {
+            for editor in std::iter::once(&tab.editor).chain(tab.mirror.as_ref().map(|m| &m.editor)) {
+                editor.update(cx, |e, cx| e.set_style(style.clone(), cx));
+            }
+        }
+    }
+
     /// The note in front between its rendered view and its source; side by side, the rendered
     /// view alone (as GTK nevis).
     pub(super) fn toggle_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {

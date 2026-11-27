@@ -22,7 +22,7 @@ use regex::RegexBuilder;
 
 use super::Editor;
 use crate::field::{self, Field};
-use crate::theme::hsla;
+use crate::theme::{Style, hsla};
 
 actions!(
     find,
@@ -157,9 +157,9 @@ pub struct FindState {
 }
 
 impl FindState {
-    pub fn new(cx: &mut Context<Editor>) -> Self {
-        let query = cx.new(|cx| Field::new("Find", "Find", cx));
-        let with = cx.new(|cx| Field::new("Replace with", "Replace with", cx));
+    pub fn new(style: &Style, cx: &mut Context<Editor>) -> Self {
+        let query = cx.new(|cx| Field::new("Find", "Find", style.clone(), cx));
+        let with = cx.new(|cx| Field::new("Replace with", "Replace with", style.clone(), cx));
         let typed = cx.subscribe(&query, |editor, _, _: &field::Changed, cx| {
             editor.find.select_from = Some(editor.sel.start);
             editor.search(cx);
@@ -177,6 +177,13 @@ impl FindState {
             task: None,
             select_from: None,
             _subscriptions: vec![typed],
+        }
+    }
+
+    /// The fields draw in `style` from now on.
+    pub fn set_style(&self, style: &Style, cx: &mut Context<Editor>) {
+        for field in [&self.query, &self.with] {
+            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
         }
     }
 }
@@ -448,7 +455,7 @@ impl Editor {
             .py_2()
             // As GTK nevis's: a tint of the page, rounded at the top as the page is.
             .bg(hsla(c.text).opacity(0.035))
-            .rounded_t(px(crate::theme::PAGE_RADIUS))
+            .rounded_t(self.theme.radius)
             .border_b_1()
             .border_color(hsla(c.text).opacity(0.07))
             .text_size(px(14.))

@@ -61,8 +61,8 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     pub fn new(page: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hex = cx.new(|cx| Field::new("Text colour, as #rrggbb", "#rrggbb", cx));
-        let filter = cx.new(|cx| Field::new("Font", "Find a font", cx));
+        let hex = cx.new(|cx| Field::new("Text colour, as #rrggbb", "#rrggbb", theme::style(cx), cx));
+        let filter = cx.new(|cx| Field::new("Font", "Find a font", theme::style(cx), cx));
         let subscriptions = vec![
             cx.observe_global::<Theme>(|this, cx| this.reread(cx)),
             cx.subscribe(&filter, |this, _, _: &field::Changed, cx| this.filter_fonts(cx)),
@@ -101,6 +101,10 @@ impl SettingsWindow {
         self.palettes = look::choices(&config, theme::system_dark(cx));
         self.choice = look::choice(&config);
         self.appearance = look::appearance(&config);
+        let style = theme::style(cx);
+        for field in [&self.hex, &self.filter] {
+            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
+        }
         cx.notify();
     }
 

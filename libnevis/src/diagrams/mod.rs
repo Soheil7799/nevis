@@ -17,13 +17,13 @@ use gpui::{
 use gpui::{LineJoin, PathStyle, StrokeOptions};
 
 use crate::lines::line_align;
-use crate::theme::{Theme, hsla};
+use crate::theme::{Style, hsla};
 use nevis_core::color::Rgb;
 
 /// The diagram a Mermaid block's `source` (its fences included) is, drawn at most `room` wide
 /// in text `font_size` big; `None` for a kind nevis doesn't draw (it shows as written, as in
 /// GTK nevis): flowcharts, state, class, Gantt and sequence diagrams, tried in that order.
-pub fn make(source: &str, room: Pixels, font_size: Pixels, theme: &Theme, window: &Window) -> Option<Diagram> {
+pub fn make(source: &str, room: Pixels, font_size: Pixels, theme: &Style, window: &Window) -> Option<Diagram> {
     let code = code(source);
     let pen = Pen { theme, font_size, window };
     let canvas = if let Some(chart) = nevis_core::flowchart::parse(&code).or_else(|| nevis_core::state::parse(&code)) {
@@ -51,7 +51,7 @@ pub fn fit(width: f32, room: f32) -> f32 {
 
 /// Where text goes and how it looks: the theme, the body font's size, the window to shape in.
 pub struct Pen<'a> {
-    pub theme: &'a Theme,
+    pub theme: &'a Style,
     pub font_size: Pixels,
     window: &'a Window,
 }

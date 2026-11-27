@@ -125,7 +125,7 @@ pub fn from_gtk(named: &Named) -> Option<Palette> {
 }
 
 /// Every colour nevis paints with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
     pub dark: bool,
     pub background: Rgb,

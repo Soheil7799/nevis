@@ -3,7 +3,7 @@
 //! it is made of. nevis-editor (`app/`) hosts it in its tabs.
 //!
 //! shortcut: libnevis 01 extracted it as it was, so every module is public and the editor still
-//! reads nevis's globals (`theme::Theme`, `prefs::Current`) and its environment (`devhooks`,
+//! reads nevis's settings global (`prefs::Current`) and its environment (`devhooks`,
 //! `bench`); later tickets give it a small API.
 
 pub mod aids;
@@ -26,3 +26,5 @@ pub mod rendered;
 pub mod syntax;
 pub mod theme;
 pub mod words;
+
+pub use theme::Style;

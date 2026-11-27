@@ -62,13 +62,11 @@ pub fn by_script(text: &str) -> Vec<(usize, bool)> {
     out
 }
 
-/// `text` in `color`, Persian pieces named in Vazirmatn (as the editor's runs: a fallback font
+/// `text` in `color` and the `body` font, Persian pieces named in Vazirmatn (as the editor's runs: a fallback font
 /// splits the shaping, and Persian words then come out in the wrong order), with `mark`'s
 /// bytes on its background.
-pub fn text(text: impl Into<SharedString>, color: Hsla, mark: Option<(Range<usize>, Hsla)>, cx: &App) -> StyledText {
+pub fn text(text: impl Into<SharedString>, color: Hsla, mark: Option<(Range<usize>, Hsla)>, body: &SharedString) -> StyledText {
     let text: SharedString = text.into();
-    // shortcut: libnevis 03, nevis's `Theme` global.
-    let body = cx.global::<crate::theme::Theme>().body.clone();
     let mut runs = Vec::new();
     let mut at = 0;
     for (len, persian) in by_script(&text) {

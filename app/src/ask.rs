@@ -36,7 +36,7 @@ impl Ask {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = Field::new(title, "", cx);
+            let mut field = Field::new(title, "", crate::theme::style(cx), cx);
             field.set_text(initial, cx);
             field.select(0..stem(initial), cx);
             field

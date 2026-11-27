@@ -176,6 +176,8 @@ pub struct Tabs {
     store_due: Option<Task<()>>,
     /// The palette, the outline or the shortcut sheet, over the tabs.
     command_popup: palette::Host,
+    /// Follows the theme and the settings (the text size): every editor gets the new look.
+    _restyle: [Subscription; 2],
 }
 
 /// The file's text and stamp (taken before reading, so a change made meanwhile is noticed);
@@ -190,7 +192,7 @@ fn read(path: &Path) -> Result<(String, Option<Stamp>), String> {
 }
 
 impl Tabs {
-    pub fn new(folder: Option<PathBuf>) -> Self {
+    pub fn new(folder: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         Tabs {
             tabs: Vec::new(),
             active: 0,
@@ -205,6 +207,10 @@ impl Tabs {
             title: String::new(),
             store_due: None,
             command_popup: palette::Host::default(),
+            _restyle: [
+                cx.observe_global::<crate::theme::Theme>(Self::restyle),
+                cx.observe_global::<crate::prefs::Current>(Self::restyle),
+            ],
         }
     }
 
@@ -288,7 +294,7 @@ impl Tabs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        let editor = cx.new(|cx| Editor::new(path, text, disk, window, cx));
+        let editor = cx.new(|cx| Editor::new(path, text, disk, crate::theme::style(cx), window, cx));
         self.add(editor, None, window, cx)
     }
 
@@ -406,7 +412,7 @@ impl Tabs {
         };
         let path = state.path.clone().unwrap_or_default();
         let editor = cx.new(|cx| {
-            let mut editor = Editor::new(path, &text, disk, window, cx);
+            let mut editor = Editor::new(path, &text, disk, crate::theme::style(cx), window, cx);
             if unsaved.is_some() {
                 editor.set_unsaved();
             }
@@ -923,7 +929,7 @@ impl Tabs {
 
 /// The page panel's margin in the frame and its corners (GTK nevis's `.nevis-island`).
 const PAGE_MARGIN: f32 = 6.;
-use libnevis::theme::PAGE_RADIUS;
+use crate::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
@@ -1283,7 +1289,7 @@ pub fn open_window(
     let handle = cx
         .open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut tabs = Tabs::new(None);
+                let mut tabs = Tabs::new(None, cx);
                 if let Some(folder) = folder {
                     tabs.show_folder(folder, window, cx);
                 }

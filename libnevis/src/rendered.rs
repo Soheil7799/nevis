@@ -12,7 +12,7 @@ use nevis_core::{backlinks, links, obsidian, vault};
 
 use crate::blocks::Paint;
 use crate::markdown::View;
-use crate::theme::{Theme, hsla};
+use crate::theme::{Style, hsla};
 
 /// The file a link's `target` names (decoded, `.md` added to a bare name, as `links::split`
 /// gives it) for a note in `note_folder`: beside it, else through its vault, as Obsidian
@@ -75,7 +75,7 @@ pub struct Backlinks {
 }
 
 impl Backlinks {
-    pub fn new(found: &[Linked], width: Pixels, font_size: Pixels, theme: &Theme, window: &Window) -> Backlinks {
+    pub fn new(found: &[Linked], width: Pixels, font_size: Pixels, theme: &Style, window: &Window) -> Backlinks {
         let c = &theme.colors;
         let small = font_size * 0.9;
         let row = |size: Pixels| (size * 1.5).round();
@@ -119,7 +119,7 @@ impl Backlinks {
 
     /// What to paint with the list's top-left at `origin`, and where its notes' names are, for
     /// clicks.
-    pub fn paint(&self, origin: Point<Pixels>, theme: &Theme) -> (Vec<Paint>, Vec<(Bounds<Pixels>, PathBuf)>) {
+    pub fn paint(&self, origin: Point<Pixels>, theme: &Style) -> (Vec<Paint>, Vec<(Bounds<Pixels>, PathBuf)>) {
         let rule = (origin.y + ABOVE / 2.).round();
         let mut paints = vec![Paint::Quad(fill(Bounds::new(point(origin.x, rule), size(self.width, px(1.))), hsla(theme.colors.rule)))];
         let mut names = Vec::new();

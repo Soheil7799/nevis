@@ -56,7 +56,7 @@ impl FolderSearch {
     /// The search through the notes under `root` for `query`, its field focused.
     pub fn new(root: PathBuf, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
-            let mut field = Field::new("Search in folder", "Search in folder", cx);
+            let mut field = Field::new("Search in folder", "Search in folder", crate::theme::style(cx), cx);
             field.set_text(query, cx);
             field
         });
