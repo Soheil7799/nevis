@@ -67,7 +67,7 @@ pub fn by_script(text: &str) -> Vec<(usize, bool)> {
 /// bytes on its background.
 pub fn text(text: impl Into<SharedString>, color: Hsla, mark: Option<(Range<usize>, Hsla)>, cx: &App) -> StyledText {
     let text: SharedString = text.into();
-    // shortcut: libnevis 02, nevis's `Theme` global.
+    // shortcut: libnevis 03, nevis's `Theme` global.
     let body = cx.global::<crate::theme::Theme>().body.clone();
     let mut runs = Vec::new();
     let mut at = 0;

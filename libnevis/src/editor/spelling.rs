@@ -203,7 +203,7 @@ pub struct SpellState {
 impl SpellState {
     pub fn new() -> Self {
         SpellState {
-            // shortcut: libnevis 03, nevis's settings file; the host is to pass `Options`.
+            // shortcut: libnevis 04, nevis's settings file; the host is to pass `Options`.
             on: nevis_core::settings::get().spell_check,
             dictionaries: None,
             known: Arc::default(),
@@ -705,7 +705,7 @@ fn misspelled(text: &str, skip: &[Range<usize>], dictionaries: &Dictionaries, kn
         .collect()
 }
 
-// shortcut: libnevis 03, XDG_* and the locale read from the environment (here, `locales`,
+// shortcut: libnevis 04, XDG_* and the locale read from the environment (here, `locales`,
 // `config_dir`); the host is to pass dictionaries in `Options`.
 /// Where Hunspell dictionaries are looked for: the user's, then the system's.
 fn dictionary_dirs() -> Vec<PathBuf> {

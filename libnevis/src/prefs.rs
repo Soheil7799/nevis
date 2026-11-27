@@ -2,7 +2,7 @@
 //! itself (line numbers and spell checking, from its menus). nevis-editor's Settings window
 //! sets them too (`app/src/prefs`).
 //!
-//! shortcut: libnevis 03, a global plus nevis's settings file; the host is to hand the editor
+//! shortcut: libnevis 04, a global plus nevis's settings file; the host is to hand the editor
 //! `Options` and hear about changes as events.
 
 use gpui::{App, Global};

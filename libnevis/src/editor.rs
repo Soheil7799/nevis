@@ -402,9 +402,9 @@ impl Editor {
             // shortcut: libnevis 04, the timing runs read NEVIS_BENCH here; the host is to switch them on.
             bench: Bench::from_env(),
             dev_input_done: false,
-            // shortcut: libnevis 03, nevis's settings file read here (and below); the host is to pass `Options`.
+            // shortcut: libnevis 04, nevis's settings file read here (and below); the host is to pass `Options`.
             font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
-            // shortcut: libnevis 02, nevis's `Theme` global (and its observer below); the host is to pass a `Style`.
+            // shortcut: libnevis 03, nevis's `Theme` global (and its observer below); the host is to pass a `Style`.
             theme: cx.global::<Theme>().clone(),
             // A new note is a Markdown note.
             markdown: is_markdown(&path) || path.as_os_str().is_empty(),
@@ -432,7 +432,7 @@ impl Editor {
             line_numbers: nevis_core::settings::get().line_numbers,
             reading: reading::Reading::default(),
             _watch: None,
-            // shortcut: libnevis 03, follows nevis's `prefs::Current` global; the host is to call `set_options`.
+            // shortcut: libnevis 04, follows nevis's `prefs::Current` global; the host is to call `set_options`.
             _settings_changed: cx.observe_global::<crate::prefs::Current>(Self::follow_settings),
             centered: nevis_core::settings::get().centered,
             autosave_due: None,

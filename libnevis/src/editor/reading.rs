@@ -96,7 +96,7 @@ impl Editor {
             && self.disk.is_some()
             && !text.is_empty()
             && nevis_core::settings::get().open_rendered
-            // shortcut: libnevis 03 and 04, nevis's settings and NEVIS_BENCH decide; the host is to pass `Options`.
+            // shortcut: libnevis 04 and 04, nevis's settings and NEVIS_BENCH decide; the host is to pass `Options`.
             && crate::devhooks::opens_rendered()
     }
 

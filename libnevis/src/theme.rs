@@ -1,7 +1,7 @@
 //! The colours and fonts the editor draws in: nevis's `Theme`, a global the host sets (nevis-editor
 //! reads it from nevis's files and follows them, `app/src/theme.rs`).
 //!
-//! shortcut: libnevis 02, a global of nevis's own; the host is to hand the editor a `Style`.
+//! shortcut: libnevis 03, a global of nevis's own; the host is to hand the editor a `Style`.
 
 use gpui::{App, Global, Hsla, Rgba, SharedString};
 use nevis_core::color::Rgb;

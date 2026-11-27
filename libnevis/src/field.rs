@@ -306,7 +306,7 @@ impl Focusable for Field {
 
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // shortcut: libnevis 02, nevis's `Theme` global (and in `paint` below).
+        // shortcut: libnevis 03, nevis's `Theme` global (and in `paint` below).
         let c = &cx.global::<Theme>().colors;
         div()
             .id(ElementId::Name(self.label.clone()))
