@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Packs nevis (gpui) for someone else to try, no Rust needed on their side:
+# dist/nevis-gpui-<version>-x86_64-linux.tar.gz (+ .sha256) holding the two programs, the
+# desktop entry, the systemd user service, the icon, the licences and an install.sh.
+# Built in an Ubuntu 24.04 container (podman) with this machine's rustup toolchain, so it runs
+# on Ubuntu 24.04 (glibc 2.39) and anything newer, as GTK nevis's releases do. LOCAL=1 builds
+# on this machine instead: it then needs this machine's glibc or newer.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+name="nevis-gpui-$version-x86_64-linux"
+out="dist/$name"
+jobs="${JOBS:-4}"
+
+if [[ "${LOCAL:-0}" == 1 ]]; then
+    # Paths of this machine (the home folder) are left out of the programs.
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
+        cargo build --release --locked -p nevis-editor -j "$jobs"
+    built=target/release
+else
+    toolchain=$(rustup toolchain list | awk '/default/ {print $1}')
+    podman run --rm \
+        -v "$PWD:/src:Z" \
+        -v "$HOME/.rustup/toolchains/$toolchain:/opt/rust:ro,Z" \
+        -v "$HOME/.cargo/registry:/cargo/registry:Z" \
+        -v "$HOME/.cargo/git:/cargo/git:Z" \
+        -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/src/target/ubuntu-24.04 \
+        -e RUSTFLAGS="--remap-path-prefix=/src=. --remap-path-prefix=/cargo=~/.cargo" \
+        -w /src docker.io/library/ubuntu:24.04 bash -c "
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                build-essential pkg-config ca-certificates libxkbcommon-dev libxkbcommon-x11-dev \
+                libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev >/dev/null
+            export PATH=/opt/rust/bin:\$PATH
+            cargo build --release --locked -p nevis-editor -j $jobs"
+    built=target/ubuntu-24.04/release
+fi
+
+rm -rf "$out" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"
+mkdir -p "$out/data" "$out/licenses"
+install -m755 "$built/nevis-gpui" "$built/nevis-gpui-launch" "$out/"
+install -m644 data/dev.shirvani.NevisGpui.desktop.in data/nevis-gpui.service.in \
+    data/dev.shirvani.Nevis.svg "$out/data/"
+install -m644 LICENSE "$out/licenses/LICENSE-nevis"
+install -m644 vendor/zed/LICENSE-APACHE "$out/licenses/LICENSE-APACHE-gpui"
+install -m644 vendor/cosmic-text/LICENSE-MIT "$out/licenses/LICENSE-MIT-cosmic-text"
+install -m644 libnevis/fonts/OFL-Onest.txt libnevis/fonts/OFL-Vazirmatn.txt "$out/licenses/"
+
+cat > "$out/install.sh" <<'EOF'
+#!/usr/bin/env bash
+# Installs nevis (gpui) for the current user: ~/.local/bin/nevis-gpui-launch and nevis-gpui,
+# the desktop entry "nevis (gpui)" and the user service that keeps it ready. Makes it the
+# default app for .txt and .md files unless NEVIS_DEFAULT=0. To remove it: ./install.sh --uninstall
+set -euo pipefail
+cd "$(dirname "$0")"
+bindir="$HOME/.local/bin"
+apps="$HOME/.local/share/applications"
+icons="$HOME/.local/share/icons/hicolor"
+units="$HOME/.config/systemd/user"
+
+if [[ "${1:-}" == --uninstall ]]; then
+    systemctl --user disable --now nevis-gpui.service 2>/dev/null || true
+    rm -f "$bindir/nevis-gpui" "$bindir/nevis-gpui-launch" "$units/nevis-gpui.service" \
+        "$apps/dev.shirvani.NevisGpui.desktop"
+    systemctl --user daemon-reload
+    echo "Removed nevis (gpui). Your notes, settings (~/.config/nevis) and drafts are left as they were."
+    exit 0
+fi
+
+install -Dm755 nevis-gpui "$bindir/nevis-gpui"
+install -Dm755 nevis-gpui-launch "$bindir/nevis-gpui-launch"
+mkdir -p "$apps" "$units"
+sed "s|@BINDIR@|$bindir|" data/dev.shirvani.NevisGpui.desktop.in > "$apps/dev.shirvani.NevisGpui.desktop"
+sed "s|@BINDIR@|$bindir|" data/nevis-gpui.service.in > "$units/nevis-gpui.service"
+install -Dm644 data/dev.shirvani.Nevis.svg "$icons/scalable/apps/dev.shirvani.Nevis.svg"
+update-desktop-database -q "$apps" 2>/dev/null || true
+if [[ "${NEVIS_DEFAULT:-1}" == 1 ]]; then
+    xdg-mime default dev.shirvani.NevisGpui.desktop text/plain text/markdown text/x-markdown
+fi
+systemctl --user daemon-reload
+systemctl --user enable nevis-gpui.service
+systemctl --user restart nevis-gpui.service
+echo "Installed nevis (gpui). Open a file with: nevis-gpui-launch notes.md (or from your file manager)."
+EOF
+chmod 755 "$out/install.sh"
+
+cat > "$out/README.txt" <<EOF
+nevis (gpui) $version, a test build
+
+A fast text and Markdown editor (Live Preview, Persian and right-to-left text, themes).
+
+Needs: Linux x86_64 with Wayland or X11, a Vulkan driver (Mesa is fine), and glibc 2.39
+or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch…). Optional: Hunspell dictionaries.
+
+Install:    ./install.sh          (NEVIS_DEFAULT=0 ./install.sh keeps your default editor)
+Open:       nevis-gpui-launch notes.md   or   nevis-gpui-launch ~/Notes
+Keys:       F1 lists every shortcut, Ctrl+Shift+P finds any command, Ctrl+, opens Settings.
+Uninstall:  ./install.sh --uninstall
+
+Licences are in licenses/: nevis is MIT; GPUI (Zed) is Apache-2.0; cosmic-text is MIT;
+the Onest and Vazirmatn fonts are under the SIL Open Font License.
+EOF
+
+tar -C dist -czf "dist/$name.tar.gz" "$name"
+(cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+echo "Packed dist/$name.tar.gz"
