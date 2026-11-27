@@ -224,7 +224,7 @@ enum Picture {
     Failed,
 }
 
-/// What the editor asks of the window around it (`tabs.rs`). The editor never opens URLs or
+/// What the editor asks of its host (the window around it). The editor never opens URLs or
 /// other files, picks paths or writes settings itself: it sends one of these and the host acts.
 ///
 /// ```
@@ -277,7 +277,7 @@ pub enum Event {
         word: String,
     },
     /// Follow a link to a note or file (its path part, decoded: `Plans`, `Trips/Sicily.md`),
-    /// found through the folder (`tabs.rs`): in a tab of its own when `new_tab`.
+    /// found by the host (through its vault): in a tab of its own when `new_tab`.
     Link {
         /// The link's path part, decoded.
         target: String,
