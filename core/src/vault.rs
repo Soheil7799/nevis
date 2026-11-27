@@ -135,6 +135,7 @@ fn renamed_in(source: &str, name: &str) -> Option<String> {
 const BIGGEST: u64 = 4 << 20;
 
 /// A note's headings and tags, to go to (Ctrl+P) and to complete as they are typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {
     pub path: String,
     pub headings: Vec<String>,

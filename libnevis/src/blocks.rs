@@ -517,9 +517,11 @@ impl Drawing {
 }
 
 /// What drawing a block needs from outside: the file a link's target names (`Editor::find`:
-/// beside the note, else in its vault), and the pictures loaded so far.
+/// beside the note, else in its vault), an embedded note's text (`Vault::read`), and the
+/// pictures loaded so far.
 pub struct Finder<'a> {
     pub find: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+    pub read: &'a dyn Fn(&Path) -> Option<String>,
     pub picture: &'a dyn Fn(&Path) -> Option<Arc<RenderImage>>,
 }
 
@@ -578,7 +580,7 @@ pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size
             Some(Drawing::Math(Formula::new(latex, false, font_size * 1.15, hsla(theme.colors.text), window)))
         }
         Block::Embed => {
-            let (title, text) = embedded(source, finder.find)?;
+            let (title, text) = embedded(source, finder)?;
             let text = if depth < 2 { text } else { String::new() };
             Some(Drawing::Embed(Embed::new(&title, &text, room, font_size, depth, finder, theme, window), theme.clone()))
         }
@@ -606,17 +608,17 @@ pub fn embed_url(source: &str) -> Option<String> {
 /// name, and the heading) and its text (that part of it); none when it isn't a note there.
 /// shortcut: read on the UI thread, once per drawing (notes are small); move it to the
 /// background if a slow disk shows.
-fn embedded(source: &str, find: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> Option<(String, String)> {
+fn embedded(source: &str, finder: &Finder) -> Option<(String, String)> {
     let url = embed_url(source)?;
     if links::has_scheme(&url) {
         return None;
     }
     let target = links::split(&url);
-    let path = find(&target.path)?;
+    let path = (finder.find)(&target.path)?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
         return None;
     }
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = (finder.read)(&path)?;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     Some(match &target.heading {
         Some(heading) => (format!("{name} \u{203A} {heading}"), nevis_core::markdown::section(&text, heading)),

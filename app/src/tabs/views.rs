@@ -213,11 +213,11 @@ impl Tabs {
 
     /// The window's folder changed: every editor finds files through its vault.
     pub(super) fn tell_folder(&mut self, cx: &mut Context<Self>) {
-        let folder = self.folder.clone();
+        self.vault = std::sync::Arc::new(crate::vault::Notes { window_folder: self.folder.clone() });
         for tab in &self.tabs {
             let halves = std::iter::once(&tab.editor).chain(tab.mirror.as_ref().map(|m| &m.editor));
             for editor in halves {
-                editor.update(cx, |e, _| e.set_window_folder(folder.clone()));
+                editor.update(cx, |e, cx| e.set_vault(Some(self.vault.clone()), cx));
             }
         }
     }
