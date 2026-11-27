@@ -119,6 +119,8 @@ impl Tabs {
             }
             editor::Event::Close => self.remove(editor.entity_id(), window, cx),
             editor::Event::Scrolled => self.follow_scroll(editor, cx),
+            // Kept by `prefs::init`, for every editor.
+            editor::Event::OptionsChanged => {}
             // From a rendered half only.
             editor::Event::EditAt(_) | editor::Event::Tick(_) | editor::Event::Save => {}
         }

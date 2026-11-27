@@ -1,6 +1,6 @@
 //! Spell checking (Settings → Writing → Check spelling), as GTK nevis's `src/spelling.rs` with
 //! libspelling, here with `spellbook` (decision D1) and the system's Hunspell dictionaries
-//! (`/usr/share/hunspell`, `/usr/share/myspell`; never bundled). Misspelled words get a wavy
+//! (in the host's `Options::dictionary_dirs`; never bundled). Misspelled words get a wavy
 //! underline in the theme's error colour.
 //!
 //! What is checked matches GTK nevis: in Markdown, everything except code, links' addresses
@@ -8,11 +8,11 @@
 //! files only comments and strings (GtkSourceView's `no-spell-check` class); plain text whole,
 //! less written-out addresses. Arabic-script words (Persian) are skipped as in GTK nevis unless
 //! a Persian dictionary (`fa*`) is installed; then they are checked with it, beside the
-//! language picked for the rest. The language is the one last picked (kept in
-//! `$XDG_CONFIG_HOME/nevis/spell-language`, the GTK app's file), else the system locale's.
-//! Words added to the dictionary go to enchant's personal word list for that language
-//! (`$XDG_CONFIG_HOME/enchant/<language>.dic`, where libspelling put them); ignored words last
-//! until nevis quits.
+//! language picked for the rest. The language is the one picked (`Options::spell_language`; the
+//! menu changes it and tells the host, which keeps it), else the system locale's. Words added
+//! to the dictionary go to the personal word list for that language
+//! (`<Options::personal_dictionary_dir>/<language>.dic`); ignored words last until the editor
+//! goes.
 //!
 //! Checking runs off the UI thread, on the paragraphs in view and `MARGIN` around them; results
 //! are kept by each paragraph's text and what of it is skipped, so an edit re-checks only its
@@ -38,7 +38,8 @@ use gpui::{
 use spellbook::Dictionary;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::Editor;
+use super::{Editor, Event};
+use crate::Options;
 use crate::syntax::Token;
 use crate::theme::hsla;
 use nevis_core::style;
@@ -201,10 +202,9 @@ pub struct SpellState {
 }
 
 impl SpellState {
-    pub fn new() -> Self {
+    pub fn new(on: bool) -> Self {
         SpellState {
-            // shortcut: libnevis 04, nevis's settings file; the host is to pass `Options`.
-            on: nevis_core::settings::get().spell_check,
+            on,
             dictionaries: None,
             known: Arc::default(),
             loading: None,
@@ -224,6 +224,13 @@ impl SpellState {
     pub fn follow(&mut self, on: bool) {
         self.on = on;
         self.menu = None;
+    }
+
+    /// Loads the dictionaries again, at the next check (the language or folders changed).
+    pub fn reload(&mut self) {
+        self.dictionaries = None;
+        self.menu = None;
+        self.forget();
     }
 
     /// Forgets every result (the dictionaries or the known words changed).
@@ -386,8 +393,9 @@ impl Editor {
         if self.spell.loading.is_some() {
             return;
         }
+        let options = self.options.clone();
         self.spell.loading = Some(cx.spawn(async move |this, cx| {
-            let loaded = cx.background_spawn(async move { load(saved_language().as_deref()) }).await;
+            let loaded = cx.background_spawn(async move { load(&options) }).await;
             this.update(cx, |editor, cx| {
                 editor.spell.loading = None;
                 match loaded {
@@ -400,8 +408,8 @@ impl Editor {
                         eprintln!("nevis-gpui: spell checking: {err}");
                         editor.spell.on = false;
                         if std::mem::take(&mut editor.spell.tell_missing) {
-                            // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event`.
-                            crate::prefs::change(|s| s.spell_check = false, cx);
+                            editor.options = editor.options.clone().with_spell_check(false);
+                            cx.emit(Event::OptionsChanged);
                             editor.spell.missing = true;
                         }
                     }
@@ -416,13 +424,14 @@ impl Editor {
         self.set_spell_check(!self.spell.on, window, cx);
     }
 
-    /// Turns spell checking on or off for this note, and in the settings.
+    /// Turns spell checking on or off for this note, and tells the host
+    /// (`Event::OptionsChanged`).
     pub fn set_spell_check(&mut self, on: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.spell.on = on;
         self.spell.tell_missing = on;
         self.spell.menu = None;
-        // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event`.
-        crate::prefs::change(|s| s.spell_check = on, cx);
+        self.options = self.options.clone().with_spell_check(on);
+        cx.emit(Event::OptionsChanged);
         cx.notify();
     }
 
@@ -553,7 +562,8 @@ impl Editor {
                 let Some((_, word)) = menu.word else { return };
                 if item == Item::Add
                     && let Some(d) = &self.spell.dictionaries
-                    && let Err(err) = add_word(d.language_of(&word), &word)
+                    && let Some(dir) = self.options.personal_dictionary_dir()
+                    && let Err(err) = add_word(dir, d.language_of(&word), &word)
                 {
                     self.alert("The word wasn't added to the dictionary", &err, window, cx);
                 }
@@ -567,11 +577,9 @@ impl Editor {
                 Err(err) => eprintln!("nevis-gpui: no command {action}: {err}"),
             },
             Item::Language(language) => {
-                if let Err(err) = save_language(&language) {
-                    eprintln!("nevis-gpui: spell language not kept: {err}");
-                }
-                self.spell.dictionaries = None;
-                self.spell.forget();
+                self.options = self.options.clone().with_spell_language(Some(language));
+                self.spell.reload();
+                cx.emit(Event::OptionsChanged);
             }
         }
     }
@@ -705,35 +713,20 @@ fn misspelled(text: &str, skip: &[Range<usize>], dictionaries: &Dictionaries, kn
         .collect()
 }
 
-// shortcut: libnevis 04, XDG_* and the locale read from the environment (here, `locales`,
-// `config_dir`); the host is to pass dictionaries in `Options`.
-/// Where Hunspell dictionaries are looked for: the user's, then the system's.
-fn dictionary_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let home = std::env::home_dir().unwrap_or_default();
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|d| d.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    dirs.push(data_home.join("hunspell"));
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
-    for dir in data_dirs.split(':').filter(|d| d.starts_with('/')) {
-        for sub in ["hunspell", "myspell", "myspell/dicts"] {
-            dirs.push(Path::new(dir).join(sub));
-        }
-    }
-    dirs
+/// Whether `a` and `b` load different dictionaries or word lists.
+pub(super) fn dictionaries_differ(a: &Options, b: &Options) -> bool {
+    a.spell_language() != b.spell_language()
+        || a.spell_locales() != b.spell_locales()
+        || a.dictionary_dirs() != b.dictionary_dirs()
+        || a.personal_dictionary_dir() != b.personal_dictionary_dir()
 }
 
 /// The dictionaries installed: name and `.dic` path, sorted; the first found of each name, and
 /// of each file (`en_US` is a link to `en_US-large` on Arch: listed once, by the shorter name).
-fn installed() -> Vec<(String, PathBuf)> {
+fn installed(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf, PathBuf)> = Vec::new();
-    for dir in dictionary_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
@@ -786,17 +779,6 @@ pub fn pick_language(installed: &[String], saved: Option<&str>, locales: &[Strin
     installed.first().cloned()
 }
 
-/// The system's languages, in GLib's order (`LANGUAGE` is a list).
-fn locales() -> Vec<String> {
-    let mut out = Vec::new();
-    for name in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(name) {
-            out.extend(value.split(':').filter(|v| !v.is_empty()).map(str::to_owned));
-        }
-    }
-    out
-}
-
 /// A dictionary, parsed once for every editor.
 fn dictionary(path: &Path) -> Result<Arc<Dictionary>, String> {
     static PARSED: Mutex<Vec<(PathBuf, Arc<Dictionary>)>> = Mutex::new(Vec::new());
@@ -813,9 +795,9 @@ fn dictionary(path: &Path) -> Result<Arc<Dictionary>, String> {
     Ok(d)
 }
 
-/// The dictionaries for `saved` (or the system's language), and the personal words of both.
-fn load(saved: Option<&str>) -> Result<(Dictionaries, HashSet<String>), String> {
-    let installed = installed();
+/// The dictionaries for the language picked (or the system's), and the personal words of both.
+fn load(options: &Options) -> Result<(Dictionaries, HashSet<String>), String> {
+    let installed = installed(options.dictionary_dirs());
     // The languages to pick from; a Persian one is always used for Persian words.
     let names: Vec<String> = installed.iter().map(|(n, _)| n.clone()).filter(|n| !is_arabic_name(n)).collect();
     let arabic_language = installed
@@ -824,9 +806,9 @@ fn load(saved: Option<&str>) -> Result<(Dictionaries, HashSet<String>), String> 
         .find(|n| n.as_str() == "fa" || n.starts_with("fa_"))
         .or_else(|| installed.iter().map(|(n, _)| n).find(|n| is_arabic_name(n)))
         .cloned();
-    let language = pick_language(&names, saved, &locales())
+    let language = pick_language(&names, options.spell_language(), options.spell_locales())
         .or_else(|| arabic_language.clone())
-        .ok_or("no Hunspell dictionary in /usr/share/hunspell or /usr/share/myspell")?;
+        .ok_or("no Hunspell dictionary in the dictionary folders")?;
     let path_of = |name: &str| installed.iter().find(|(n, _)| n == name).map(|(_, p)| p.clone());
     let main = match is_arabic_name(&language) {
         true => None,
@@ -844,53 +826,26 @@ fn load(saved: Option<&str>) -> Result<(Dictionaries, HashSet<String>), String> 
     };
     let mut known = HashSet::new();
     for name in std::iter::once(language.as_str()).chain(arabic.as_ref().map(|(n, _)| n.as_str())) {
-        if let Ok(text) = std::fs::read_to_string(personal_file(name)) {
+        let Some(dir) = options.personal_dictionary_dir() else { break };
+        if let Ok(text) = std::fs::read_to_string(personal_file(dir, name)) {
             known.extend(text.lines().map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned));
         }
     }
     Ok((Dictionaries { language, installed: names, main, arabic }, known))
 }
 
-fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|d| d.is_absolute())
-        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"))
+/// The personal word list for `language` in `dir`.
+fn personal_file(dir: &Path, language: &str) -> PathBuf {
+    dir.join(format!("{language}.dic"))
 }
 
-/// Enchant's personal word list for `language`, where libspelling added words for GTK nevis.
-fn personal_file(language: &str) -> PathBuf {
-    config_dir().join("enchant").join(format!("{language}.dic"))
-}
-
-fn add_word(language: &str, word: &str) -> Result<(), String> {
+fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), String> {
     use std::io::Write;
-    let path = personal_file(language);
+    let path = personal_file(dir, language);
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(fail)?;
-    }
+    std::fs::create_dir_all(dir).map_err(fail)?;
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(fail)?;
     writeln!(file, "{word}").map_err(fail)
-}
-
-/// The GTK app's file for the language picked last.
-fn language_file() -> PathBuf {
-    config_dir().join("nevis").join("spell-language")
-}
-
-fn saved_language() -> Option<String> {
-    let text = std::fs::read_to_string(language_file()).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-fn save_language(language: &str) -> std::io::Result<()> {
-    let path = language_file();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, language)
 }
 
 #[cfg(test)]

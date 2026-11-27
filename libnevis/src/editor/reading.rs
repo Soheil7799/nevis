@@ -90,14 +90,12 @@ impl Editor {
     }
 
     /// A note with `text` opens rendered: a Markdown file with something in it, unless the
-    /// settings say otherwise (as GTK nevis; timing runs open the source unless asked).
+    /// options say otherwise (as GTK nevis).
     pub(super) fn opens_rendered(&self, text: &str) -> bool {
         self.markdown
             && self.disk.is_some()
             && !text.is_empty()
-            && nevis_core::settings::get().open_rendered
-            // shortcut: libnevis 04 and 04, nevis's settings and NEVIS_BENCH decide; the host is to pass `Options`.
-            && crate::devhooks::opens_rendered()
+            && self.options.open_rendered()
     }
 
     /// Shows the rendered view (`on`) or the source. Both show the same paragraph at the top;
@@ -144,11 +142,10 @@ impl Editor {
         self.reading.on
     }
 
-    /// Flow scripts (`NEVIS_CONTROL`) see how long a switch took to paint.
+    /// Timing builds (the `bench` feature) tell how long a switch took to paint.
     pub(super) fn switch_painted(&mut self) {
         if let Some(started) = self.reading.switched.take()
-            // shortcut: libnevis 04, reads the environment.
-            && std::env::var_os("NEVIS_CONTROL").is_some()
+            && cfg!(feature = "bench")
         {
             let ms = started.elapsed().as_secs_f64() * 1000.;
             eprintln!("nevis-gpui: switched to the {} in {ms:.1} ms", if self.reading.on { "rendered view" } else { "source" });
@@ -351,11 +348,11 @@ impl Editor {
 
     /// The rendered half of a side by side view of this note, at the same place.
     pub fn new_mirror(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
-        let (path, text, disk) = (self.path.clone(), self.rope.to_string(), self.disk);
+        let (path, text, disk, options) = (self.path.clone(), self.rope.to_string(), self.disk, self.options.clone());
         let style = self.theme.clone();
         let (version, top, folder) = (self.version, (self.top_line, self.top_offset), self.reading.window_folder.clone());
         cx.new(|cx| {
-            let mut mirror = Editor::new(path, &text, disk, style, window, cx);
+            let mut mirror = Editor::new(path, &text, disk, style, options, window, cx);
             // The source follows the file; this follows the source.
             mirror._watch = None;
             mirror.reading.on = true;

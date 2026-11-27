@@ -75,7 +75,7 @@ impl Bench {
         if !cfg!(feature = "bench") {
             return None;
         }
-        let mode = match std::env::var("NEVIS_BENCH").ok()?.as_str() {
+        let mode = match var("NEVIS_BENCH")?.as_str() {
             "open" => Mode::Open,
             "type" => Mode::Type,
             "type-frames" => Mode::TypeFrames,
@@ -91,8 +91,7 @@ impl Bench {
         let now_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let t0 = std::env::var("NEVIS_T0")
-            .ok()
+        let t0 = var("NEVIS_T0")
             .and_then(|t| t.trim().parse::<u128>().ok());
         let exec_offset_ms = t0.map_or(0.0, |t0| now_ns.saturating_sub(t0) as f64 / 1e6);
         Some(Bench {
@@ -120,6 +119,17 @@ impl Bench {
         let i = self.typed % TYPED.len();
         self.typed += 1;
         &TYPED[i..i + 1]
+    }
+}
+
+/// An environment variable: read only in the `bench` feature's build.
+fn var(name: &str) -> Option<String> {
+    #[cfg(feature = "bench")]
+    return std::env::var(name).ok();
+    #[cfg(not(feature = "bench"))]
+    {
+        let _ = name;
+        None
     }
 }
 
@@ -215,7 +225,6 @@ fn finish(editor: &mut Editor, cx: &mut Context<Editor>) {
 
 /// Called at the end of every paint of the editor.
 pub fn painted(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    editor.dev_input(cx);
     let Some(b) = editor.bench.as_mut() else {
         return;
     };

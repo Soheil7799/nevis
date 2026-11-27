@@ -27,7 +27,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style, Subscription,
+    Pixels, Point, PromptLevel, ScrollEvent, ShapedLine, StrikethroughStyle, Style,
     Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div,
     fill, point, prelude::*, px, relative, size,
 };
@@ -43,6 +43,7 @@ use crate::lines::Lines;
 use crate::markdown::{self, Styling, View};
 use crate::syntax::Highlights;
 use crate::theme::{self, hsla};
+use crate::Options;
 use crate::{aids, bidi, fonts, gutter, words};
 use nevis_core::color::Rgb;
 use nevis_core::links;
@@ -264,6 +265,10 @@ pub enum Event {
     Scrolled,
     /// The tab may close now (its unsaved changes were saved or let go).
     Close,
+    /// The user changed this editor's options from its own menus or keys (line numbers, spell
+    /// checking, the spelling language): `options()` has them. A host that shares options
+    /// keeps them and passes them on.
+    OptionsChanged,
 }
 
 impl EventEmitter<Event> for Editor {}
@@ -303,7 +308,8 @@ pub struct Editor {
     /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
     drag: (usize, Range<usize>),
     pub bench: Option<Bench>,
-    dev_input_done: bool,
+    /// The host's options, as last set (`set_options`); the fields below follow them.
+    options: Options,
     /// Text size in pixels (the style's).
     font_size: f32,
     theme: theme::Style,
@@ -350,8 +356,6 @@ pub struct Editor {
     /// The rendered view (`reading.rs`) and what it keeps.
     reading: reading::Reading,
     _watch: Option<(notify::RecommendedWatcher, Task<()>)>,
-    /// Follows Settings (`prefs::Current`): Live Preview, line numbers, spelling, width.
-    _settings_changed: Subscription,
     /// Text is centred in a readable column (Settings → Width).
     centered: bool,
     /// With autosave on: the save waiting for typing to stop, and the text's version it is for.
@@ -366,12 +370,13 @@ fn is_markdown(path: &std::path::Path) -> bool {
 
 impl Editor {
     /// `disk`: the file's stamp, taken before `text` was read from it; `style`: how it looks
-    /// (`set_style` changes it).
+    /// (`set_style` changes it); `options`: what it does (`set_options` changes them).
     pub fn new(
         path: PathBuf,
         text: &str,
         disk: Option<Stamp>,
         style: theme::Style,
+        options: Options,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -399,15 +404,13 @@ impl Editor {
             text_left: px(0.),
             selecting: false,
             drag: (1, 0..0),
-            // shortcut: libnevis 04, the timing runs read NEVIS_BENCH here; the host is to switch them on.
+            // Timing runs: only the `bench` feature's build reads NEVIS_BENCH.
             bench: Bench::from_env(),
-            dev_input_done: false,
-            // shortcut: libnevis 04, nevis's settings file read below; the host is to pass `Options`.
             font_size: style.text_size.into(),
             theme: style.clone(),
             // A new note is a Markdown note.
             markdown: is_markdown(&path) || path.as_os_str().is_empty(),
-            live: nevis_core::settings::get().live_preview,
+            live: options.live_preview(),
             styled: None,
             version: 0,
             parsing: None,
@@ -418,7 +421,7 @@ impl Editor {
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(&style, cx),
-            spell: spelling::SpellState::new(),
+            spell: spelling::SpellState::new(options.spell_check()),
             complete: complete::CompleteState::default(),
             window_folder: None,
             drawings: RefCell::default(),
@@ -428,18 +431,17 @@ impl Editor {
             dollar_width: Cell::new(None),
             tasks: Vec::new(),
             syntax: Highlights::new(&path, lines, is_markdown(&path)),
-            line_numbers: nevis_core::settings::get().line_numbers,
+            line_numbers: options.line_numbers(),
             reading: reading::Reading::default(),
             _watch: None,
-            // shortcut: libnevis 04, follows nevis's `prefs::Current` global; the host is to call `set_options`.
-            _settings_changed: cx.observe_global::<crate::prefs::Current>(Self::follow_settings),
-            centered: nevis_core::settings::get().centered,
+            centered: options.centered(),
+            options,
             autosave_due: None,
             path,
         };
         editor.watch(window, cx);
         editor.reading.on = editor.opens_rendered(text);
-        editor.with_dev_selection()
+        editor
     }
 
     /// Follows the file's folder (a file is often replaced by a rename, which a watch on the
@@ -487,45 +489,13 @@ impl Editor {
         self._watch = Some((watcher, task));
     }
 
-    // shortcut: libnevis 04, NEVIS_SELECT, NEVIS_CLICK and NEVIS_TYPE read from the environment.
-    /// `NEVIS_SELECT=a-b` (debug builds, for screenshots): start with bytes a..b selected (the
-    /// caret at b).
-    fn with_dev_selection(mut self) -> Self {
-        if cfg!(debug_assertions)
-            && let Some((a, b)) = std::env::var("NEVIS_SELECT").ok().and_then(|v| {
-                let (a, b) = v.split_once('-')?;
-                Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?))
-            })
-        {
-            let len = self.rope.len_bytes();
-            self.sel = a.min(b).min(len)..a.max(b).min(len);
-            self.reversed = b < a;
-            self.reveal = true;
-        }
-        self
-    }
-
-    /// Debug builds, for screenshots, once after the first paint: `NEVIS_CLICK=x,y` shift-clicks
-    /// there (window coordinates; the selection runs from the caret), then `NEVIS_TYPE=text`
-    /// types at the caret.
-    pub fn dev_input(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(debug_assertions) || std::mem::replace(&mut self.dev_input_done, true) {
-            return;
-        }
-        if let Some((x, y)) = std::env::var("NEVIS_CLICK").ok().and_then(|v| {
-            let (x, y) = v.split_once(',')?;
-            Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
-        }) {
-            let at = self.index_at(point(px(x), px(y)));
-            self.select_to(at, cx);
-        }
-        if let Ok(text) = std::env::var("NEVIS_TYPE") {
-            for ch in text.chars() {
-                let mut buf = [0; 4];
-                self.apply(self.sel.clone(), ch.encode_utf8(&mut buf), true);
-            }
-            cx.notify();
-        }
+    /// Selects bytes `anchor..caret` (either way round, clamped to the text) and shows the caret.
+    pub fn select(&mut self, anchor: usize, caret: usize, cx: &mut Context<Self>) {
+        let len = self.rope.len_bytes();
+        self.sel = anchor.min(caret).min(len)..anchor.max(caret).min(len);
+        self.reversed = caret < anchor;
+        self.reveal = true;
+        cx.notify();
     }
 
     /// The paragraph at the top of the view.
@@ -1435,10 +1405,9 @@ impl Editor {
     }
 
     fn toggle_line_numbers(&mut self, _: &ToggleLineNumbers, _: &mut Window, cx: &mut Context<Self>) {
-        let on = !self.line_numbers;
-        // Every editor follows, this one included (`follow_settings`).
-        // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event` and decide.
-        crate::prefs::change(|s| s.line_numbers = on, cx);
+        let options = self.options.clone().with_line_numbers(!self.line_numbers);
+        self.set_options(options, cx);
+        cx.emit(Event::OptionsChanged);
     }
 
     /// Draws in `style` from now on (the host's theme changed).
@@ -1455,39 +1424,48 @@ impl Editor {
         cx.notify();
     }
 
-    /// The settings changed (in Settings, or a shortcut in any window): this note follows.
-    fn follow_settings(&mut self, cx: &mut Context<Self>) {
-        let now = cx.global::<crate::prefs::Current>().0;
-        if now.centered != self.centered {
-            self.centered = now.centered;
+    /// The editor's options, as last set (by the host, or by its own menus and keys).
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// Follows new options (the host's settings changed): only what changed is redone.
+    pub fn set_options(&mut self, options: Options, cx: &mut Context<Self>) {
+        let now = &options;
+        if now.centered() != self.centered {
+            self.centered = now.centered();
             self.heights.fill(None);
         }
-        if now.live_preview != self.live {
-            self.live = now.live_preview;
+        if now.live_preview() != self.live {
+            self.live = now.live_preview();
             // Styled again with the markup hidden, or shown.
             self.styled = None;
             self.parsing = None;
             self.edits.clear();
             self.heights.fill(None);
         }
-        if now.line_numbers != self.line_numbers {
-            self.line_numbers = now.line_numbers;
+        if now.line_numbers() != self.line_numbers {
+            self.line_numbers = now.line_numbers();
             // Fence lines keep their height beside numbers, and lose it without.
             self.heights.fill(None);
         }
-        if now.spell_check != self.spell.on {
-            self.spell.follow(now.spell_check);
+        if now.spell_check() != self.spell.on {
+            self.spell.follow(now.spell_check());
         }
-        if !now.autosave {
+        if spelling::dictionaries_differ(&self.options, now) {
+            self.spell.reload();
+        }
+        if !now.autosave() {
             self.autosave_due = None;
         }
+        self.options = options;
         cx.notify();
     }
 
     /// With autosave on, saves a file a second after its text last changed (as GTK nevis). New
     /// notes are left alone: they ask for a name first.
     fn queue_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.history.is_modified() && !self.path.as_os_str().is_empty() && nevis_core::settings::get().autosave;
+        let wanted = self.history.is_modified() && !self.path.as_os_str().is_empty() && self.options.autosave();
         if !wanted {
             self.autosave_due = None;
             return;
@@ -2199,7 +2177,7 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        let lists = nevis_core::settings::get().continue_lists;
+        let lists = self.options.continue_lists();
         let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, lists);
         self.aid(change, window, cx);
     }
@@ -2291,12 +2269,17 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        // shortcut: libnevis 04, the dev hooks' picture stands in for the clipboard.
-        let item = crate::devhooks::pasted().or_else(|| cx.read_from_clipboard());
-        if item.as_ref().is_some_and(|item| self.paste_attachment(item, window, cx)) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste_item(item, window, cx);
+        }
+    }
+
+    /// Pastes `item` as if from the clipboard (a picture becomes an attachment).
+    pub fn paste_item(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_attachment(&item, window, cx) {
             return;
         }
-        if let Some(text) = item.and_then(|item| item.text()) {
+        if let Some(text) = item.text() {
             if self.markdown
                 && let Some(change) = aids::paste_link(&self.selected_text(), &text, self.sel.clone())
             {
@@ -2834,10 +2817,8 @@ impl Element for EditorElement {
         });
         self.editor
             .update(cx, |editor, cx| {
-                // shortcut: libnevis 04, timing runs and NEVIS_SNAPSHOT hook into every paint.
                 crate::bench::painted(editor, window, cx);
                 editor.switch_painted();
-                crate::devhooks::painted(cx);
             });
     }
 }
