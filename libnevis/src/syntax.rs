@@ -714,7 +714,14 @@ mod tests {
 
     #[test]
     fn stale_tokens_fit_the_new_text() {
-        let theme = crate::theme::resolve(Path::new("/nonexistent"), true);
+        // Adwaita's dark palette: what nevis's theme is with no settings and no GTK colours.
+        let palette = nevis_core::palettes::built_in().into_iter().find(|p| p.id == "adwaita-dark").unwrap();
+        let theme = Theme {
+            colors: nevis_core::palettes::Colors::from(&palette),
+            palette,
+            body: crate::theme::DEFAULT_BODY.into(),
+            mono: crate::theme::DEFAULT_MONO.into(),
+        };
         // Tokens of "ab": a two-byte Persian letter now sits where the cut was.
         let runs = runs(
             "aسb",

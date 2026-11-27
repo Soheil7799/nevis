@@ -34,8 +34,8 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["app", "core"]
-# Zed's GPUI crates, patched (vendor/PATCHES.md): built only as nevis-gpui's dependencies.
+members = ["app", "core", "libnevis"]
+# Zed's GPUI crates, patched (vendor/PATCHES.md): built only as libnevis's and nevis-editor's dependencies.
 exclude = ["vendor"]
 
 # Zed's own [patch]es, which cargo ignores in a path dependency, so repeated here.

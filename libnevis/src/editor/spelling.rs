@@ -203,6 +203,7 @@ pub struct SpellState {
 impl SpellState {
     pub fn new() -> Self {
         SpellState {
+            // shortcut: libnevis 03, nevis's settings file; the host is to pass `Options`.
             on: nevis_core::settings::get().spell_check,
             dictionaries: None,
             known: Arc::default(),
@@ -399,6 +400,7 @@ impl Editor {
                         eprintln!("nevis-gpui: spell checking: {err}");
                         editor.spell.on = false;
                         if std::mem::take(&mut editor.spell.tell_missing) {
+                            // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event`.
                             crate::prefs::change(|s| s.spell_check = false, cx);
                             editor.spell.missing = true;
                         }
@@ -419,6 +421,7 @@ impl Editor {
         self.spell.on = on;
         self.spell.tell_missing = on;
         self.spell.menu = None;
+        // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event`.
         crate::prefs::change(|s| s.spell_check = on, cx);
         cx.notify();
     }
@@ -702,6 +705,8 @@ fn misspelled(text: &str, skip: &[Range<usize>], dictionaries: &Dictionaries, kn
         .collect()
 }
 
+// shortcut: libnevis 03, XDG_* and the locale read from the environment (here, `locales`,
+// `config_dir`); the host is to pass dictionaries in `Options`.
 /// Where Hunspell dictionaries are looked for: the user's, then the system's.
 fn dictionary_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();

@@ -116,6 +116,7 @@ impl Editor {
     /// the window's folder.
     pub(super) fn vault_root(&self) -> Option<PathBuf> {
         let folder = if self.path.as_os_str().is_empty() { self.window_folder.clone()? } else { self.folder().to_owned() };
+        // shortcut: libnevis 06, completion reads the vault from disk; the host is to supply a `Vault`.
         Some(vault::root_of(&folder, self.window_folder.as_deref()))
     }
 
@@ -207,7 +208,7 @@ impl Editor {
             return note;
         }
         let c = &self.theme.colors;
-        let muted = crate::finder::muted(cx);
+        let muted = crate::theme::muted(cx);
         let rows = self.complete.offers.iter().enumerate().map(|(ix, offer)| {
             let chosen = ix == self.complete.chosen;
             let spoken = if offer.hint.is_empty() { offer.label.clone() } else { format!("{}, {}", offer.label, offer.hint) };
@@ -225,9 +226,9 @@ impl Editor {
                 .text_color(hsla(c.text))
                 .hover(|s| s.bg(hsla(c.selection)))
                 .when(chosen, |s| s.bg(hsla(c.selection)))
-                .child(div().truncate().child(crate::finder::text(offer.label.clone(), hsla(c.text), None, cx)))
+                .child(div().truncate().child(crate::fonts::text(offer.label.clone(), hsla(c.text), None, cx)))
                 .when(!offer.hint.is_empty(), |d| {
-                    d.child(div().flex_none().truncate().child(crate::finder::text(offer.hint.clone(), muted, None, cx)))
+                    d.child(div().flex_none().truncate().child(crate::fonts::text(offer.hint.clone(), muted, None, cx)))
                 })
                 .on_click(cx.listener(move |e, _, w, cx| e.accept_completion(ix, w, cx)))
         });

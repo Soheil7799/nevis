@@ -96,6 +96,7 @@ impl Editor {
             && self.disk.is_some()
             && !text.is_empty()
             && nevis_core::settings::get().open_rendered
+            // shortcut: libnevis 03 and 04, nevis's settings and NEVIS_BENCH decide; the host is to pass `Options`.
             && crate::devhooks::opens_rendered()
     }
 
@@ -146,6 +147,7 @@ impl Editor {
     /// Flow scripts (`NEVIS_CONTROL`) see how long a switch took to paint.
     pub(super) fn switch_painted(&mut self) {
         if let Some(started) = self.reading.switched.take()
+            // shortcut: libnevis 04, reads the environment.
             && std::env::var_os("NEVIS_CONTROL").is_some()
         {
             let ms = started.elapsed().as_secs_f64() * 1000.;
@@ -232,6 +234,7 @@ impl Editor {
         self.reading.on = self.opens_rendered(text);
     }
 
+    // shortcut: libnevis 06, reads the folder's notes from disk; the host is to supply a `Vault`.
     /// The notes linking here, looked for in the background once the rendered view shows (in a
     /// window with a folder, as GTK nevis).
     fn search_backlinks(&mut self, cx: &mut Context<Self>) {

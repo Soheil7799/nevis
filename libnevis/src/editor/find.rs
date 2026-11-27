@@ -448,7 +448,7 @@ impl Editor {
             .py_2()
             // As GTK nevis's: a tint of the page, rounded at the top as the page is.
             .bg(hsla(c.text).opacity(0.035))
-            .rounded_t(px(crate::tabs::PAGE_RADIUS))
+            .rounded_t(px(crate::theme::PAGE_RADIUS))
             .border_b_1()
             .border_color(hsla(c.text).opacity(0.07))
             .text_size(px(14.))

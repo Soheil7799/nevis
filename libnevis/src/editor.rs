@@ -399,9 +399,12 @@ impl Editor {
             text_left: px(0.),
             selecting: false,
             drag: (1, 0..0),
+            // shortcut: libnevis 04, the timing runs read NEVIS_BENCH here; the host is to switch them on.
             bench: Bench::from_env(),
             dev_input_done: false,
+            // shortcut: libnevis 03, nevis's settings file read here (and below); the host is to pass `Options`.
             font_size: nevis_core::settings::get().text_size as f32 * 4. / 3.,
+            // shortcut: libnevis 02, nevis's `Theme` global (and its observer below); the host is to pass a `Style`.
             theme: cx.global::<Theme>().clone(),
             // A new note is a Markdown note.
             markdown: is_markdown(&path) || path.as_os_str().is_empty(),
@@ -429,6 +432,7 @@ impl Editor {
             line_numbers: nevis_core::settings::get().line_numbers,
             reading: reading::Reading::default(),
             _watch: None,
+            // shortcut: libnevis 03, follows nevis's `prefs::Current` global; the host is to call `set_options`.
             _settings_changed: cx.observe_global::<crate::prefs::Current>(Self::follow_settings),
             centered: nevis_core::settings::get().centered,
             autosave_due: None,
@@ -491,6 +495,7 @@ impl Editor {
         self._watch = Some((watcher, task));
     }
 
+    // shortcut: libnevis 04, NEVIS_SELECT, NEVIS_CLICK and NEVIS_TYPE read from the environment.
     /// `NEVIS_SELECT=a-b` (debug builds, for screenshots): start with bytes a..b selected (the
     /// caret at b).
     fn with_dev_selection(mut self) -> Self {
@@ -1440,6 +1445,7 @@ impl Editor {
     fn toggle_line_numbers(&mut self, _: &ToggleLineNumbers, _: &mut Window, cx: &mut Context<Self>) {
         let on = !self.line_numbers;
         // Every editor follows, this one included (`follow_settings`).
+        // shortcut: libnevis 05, writes nevis's settings; the host is to hear an `Event` and decide.
         crate::prefs::change(|s| s.line_numbers = on, cx);
     }
 
@@ -1587,6 +1593,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.asking = true;
+        // shortcut: libnevis 05, asks through the host's prompt builder; the host is to get an `Event`.
         let answer = window.prompt(level, message, Some(detail), answers, cx);
         cx.spawn_in(window, async move |this, cx| {
             let choice = answer.await.ok();
@@ -1684,6 +1691,7 @@ impl Editor {
             .parent()
             .filter(|d| d.is_dir())
             .map_or_else(|| PathBuf::from("."), |d| d.to_owned());
+        // shortcut: libnevis 05, Save As picks a path itself; the host is to get `SaveRequested`.
         let picked = cx.prompt_for_new_path(&dir, Some(&self.display_name()));
         cx.spawn_in(window, async move |this, cx| {
             let picked = match picked.await {
@@ -1800,6 +1808,7 @@ impl Editor {
             return;
         };
         if links::has_scheme(&url) {
+            // shortcut: libnevis 05, opens the URL itself; the host is to get `OpenLink`.
             return cx.open_url(&url);
         }
         let target = links::split(&url);
@@ -2278,6 +2287,7 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        // shortcut: libnevis 04, the dev hooks' picture stands in for the clipboard.
         let item = crate::devhooks::pasted().or_else(|| cx.read_from_clipboard());
         if item.as_ref().is_some_and(|item| self.paste_attachment(item, window, cx)) {
             return;
@@ -2820,6 +2830,7 @@ impl Element for EditorElement {
         });
         self.editor
             .update(cx, |editor, cx| {
+                // shortcut: libnevis 04, timing runs and NEVIS_SNAPSHOT hook into every paint.
                 crate::bench::painted(editor, window, cx);
                 editor.switch_painted();
                 crate::devhooks::painted(cx);

@@ -17,7 +17,7 @@
 //!   (with `XDG_STATE_HOME=/tmp/x`, away from the real one).
 //! - `NEVIS_APP_ID=dev.shirvani.NevisTest`: a separate instance, leaving the real service alone.
 //! - `NEVIS_BENCH=open|type|type-frames|scroll|idle` (built with `--features bench`): the timing
-//!   runs of the GPUI move's ticket 01, the same as `nevis-gpui`'s (`app/src/bench.rs`); each
+//!   runs of the GPUI move's ticket 01, the same as `nevis-gpui`'s (`libnevis/src/bench.rs`); each
 //!   prints one `BENCH {json}` line on stdout and quits. See `timing` below.
 //! - `NEVIS_TRACE=1 nevis-app --gapplication-service`: print checkpoints, and when each window's
 //!   text is on screen.
@@ -328,7 +328,7 @@ pub fn timing_run() -> bool {
 }
 
 /// The timing runs of ticket 01 (the GPUI move's go/no-go), measured as `nevis-gpui` measures
-/// them (`app/src/bench.rs`): each starts SETTLE after the first frame, records what the frame
+/// them (`libnevis/src/bench.rs`): each starts SETTLE after the first frame, records what the frame
 /// clock presents, prints one `BENCH {json}` line on stdout and quits.
 ///
 /// - `open`: only the first frame (with `NEVIS_T0`: from exec).

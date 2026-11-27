@@ -4,7 +4,7 @@ Usage: python3 -I app/bench/run.py NOTES_DIR OUT.jsonl [app ...]   (apps: gtk gp
 
 Needs both built with the timing hooks, from the repo root:
   cargo build --release -p nevis --features bench
-  cargo build --release -p nevis-gpui --features bench
+  cargo build --release -p nevis-editor --features bench
 and the notes from make_notes.py. Each run is a fresh process with NEVIS_BENCH=<mode> and
 NEVIS_T0 (ns, just before the app's exec); it prints one `BENCH {json}` line and quits.
 
