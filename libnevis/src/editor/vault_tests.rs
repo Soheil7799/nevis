@@ -119,6 +119,41 @@ fn a_vault_completes_links_tags_and_headings_and_draws_embeds() {
 }
 
 #[test]
+fn a_composition_is_one_undo_step_and_undo_puts_back_the_caret_end() {
+    use super::{Backspace, Redo, Undo};
+    use gpui::EntityInputHandler;
+    with_editor(async |window, cx| {
+        window
+            .update(cx, |editor, window, cx| {
+                editor.replace_text_in_range(None, "a", window, cx);
+                // Composition updates are not steps; the commit is one.
+                editor.replace_and_mark_text_in_range(None, "n", None, window, cx);
+                editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                editor.replace_text_in_range(None, "に", window, cx);
+                assert_eq!(editor.text(), "aに");
+                editor.undo(&Undo, window, cx);
+                assert_eq!(editor.text(), "a");
+                // A caret the IME sets, even where it was, ends the typing step.
+                editor.replace_text_in_range(None, "b", window, cx);
+                editor.set_selected_text_range(2..2, window, cx);
+                editor.replace_text_in_range(None, "c", window, cx);
+                editor.undo(&Undo, window, cx);
+                assert_eq!(editor.text(), "ab");
+                // A selection made right to left, deleted: undo selects it again with the caret
+                // at its start; redo puts the caret where the deletion left it.
+                editor.select(2, 0, cx);
+                editor.backspace(&Backspace, window, cx);
+                assert_eq!(editor.text(), "");
+                editor.undo(&Undo, window, cx);
+                assert_eq!((editor.sel.clone(), editor.cursor()), (0..2, 0));
+                editor.redo(&Redo, window, cx);
+                assert_eq!(editor.sel, 0..0);
+            })
+            .unwrap();
+    });
+}
+
+#[test]
 fn with_no_vault_links_complete_to_nothing_and_embeds_show_as_written() {
     with_editor(async |window, cx| {
         assert!(offers(window, "See [[Pla", cx).await.is_empty());

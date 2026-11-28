@@ -460,7 +460,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::History;
+    use crate::history::{History, Intent, Selection};
 
     fn found<'a>(text: &'a str, query: &str, options: Options) -> Vec<&'a str> {
         matches(text, query, options, usize::MAX)
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(after, "درود a درود b درود");
 
         let mut history = History::new();
-        history.record(range.start, old, new, 0..0, false);
+        history.record(range.start, old, new, Selection::caret(0), Intent::Atomic);
         let step = history.undo().unwrap();
         after.replace_range(step.start..step.start + step.new.len(), &step.old);
         assert_eq!(after, text);

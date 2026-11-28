@@ -1,12 +1,54 @@
 //! Undo and redo, in steps grouped as GTK's text history (`gtktexthistory.c`) groups them, so
 //! Ctrl+Z works as in GTK nevis: characters typed one after another are one step, and so are
 //! characters deleted one after another (Backspace or Delete), but a step ends where a word
-//! does. Typing "hello world" undoes as "world", then "hello ". Pastes, deleted selections and
-//! IME commits are steps of their own; moving the caret, undo and saving end a step.
+//! does. Typing "hello world" undoes as "world", then "hello ".
+//!
+//! The rest follows gpui-kit's undo manager (`crates/base/src/input/base/undo_manager.rs`):
+//! each edit carries an [`Intent`] and only edits of the same intent join; any other edit (a
+//! paste, a deleted selection, an IME commit) is a step of its own that nothing joins. Moving
+//! the caret, undo, redo, saving and an edit that changes nothing end a step. A step keeps the
+//! selection before it (put back by undo) and after it (put back by redo), with the end the
+//! caret is on. At most [`MAX_STEPS`] steps are kept, each joining at most
+//! [`MAX_KEYS_PER_STEP`] keys.
 //!
 //! Positions are byte offsets in the buffer; the editor applies what `undo` and `redo` return.
 
 use std::ops::Range;
+
+/// How many steps undo keeps; the oldest go first (gpui-kit `MAX_UNDO_TRANSACTIONS`).
+pub const MAX_STEPS: usize = 1000;
+/// How many keys one step joins before the next starts a new step (gpui-kit
+/// `MAX_CHANGES_PER_TRANSACTION`).
+pub const MAX_KEYS_PER_STEP: usize = 1000;
+
+/// What an edit is, which decides what it may join (gpui-kit `EditIntent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Text typed at a caret by a key.
+    Typing,
+    /// One character deleted before the caret.
+    Backspace,
+    /// One character deleted after the caret.
+    DeleteForward,
+    /// Anything else: a step of its own, joined to nothing on either side.
+    Atomic,
+}
+
+/// A selection and the end the caret is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The selected bytes (empty: the caret).
+    pub range: Range<usize>,
+    /// The caret is at `range.start`.
+    pub reversed: bool,
+}
+
+impl Selection {
+    /// A caret at `at`.
+    pub fn caret(at: usize) -> Self {
+        Selection { range: at..at, reversed: false }
+    }
+}
 
 /// One step: at `start`, `old` became `new`.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,9 +60,12 @@ pub struct Edit {
     /// The text it put there.
     pub new: String,
     /// The selection before the step, put back by undo.
-    pub sel_before: Range<usize>,
-    /// A single character typed or deleted, which later ones may join.
-    single: bool,
+    pub before: Selection,
+    /// The selection after it, put back by redo.
+    pub after: Selection,
+    intent: Intent,
+    /// How many edits the step holds.
+    keys: usize,
 }
 
 #[derive(Default)]
@@ -30,7 +75,7 @@ pub struct History {
     redo: Vec<Edit>,
     /// The undo depth the file on disk matches; `None` when no depth does any more.
     saved: Option<usize>,
-    /// The next edit starts a new step.
+    /// The next edit starts a new step (gpui-kit `coalescing_boundary`).
     sealed: bool,
 }
 
@@ -46,6 +91,44 @@ fn starts_with_space(text: &str) -> bool {
     text.chars().next().is_some_and(char::is_whitespace)
 }
 
+impl Edit {
+    /// Takes in `old` at `start` becoming `new`, an edit of this step's intent, when it
+    /// continues the step (gpui-kit `is_adjacent`); says whether it did.
+    fn join(&mut self, start: usize, old: &str, new: &str) -> bool {
+        if self.keys >= MAX_KEYS_PER_STEP {
+            return false;
+        }
+        match self.intent {
+            // A word typed after a space is a new step.
+            Intent::Typing if old.is_empty() && self.start + self.new.len() == start => {
+                if ends_in_space(&self.new) && !spaces(new) {
+                    return false;
+                }
+                self.new.push_str(new);
+            }
+            // The deleted text grows to the left.
+            Intent::Backspace if new.is_empty() && start + old.len() == self.start => {
+                if starts_with_space(&self.old) && !spaces(old) {
+                    return false;
+                }
+                self.old.insert_str(0, old);
+                self.start = start;
+            }
+            // It grows to the right.
+            Intent::DeleteForward if new.is_empty() && start == self.start => {
+                if ends_in_space(&self.old) && !spaces(old) {
+                    return false;
+                }
+                self.old.push_str(old);
+            }
+            _ => return false,
+        }
+        self.keys += 1;
+        self.after = Selection::caret(self.start + self.new.len());
+        true
+    }
+}
+
 impl History {
     /// A history whose start matches the file on disk.
     pub fn new() -> Self {
@@ -55,67 +138,51 @@ impl History {
         }
     }
 
-    /// `old` at `start` became `new`; `single` when one character was typed or deleted by a
-    /// key (it may join the last step).
-    pub fn record(&mut self, start: usize, old: String, new: String, sel_before: Range<usize>, single: bool) {
+    /// `old` at `start` became `new`, with `before` selected before it. The selection after
+    /// the step is a caret after `new` until [`History::set_after`] says otherwise. Returns
+    /// whether a step was recorded: an edit that changes nothing only ends the step.
+    pub fn record(&mut self, start: usize, old: String, new: String, before: Selection, intent: Intent) -> bool {
         if old == new {
-            return;
+            self.seal();
+            return false;
         }
         self.redo.clear();
         if self.saved.is_some_and(|depth| depth > self.undo.len()) {
             self.saved = None;
         }
         let joined = !self.sealed
-            && single
-            && self.undo.last_mut().is_some_and(|last| {
-                if !last.single {
-                    return false;
-                }
-                if old.is_empty() && !last.new.is_empty() && last.start + last.new.len() == start {
-                    // Typed after the last typing; a word typed after a space is a new step.
-                    if ends_in_space(&last.new) && !spaces(&new) {
-                        return false;
-                    }
-                    last.new.push_str(&new);
-                    true
-                } else if new.is_empty() && last.new.is_empty() && start + old.len() == last.start {
-                    // Backspace: the deleted text grows to the left.
-                    if starts_with_space(&last.old) && !spaces(&old) {
-                        return false;
-                    }
-                    last.old.insert_str(0, &old);
-                    last.start = start;
-                    true
-                } else if new.is_empty() && last.new.is_empty() && start == last.start {
-                    // Delete: it grows to the right.
-                    if ends_in_space(&last.old) && !spaces(&old) {
-                        return false;
-                    }
-                    last.old.push_str(&old);
-                    true
-                } else {
-                    false
-                }
-            });
+            && intent != Intent::Atomic
+            && self
+                .undo
+                .last_mut()
+                .is_some_and(|last| last.intent == intent && last.join(start, &old, &new));
         if !joined {
-            self.undo.push(Edit {
-                start,
-                old,
-                new,
-                sel_before,
-                single,
-            });
+            if self.undo.len() >= MAX_STEPS {
+                self.undo.remove(0);
+                // The saved depth moves down with the steps; at 0 it goes with the step dropped.
+                self.saved = self.saved.and_then(|depth| depth.checked_sub(1));
+            }
+            let after = Selection::caret(start + new.len());
+            self.undo.push(Edit { start, old, new, before, after, intent, keys: 1 });
         }
-        self.sealed = false;
+        self.sealed = intent == Intent::Atomic;
+        true
     }
 
-    /// The next edit starts a new step (the caret moved).
+    /// The step just recorded leaves `after` selected, which redo puts back.
+    pub fn set_after(&mut self, after: Selection) {
+        if let Some(last) = self.undo.last_mut() {
+            last.after = after;
+        }
+    }
+
+    /// The next edit starts a new step (the caret or the selection moved).
     pub fn seal(&mut self) {
         self.sealed = true;
     }
 
     /// The step to take back: replace `start..start + new.len()` with `old`, then select
-    /// `sel_before`.
+    /// `before`.
     pub fn undo(&mut self) -> Option<Edit> {
         let edit = self.undo.pop()?;
         self.redo.push(edit.clone());
@@ -123,7 +190,8 @@ impl History {
         Some(edit)
     }
 
-    /// The step to make again: replace `start..start + old.len()` with `new`.
+    /// The step to make again: replace `start..start + old.len()` with `new`, then select
+    /// `after`.
     pub fn redo(&mut self) -> Option<Edit> {
         let edit = self.redo.pop()?;
         self.undo.push(edit.clone());
@@ -162,9 +230,24 @@ mod tests {
     fn type_in(h: &mut History, text: &mut String, typed: &str) {
         for c in typed.chars() {
             let at = text.len();
-            h.record(at, String::new(), c.to_string(), at..at, true);
+            h.record(at, String::new(), c.to_string(), Selection::caret(at), Intent::Typing);
             text.push(c);
         }
+    }
+
+    /// Backspaces once at the end of `text`.
+    fn backspace(h: &mut History, text: &mut String) {
+        let at = text.len();
+        let c = text.pop().unwrap();
+        h.record(at - c.len_utf8(), c.to_string(), String::new(), Selection::caret(at), Intent::Backspace);
+    }
+
+    /// `new` replaces `range` of `text` as one step of its own.
+    fn replace(h: &mut History, text: &mut String, range: Range<usize>, new: &str) {
+        let old = text[range.clone()].to_owned();
+        let before = Selection { range: range.clone(), reversed: false };
+        h.record(range.start, old, new.to_owned(), before, Intent::Atomic);
+        text.replace_range(range, new);
     }
 
     fn undo(h: &mut History, text: &mut String) {
@@ -197,9 +280,7 @@ mod tests {
         let mut h = History::new();
         // Backspace from the end: "owt" then " " join (a space after a word), "e" does not.
         for _ in 0..5 {
-            let at = text.len();
-            let c = text.pop().unwrap();
-            h.record(at - 1, c.to_string(), String::new(), at..at, true);
+            backspace(&mut h, &mut text);
         }
         assert_eq!(text, "on");
         undo(&mut h, &mut text);
@@ -210,7 +291,7 @@ mod tests {
         let mut h = History::new();
         for _ in 0..5 {
             let c = text.remove(0);
-            h.record(0, c.to_string(), String::new(), 0..0, true);
+            h.record(0, c.to_string(), String::new(), Selection::caret(0), Intent::DeleteForward);
         }
         assert_eq!(text, "wo");
         undo(&mut h, &mut text);
@@ -224,8 +305,7 @@ mod tests {
         let (mut h, mut text) = (History::new(), String::new());
         type_in(&mut h, &mut text, "ab");
         let at = text.len();
-        h.record(at, String::new(), "PASTE".into(), at..at, false);
-        text.push_str("PASTE");
+        replace(&mut h, &mut text, at..at, "PASTE");
         type_in(&mut h, &mut text, "c");
         h.seal();
         type_in(&mut h, &mut text, "d");
@@ -235,6 +315,75 @@ mod tests {
         assert_eq!(text, "abPASTE");
         undo(&mut h, &mut text);
         assert_eq!(text, "ab");
+    }
+
+    #[test]
+    fn only_edits_of_one_intent_join() {
+        // Backspace then Delete at the same caret: two steps, though the text lines up.
+        let mut text = "abc".to_owned();
+        let mut h = History::new();
+        h.record(1, "b".into(), String::new(), Selection::caret(2), Intent::Backspace);
+        text.remove(1);
+        h.record(1, "c".into(), String::new(), Selection::caret(1), Intent::DeleteForward);
+        text.remove(1);
+        assert_eq!(text, "a");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "ac");
+        // Typing over a selection is a step that the typing after it does not join.
+        let (mut h, mut text) = (History::new(), "xy".to_owned());
+        replace(&mut h, &mut text, 0..2, "a");
+        type_in(&mut h, &mut text, "b");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "a");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "xy");
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_ends_the_step() {
+        // As a composition cancelled between two keys (gpui-kit state.rs:5321-5324).
+        let (mut h, mut text) = (History::new(), String::new());
+        type_in(&mut h, &mut text, "ab");
+        assert!(!h.record(2, String::new(), String::new(), Selection::caret(2), Intent::Atomic));
+        type_in(&mut h, &mut text, "c");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "ab");
+    }
+
+    #[test]
+    fn a_composition_commit_is_one_step_of_its_own() {
+        // The editor records a composition once, at commit, from where it started.
+        let (mut h, mut text) = (History::new(), String::new());
+        type_in(&mut h, &mut text, "ab");
+        replace(&mut h, &mut text, 2..2, "日本語");
+        type_in(&mut h, &mut text, "c");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "ab日本語");
+        undo(&mut h, &mut text);
+        assert_eq!(text, "ab");
+    }
+
+    #[test]
+    fn undo_and_redo_put_back_the_selection_and_its_caret_end() {
+        let (mut h, mut text) = (History::new(), "hello".to_owned());
+        let before = Selection { range: 1..4, reversed: true };
+        h.record(1, "ell".into(), "E".into(), before.clone(), Intent::Atomic);
+        text.replace_range(1..4, "E");
+        let after = Selection { range: 0..2, reversed: true };
+        h.set_after(after.clone());
+        assert_eq!(h.undo().unwrap().before, before);
+        assert_eq!(h.redo().unwrap().after, after);
+        // Without `set_after` the caret ends after the new text; a joined step keeps the
+        // selection it started with and moves its end.
+        let (mut h, mut text) = (History::new(), String::new());
+        type_in(&mut h, &mut text, "ab");
+        let e = h.undo().unwrap();
+        assert_eq!((e.before, e.after), (Selection::caret(0), Selection::caret(2)));
+        let mut text = "abc".to_owned();
+        backspace(&mut h, &mut text);
+        backspace(&mut h, &mut text);
+        let e = h.undo().unwrap();
+        assert_eq!((e.before, e.after), (Selection::caret(3), Selection::caret(1)));
     }
 
     #[test]
@@ -271,5 +420,46 @@ mod tests {
         type_in(&mut h, &mut text, "c");
         undo(&mut h, &mut text);
         assert!(h.is_modified());
+    }
+
+    #[test]
+    fn the_oldest_steps_go_past_the_cap_and_the_saved_depth_follows() {
+        let (mut h, mut text) = (History::new(), String::new());
+        for _ in 0..10 {
+            let at = text.len();
+            replace(&mut h, &mut text, at..at, "x");
+        }
+        h.mark_saved();
+        for _ in 0..MAX_STEPS {
+            let at = text.len();
+            replace(&mut h, &mut text, at..at, "y");
+        }
+        assert_eq!(h.undo.len(), MAX_STEPS);
+        // Undoing every "y" is the saved text again, though 10 steps below it are gone.
+        for _ in 0..MAX_STEPS {
+            undo(&mut h, &mut text);
+        }
+        assert!(!h.is_modified());
+        assert!(h.undo().is_none());
+        // A saved depth that fell off the bottom is gone for good.
+        let mut h = History::new();
+        for _ in 0..=MAX_STEPS {
+            h.record(0, String::new(), "z".into(), Selection::caret(0), Intent::Atomic);
+        }
+        while h.undo().is_some() {}
+        assert!(h.is_modified());
+    }
+
+    #[test]
+    fn a_long_run_of_keys_splits_at_the_cap() {
+        let mut text = "a".repeat(MAX_KEYS_PER_STEP + 1);
+        let mut h = History::new();
+        for _ in 0..=MAX_KEYS_PER_STEP {
+            backspace(&mut h, &mut text);
+        }
+        undo(&mut h, &mut text);
+        assert_eq!(text, "a");
+        undo(&mut h, &mut text);
+        assert_eq!(text.len(), MAX_KEYS_PER_STEP + 1);
     }
 }
