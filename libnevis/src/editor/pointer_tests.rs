@@ -194,7 +194,7 @@ fn go_to(window: WindowHandle<Editor>, typed: &str, cx: &mut AsyncApp) {
     draw(window, cx);
     window
         .update(cx, |e, _, cx| {
-            let field = e.go_to.as_ref().unwrap().field.clone();
+            let field = e.go_to.input.clone();
             field.update(cx, |f, cx| f.set_text(typed, cx));
         })
         .unwrap();
@@ -222,7 +222,7 @@ fn go_to_line_follows_the_typing_centred_and_enter_keeps_it() {
         window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
         window
             .update(cx, |e, w, _| {
-                assert!(e.go_to.is_none(), "Enter closes the bar");
+                assert!(!e.go_to.is_open(), "Enter closes the bar");
                 assert!(e.focus.is_focused(w), "and gives the note the focus");
                 assert_eq!(e.cursor(), e.line_start(119) + 2, "and keeps the caret there");
             })
@@ -240,7 +240,7 @@ fn escape_closes_go_to_line_and_puts_the_caret_back() {
         draw(window, cx);
         window
             .read_with(cx, |e, _| {
-                assert!(e.go_to.is_none());
+                assert!(!e.go_to.is_open());
                 assert_eq!(e.cursor(), before);
                 assert_eq!((e.top_line, e.top_offset), (0, px(0.)), "the scroll back too");
             })
@@ -254,11 +254,36 @@ fn a_line_past_the_end_marks_the_field_and_enter_keeps_it_open() {
         go_to(window, "201", cx);
         window
             .read_with(cx, |e, _| {
-                assert!(e.go_to.as_ref().unwrap().invalid, "marked");
+                assert!(e.go_to.invalid, "marked");
                 assert_eq!(e.cursor(), e.line_start(4) + 2, "the caret stays");
             })
             .unwrap();
         window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
-        window.read_with(cx, |e, _| assert!(e.go_to.is_some(), "still open")).unwrap();
+        window.read_with(cx, |e, _| assert!(e.go_to.is_open(), "still open")).unwrap();
+    });
+}
+
+/// Enter pressed in the bar (the default keys bound): the input submits and hands the key on,
+/// the bar goes to the line once, and the note gets no line break.
+#[test]
+fn the_enter_key_in_go_to_line_goes_there_once() {
+    with_editor(numbered(), async move |window, cx| {
+        cx.update(|cx| crate::bind_default_keys(cx, crate::keys::DEFAULT_CONTEXT).unwrap());
+        go_to(window, "120", cx);
+        let text = window.read_with(cx, |e, _| e.rope.to_string()).unwrap();
+        let enter = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        send(window, PlatformInput::KeyDown(enter), cx);
+        window
+            .update(cx, |e, w, _| {
+                assert!(!e.go_to.is_open(), "Enter closes the bar");
+                assert!(e.focus.is_focused(w), "and gives the note the focus");
+                assert_eq!(e.cursor(), e.line_start(119), "line 120");
+                assert_eq!(e.rope.to_string(), text, "no line break typed");
+            })
+            .unwrap();
     });
 }

@@ -3,12 +3,16 @@
 //! Persian (۰-۹) or Arabic-Indic (٠-٩) digits. Its placeholder is the caret's line and the
 //! line count. The caret follows what is typed, the line centred in the view; Enter keeps it
 //! there and closes the bar, Escape closes it and puts the caret and the scroll back. A line
-//! past the note's end, or anything not a number, marks the field and Enter rings the bell.
+//! past the note's end, or anything not a number, marks the input and Enter rings the bell.
+//!
+//! One [`Input`] serves every opening (its text emptied, its placeholder set anew). Enter in a
+//! one-line input submits and hands the key on, so the bar's own `ConfirmGoToLine` binding
+//! acts on it once; the input's `Submit` event is not used.
 
-use gpui::{Context, Entity, Focusable, MouseButton, Pixels, Subscription, Window, actions, div, prelude::*, px};
+use gpui::{AppContext, Context, Entity, Focusable, MouseButton, Pixels, Subscription, Window, actions, div, prelude::*, px};
 
 use super::Editor;
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::history::Selection;
 use crate::theme::{Style, hsla};
 
@@ -43,11 +47,12 @@ fn number(text: &str) -> Option<u32> {
     text.chars().try_fold(0u32, |n, c| n.checked_mul(10)?.checked_add(digit(c)?))
 }
 
-/// The place "line" or "line:column" (both from 1) names in a note of `lines` lines, from 0;
-/// `None` when it is not one or the line is past the end. A column past the line's end is the
+/// The place "line" or "line:column" (or "line؛column"; both from 1) names in a note of
+/// `lines` lines, from 0; `None` when it is not one or the line is past the end. A column past the line's end is the
 /// line's end.
 pub fn parse(text: &str, lines: usize) -> Option<(u32, u32)> {
-    let (line, column) = match text.split_once(':') {
+    // `؛` (the Arabic semicolon) too, for a Persian keyboard left on.
+    let (line, column) = match text.split_once([':', '؛']) {
         Some((line, column)) => (line, Some(column)),
         None => (text, None),
     };
@@ -59,21 +64,37 @@ pub fn parse(text: &str, lines: usize) -> Option<(u32, u32)> {
     ((line as usize) < lines).then_some((line, column))
 }
 
-/// The empty field's text: the caret's `line` (from 0) and the line count.
+/// The empty input's text: the caret's `line` (from 0) and the line count.
 fn placeholder(line: u32, lines: usize) -> String {
     format!("Line {} of {lines}", line + 1)
 }
 
-/// The bar while it is open.
+/// The bar: its input, kept while closed, and what it opened on.
 pub struct GoTo {
-    pub(super) field: Entity<Field>,
-    /// The selection and the scroll anchor when it opened, for Escape.
-    before: (Selection, (usize, Pixels)),
+    pub(super) input: Entity<Input>,
+    /// While open: the selection and the scroll anchor when it opened, for Escape.
+    before: Option<(Selection, (usize, Pixels))>,
     pub(super) invalid: bool,
     _typed: Subscription,
 }
 
-/// The field's style: the editor's, its border in the error colour while `invalid`.
+impl GoTo {
+    pub(super) fn new(style: &Style, cx: &mut Context<Editor>) -> Self {
+        let input = cx.new(|cx| Input::new(cx).label("Go to line").style(style.clone()));
+        let typed = cx.subscribe(&input, |editor, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                editor.follow_go_to(cx);
+            }
+        });
+        GoTo { input, before: None, invalid: false, _typed: typed }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.before.is_some()
+    }
+}
+
+/// The input's style: the editor's, its border in the error colour while `invalid`.
 fn field_style(style: &Style, invalid: bool) -> Style {
     let mut style = style.clone();
     if invalid {
@@ -85,25 +106,30 @@ fn field_style(style: &Style, invalid: bool) -> Style {
 
 impl Editor {
     pub(super) fn show_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(go) = &self.go_to {
-            return window.focus(&go.field.focus_handle(cx), cx);
+        let input = self.go_to.input.clone();
+        window.focus(&input.focus_handle(cx), cx);
+        if self.go_to.is_open() {
+            return;
         }
         // Lines are the source's, as Find's matches.
         self.set_reading(false, cx);
         let placeholder = placeholder(self.caret_place().0, self.rope.len_lines());
-        let style = self.theme.clone();
-        let field = cx.new(|cx| Field::new("Go to line", &placeholder, style, cx));
-        let typed = cx.subscribe(&field, |editor, _, _: &field::Changed, cx| editor.follow_go_to(cx));
-        window.focus(&field.focus_handle(cx), cx);
-        let before = (self.selection(), (self.top_line, self.top_offset));
-        self.go_to = Some(GoTo { field, before, invalid: false, _typed: typed });
+        // Emptied before `before` is set: the `Changed` this may emit restores nothing.
+        input.update(cx, |input, cx| {
+            input.set_text("", cx);
+            input.set_placeholder(placeholder, cx);
+        });
+        self.go_to.before = Some((self.selection(), (self.top_line, self.top_offset)));
+        self.set_go_to_invalid(false, cx);
         cx.notify();
     }
 
-    /// The field's text, parsed: `Ok(None)` while empty.
+    /// The input's text, parsed: `Ok(None)` while empty or closed.
     fn go_to_target(&self, cx: &gpui::App) -> Result<Option<(u32, u32)>, ()> {
-        let Some(go) = &self.go_to else { return Ok(None) };
-        let text = &go.field.read(cx).text;
+        if !self.go_to.is_open() {
+            return Ok(None);
+        }
+        let text = self.go_to.input.read(cx).text();
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -118,14 +144,17 @@ impl Editor {
             Ok(None) => self.restore_go_to(cx),
             Err(()) => {}
         }
-        if let Some(go) = &mut self.go_to
-            && go.invalid != target.is_err()
-        {
-            go.invalid = target.is_err();
-            let style = field_style(&self.theme, go.invalid);
-            go.field.update(cx, |field, cx| field.set_style(style, cx));
-        }
+        self.set_go_to_invalid(target.is_err(), cx);
         cx.notify();
+    }
+
+    /// Marks the input in the error colour, or not.
+    fn set_go_to_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
+        if self.go_to.invalid != invalid {
+            self.go_to.invalid = invalid;
+            let style = field_style(&self.theme, invalid);
+            self.go_to.input.update(cx, |input, cx| input.set_style(style, cx));
+        }
     }
 
     /// As `go_to_place`, the line centred in the view on the next layout.
@@ -135,7 +164,7 @@ impl Editor {
     }
 
     fn restore_go_to(&mut self, cx: &mut Context<Self>) {
-        let Some((sel, top)) = self.go_to.as_ref().map(|go| go.before.clone()) else { return };
+        let Some((sel, top)) = self.go_to.before.clone() else { return };
         self.restore(&sel);
         (self.top_line, self.top_offset) = top;
         (self.reveal, self.center) = (false, false);
@@ -147,7 +176,7 @@ impl Editor {
             Ok(None) => self.close_go_to(&CloseGoToLine, window, cx),
             Ok(Some((line, column))) => {
                 self.go_to_centred(line, column, cx);
-                self.go_to = None;
+                self.go_to.before = None;
                 window.focus(&self.focus, cx);
             }
             Err(()) => window.play_system_bell(),
@@ -156,22 +185,21 @@ impl Editor {
 
     fn close_go_to(&mut self, _: &CloseGoToLine, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_go_to(cx);
-        self.go_to = None;
+        self.go_to.before = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// The field draws in `style` from now on.
+    /// The input draws in `style` from now on.
     pub(super) fn set_go_to_style(&self, style: &Style, cx: &mut Context<Self>) {
-        if let Some(go) = &self.go_to {
-            let style = field_style(style, go.invalid);
-            go.field.update(cx, |field, cx| field.set_style(style, cx));
-        }
+        let style = field_style(style, self.go_to.invalid);
+        self.go_to.input.update(cx, |input, cx| input.set_style(style, cx));
     }
 
     /// The note with the go-to-line bar above it, when open, and the key that opens it.
     pub(super) fn with_go_to_bar(&self, note: impl IntoElement, cx: &mut Context<Self>) -> gpui::Div {
-        let bar = self.go_to.as_ref().map(|go| {
+        let go = &self.go_to;
+        let bar = go.is_open().then(|| {
             let c = &self.theme.colors;
             div()
                 .id("go-to-bar")
@@ -193,7 +221,7 @@ impl Editor {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(Self::confirm_go_to))
                 .on_action(cx.listener(Self::close_go_to))
-                .child(go.field.clone())
+                .child(go.input.clone())
                 .when(go.invalid, |bar| {
                     bar.child(div().id("go-to-status").role(gpui::Role::Status).text_color(hsla(c.error)).child("No such line"))
                 })
@@ -232,6 +260,7 @@ mod tests {
         assert_eq!(parse("۳:۴", 20), Some((2, 3)));
         assert_eq!(parse("٥:٦", 20), Some((4, 5)));
         assert_eq!(parse("1۲", 20), Some((11, 0)));
+        assert_eq!(parse("۳؛۴", 20), Some((2, 3)));
     }
 
     #[test]

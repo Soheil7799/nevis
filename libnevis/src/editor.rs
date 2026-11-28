@@ -430,8 +430,8 @@ pub struct Editor {
     /// Shown after the name in the title ("new file", "deleted on disk").
     note: Option<&'static str>,
     find: find::FindState,
-    /// The go-to-line bar, while open.
-    go_to: Option<goto::GoTo>,
+    /// The go-to-line bar.
+    go_to: goto::GoTo,
     spell: spelling::SpellState,
     complete: complete::CompleteState,
     /// The notes around this one, as the host knows them (`set_vault`): none, and links
@@ -535,7 +535,7 @@ impl Editor {
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(&style, cx),
-            go_to: None,
+            go_to: goto::GoTo::new(&style, cx),
             spell: spelling::SpellState::new(options.spell_check()),
             complete: complete::CompleteState::default(),
             vault: None,
