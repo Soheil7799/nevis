@@ -51,6 +51,7 @@ use nevis_core::style::{self, Block, Kind, Mark};
 use nevis_core::tables;
 
 mod attach;
+mod autoscroll;
 mod complete;
 mod find;
 mod reading;
@@ -364,8 +365,16 @@ pub struct Editor {
     heights: Vec<Option<Pixels>>,
     heights_width: Pixels,
     shown: Vec<Shown>,
+    /// The text's version `shown` was laid out for: its offsets are stale once they differ.
+    shown_version: u64,
     text_left: Pixels,
     selecting: bool,
+    /// A drag held near or past the top or bottom edge: the point it selects to, the scroll
+    /// per tick, and the timer scrolling.
+    autoscroll: Option<(Point<Pixels>, Pixels, Task<()>)>,
+    /// What the platform's text input was last told: the text's version, the selection and
+    /// the caret on screen (`None`: scrolled away). `None` until focused.
+    ime_told: Option<(u64, Range<usize>, Option<Bounds<Pixels>>)>,
     /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
     drag: (usize, Range<usize>),
     /// The timing run under way, if any (`bench` feature).
@@ -470,8 +479,11 @@ impl Editor {
             heights: vec![None; lines],
             heights_width: px(0.),
             shown: Vec::new(),
+            shown_version: 0,
             text_left: px(0.),
             selecting: false,
+            autoscroll: None,
+            ime_told: None,
             drag: (1, 0..0),
             // Timing runs: only the `bench` feature's build reads NEVIS_BENCH.
             bench: Bench::from_env(),
@@ -511,7 +523,10 @@ impl Editor {
             // Every change notifies: compared there, so no edit path can forget to tell.
             _events: [
                 cx.observe_self(Self::tell),
-                cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(Event::FocusOut)),
+                cx.on_focus_out(&focus, window, |editor, _, _, cx| {
+                    editor.end_drag(cx);
+                    cx.emit(Event::FocusOut);
+                }),
             ],
             path,
         };
@@ -775,7 +790,7 @@ impl Editor {
     fn caret_rtl(&self) -> bool {
         let ix = self.rope.byte_to_line(self.cursor());
         // As drawn: a code line reads left to right whatever it holds.
-        match self.shown.iter().find(|s| s.line == ix) {
+        match self.laid_out().iter().find(|s| s.line == ix) {
             Some(s) => bidi::first_strong_rtl(&s.view.text),
             None => bidi::first_strong_rtl(&self.line_text(ix)),
         }
@@ -809,7 +824,7 @@ impl Editor {
         }
         let color = hsla(self.theme.colors.search_match);
         let matches = &self.find.matches;
-        for s in self.shown.iter().filter(|s| !s.drawn) {
+        for s in self.laid_out().iter().filter(|s| !s.drawn) {
             let end = s.start + s.len;
             let first = matches.partition_point(|m| m.end <= s.start);
             for m in matches[first..].iter().take_while(|m| m.start < end) {
@@ -824,15 +839,23 @@ impl Editor {
 
     fn caret_point(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let ix = self.rope.byte_to_line(offset);
-        let s = self.shown.iter().find(|s| s.line == ix && !s.drawn)?;
+        let s = self.laid_out().iter().find(|s| s.line == ix && !s.drawn)?;
         let p = s.lines.caret(s.view.to_view(offset - s.start));
         Some((point(self.text_left + p.x, s.top + p.y), s.line_height))
     }
 
-    /// The buffer offset under screen point `p`, from what was last laid out.
+    /// The paragraphs as last laid out; none once the text changed since (a paste above
+    /// moved their offsets, and `offset - start` would underflow).
+    fn laid_out(&self) -> &[Shown] {
+        if self.shown_version == self.version { &self.shown } else { &[] }
+    }
+
+    /// The buffer offset under screen point `p`, from what was last laid out (the caret when
+    /// that is stale).
     fn index_at(&self, p: Point<Pixels>) -> usize {
-        let (Some(first), Some(last)) = (self.shown.first(), self.shown.last()) else {
-            return 0;
+        let shown = self.laid_out();
+        let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+            return self.cursor();
         };
         if p.y < first.top {
             return first.start;
@@ -840,8 +863,7 @@ impl Editor {
         if p.y >= last.top + last.height {
             return last.start + last.len;
         }
-        let s = self
-            .shown
+        let s = shown
             .iter()
             .find(|s| p.y < s.top + s.height)
             .unwrap_or(last);
@@ -1331,6 +1353,7 @@ impl Editor {
             ix += 1;
         }
         self.shown = shown;
+        self.shown_version = self.version;
         self.check_spelling(cx);
         self.tasks = tasks;
         let behind = self.panels(bounds, width);
@@ -2173,7 +2196,7 @@ impl Editor {
     fn row_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
         let caret = self.cursor();
         let ix = self.rope.byte_to_line(caret);
-        let to = match self.shown.iter().find(|s| s.line == ix) {
+        let to = match self.laid_out().iter().find(|s| s.line == ix) {
             Some(s) => {
                 let (a, b) = s.lines.row_range(s.view.to_view(caret - s.start));
                 let b = if b < s.view.text.len()
@@ -2480,7 +2503,10 @@ impl Editor {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The drag selection ends: on the button's release anywhere, on a move with it up (its
+    /// release went elsewhere), on focus leaving.
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.autoscroll = None;
         if std::mem::take(&mut self.selecting) {
             self.own_primary(cx);
             // The markup of the lines now being edited shows.
@@ -2488,18 +2514,59 @@ impl Editor {
         }
     }
 
+    /// The pointer over the editor, no drag under way: the hand over what a click follows.
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selecting {
-            let hand = blocks::task_at(&self.tasks, e.position).is_some()
-                || self.followable_at(e.position, e.modifiers.control).is_some()
-                || self.read_target_at(e.position).is_some();
-            if hand != self.hand {
-                self.hand = hand;
-                cx.notify();
-            }
+        if self.selecting {
             return;
         }
-        let at = self.index_at(e.position);
+        let hand = blocks::task_at(&self.tasks, e.position).is_some()
+            || self.followable_at(e.position, e.modifiers.control).is_some()
+            || self.read_target_at(e.position).is_some();
+        if hand != self.hand {
+            self.hand = hand;
+            cx.notify();
+        }
+    }
+
+    /// A move while dragging, inside the editor or out of it (a window-level listener, as
+    /// gpui-kit's `on_drag_move`): the selection follows the pointer, held to the text in view,
+    /// and near or past its top or bottom edge the text scrolls on a timer.
+    fn drag_move(&mut self, e: &MouseMoveEvent, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if e.pressed_button != Some(MouseButton::Left) {
+            return self.end_drag(cx);
+        }
+        let at = point(e.position.x, e.position.y.min(bounds.bottom() - px(1.)).max(bounds.top()));
+        self.drag_to(at, cx);
+        let Some(delta) = autoscroll::delta(e.position.y, bounds) else {
+            self.autoscroll = None;
+            return;
+        };
+        if let Some((to, by, _)) = &mut self.autoscroll {
+            (*to, *by) = (at, delta);
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(autoscroll::TICK).await;
+                let scrolled = this.update(cx, |editor, cx| {
+                    let Some((at, delta, _)) = &editor.autoscroll else { return false };
+                    let (at, delta) = (*at, *delta);
+                    editor.pending_scroll += delta;
+                    // At the point held, in the text as the last frame laid it out.
+                    editor.drag_to(at, cx);
+                    true
+                });
+                if !scrolled.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.autoscroll = Some((at, delta, task));
+    }
+
+    /// The selection of a drag extended to screen point `at`.
+    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let at = self.index_at(at);
         match &self.drag {
             (1, _) => self.select_to(at, cx),
             (unit, first) => {
@@ -2525,6 +2592,33 @@ impl Editor {
         let at = self.index_at(e.position);
         self.place(at, false);
         self.edit(at..at, &text.replace("\r\n", "\n"), false, window, cx);
+    }
+
+    /// Tells the focused platform text input what changed since the last frame, as gpui-kit's
+    /// `ime_anchor` does: the text, the selection, and the caret's place on screen (it moves
+    /// with scrolling too), so the IME's candidate panel follows the caret.
+    fn tell_ime(&mut self, window: &mut Window) {
+        if !self.focus.is_focused(window) {
+            // Focused again, it tells everything again.
+            self.ime_told = None;
+            return;
+        }
+        let old = self.ime_told.take();
+        let caret = self
+            .caret_point(self.cursor())
+            .map(|(p, h)| Bounds::new(p, size(px(1.), h)))
+            .or(old.as_ref().and_then(|told| told.2));
+        let now = (self.version, self.sel.clone(), caret);
+        if old.as_ref().is_none_or(|told| told.0 != now.0) {
+            window.notify_text_input_changed(&self.focus);
+        }
+        if old.as_ref().is_none_or(|told| told.1 != now.1) {
+            window.notify_text_selection_changed(&self.focus);
+        }
+        if old.as_ref().is_none_or(|told| told.2 != now.2) {
+            window.invalidate_character_coordinates();
+        }
+        self.ime_told = Some(now);
     }
 
     /// The composition stops as it is (or was cancelled): what it left is one undo step.
@@ -2796,7 +2890,11 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        let (a, h) = self.caret_point(range.start)?;
+        // Not laid out (scrolled away, or edited since the last frame): the caret as last
+        // drawn, as gpui-kit falls back to its last caret.
+        let Some((a, h)) = self.caret_point(range.start) else {
+            return self.ime_told.as_ref().and_then(|told| told.2);
+        };
         let b = self.caret_point(range.end).map_or(a, |(b, _)| b);
         let right = if a.y == b.y { a.x.max(b.x) } else { a.x };
         Some(Bounds::from_corners(
@@ -2891,7 +2989,21 @@ impl Element for EditorElement {
                 ElementInputHandler::new(bounds, self.editor.clone()),
                 cx,
             );
+            self.editor.update(cx, |editor, _| editor.tell_ime(window));
         }
+        // A drag goes on outside the editor, which hover-only listeners would miss.
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() && editor.read(cx).selecting {
+                editor.update(cx, |editor, cx| editor.drag_move(e, bounds, cx));
+            }
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() && e.button == MouseButton::Left && editor.read(cx).selecting {
+                editor.update(cx, |editor, cx| editor.end_drag(cx));
+            }
+        });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for item in &painted.behind {
                 item.paint(window, cx);
@@ -3008,8 +3120,6 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_click))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_drop(cx.listener(Self::drop_files))
             .child(EditorElement {

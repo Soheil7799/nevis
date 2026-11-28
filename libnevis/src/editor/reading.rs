@@ -335,7 +335,7 @@ impl Editor {
         if let Some((_, path)) = self.reading.names.iter().find(|(bounds, _)| bounds.contains(&p)) {
             return Some(Target::Note(path.clone()));
         }
-        let shown = self.shown.iter().find(|s| s.drawn && p.y >= s.top && p.y < s.top + s.height)?;
+        let shown = self.laid_out().iter().find(|s| s.drawn && p.y >= s.top && p.y < s.top + s.height)?;
         let (range, block) = self.styled.as_ref()?.block_at(self.rope.byte_to_char(shown.start))?;
         if *block != Block::Embed {
             return None;
