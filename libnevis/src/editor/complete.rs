@@ -204,10 +204,14 @@ impl Editor {
         let link = matches!(typed, Typed::Link(_) | Typed::Heading(..));
         let text = if link && !closed { format!("{}]]", offer.text) } else { offer.text };
         self.history.seal();
-        self.edit(start..caret, &text, false, window, cx);
+        let recorded = self.edit(start..caret, &text, false, window, cx);
         self.history.seal();
         if link && closed {
             self.move_to(self.cursor() + 2, cx);
+            if recorded {
+                // Redo puts the caret past the "]]" too.
+                self.history.set_after(self.selection());
+            }
         }
         self.complete.offers.clear();
     }

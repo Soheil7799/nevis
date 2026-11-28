@@ -3,7 +3,7 @@ name = "libnevis"
 version = "0.1.0"
 edition = "2024"
 description = "nevis's GPUI editor, as a library (nevis-editor hosts it)"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 
 [features]
 # Additive, all on by default. With any one off the editor still edits text, plainer, and

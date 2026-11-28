@@ -141,3 +141,43 @@ fn the_ime_gets_the_last_caret_while_the_layout_is_stale() {
             .unwrap();
     });
 }
+
+#[test]
+fn down_right_after_typing_keeps_to_the_rows() {
+    let caret = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = caret.clone();
+    // One paragraph wrapped over several rows, then another.
+    with_editor(format!("{}\nsecond", "word ".repeat(80)), async move |window, cx| {
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                // Typed, and ↓ before the next frame: its layout still serves.
+                editor.apply(0..0, "y", true);
+                editor.place(1, false);
+                window.dispatch_action(Box::new(super::Down), cx);
+            })
+            .unwrap();
+        seen.set(window.read_with(cx, |editor, _| editor.cursor()).unwrap());
+    });
+    assert!((2..401).contains(&caret.get()), "the next row of the same paragraph, not the next paragraph: {}", caret.get());
+}
+
+#[test]
+fn a_click_before_the_layout_catches_up_does_nothing() {
+    with_editor("one\ntwo\nthree".to_owned(), async move |window, cx| {
+        window
+            .update(cx, |editor, _, _| {
+                editor.apply(0..0, "\n\n", false);
+                editor.place(0, false);
+            })
+            .unwrap();
+        let down = MouseDownEvent { button: MouseButton::Left, position: point(px(400.), px(60.)), modifiers: Modifiers::none(), click_count: 1, first_mouse: false };
+        send(window, PlatformInput::MouseDown(down), cx);
+        window
+            .read_with(cx, |e, _| {
+                assert_eq!(e.sel, 0..0, "the caret stays");
+                assert!(!e.selecting, "no drag starts");
+            })
+            .unwrap();
+    });
+}

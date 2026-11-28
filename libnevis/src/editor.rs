@@ -440,7 +440,7 @@ pub struct Editor {
     /// `Event::DirtyChanged`).
     told: (u64, bool),
     /// Tells the host of edits and of focus leaving (`tell`, `Event::FocusOut`).
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 fn is_markdown(path: &std::path::Path) -> bool {
@@ -531,6 +531,13 @@ impl Editor {
                 cx.on_focus_out(&focus, window, |editor, _, _, cx| {
                     editor.end_drag(cx);
                     cx.emit(Event::FocusOut);
+                }),
+                // A compositor gesture can take the release with the window: the drag ends
+                // there too, or autoscroll would run on to the end.
+                cx.observe_window_activation(window, |editor, window, cx| {
+                    if !window.is_window_active() {
+                        editor.end_drag(cx);
+                    }
                 }),
             ],
             path,
@@ -681,6 +688,7 @@ impl Editor {
         let start = self.rope.char_to_byte(from);
         self.rope.remove(from..to);
         self.rope.insert(from, text);
+        self.keep_layout_through(first, last, range.end - start, text);
         self.version += 1;
         let edit = (from, to - from, text.chars().count());
         if let Some(styled) = &mut self.styled {
@@ -817,7 +825,7 @@ impl Editor {
             at.y + line_height + px(1.)
         };
         let x = *self.goal_x.get_or_insert(at.x);
-        self.index_at(point(x, y))
+        self.index_at(point(x, y)).unwrap_or(self.cursor())
     }
 
     /// The caret's top-left corner on screen and its row's height, when it is laid out.
@@ -849,31 +857,46 @@ impl Editor {
         Some((point(self.text_left + p.x, s.top + p.y), s.line_height))
     }
 
-    /// The paragraphs as last laid out; none once the text changed since (a paste above
-    /// moved their offsets, and `offset - start` would underflow).
+    /// An edit inside one paragraph (typing, a word deleted) leaves the last layout usable
+    /// until the next frame: the paragraphs after it shift by the bytes added, and its own
+    /// rows are close enough for ↑ ↓ and Home/End. Any other edit makes it stale.
+    fn keep_layout_through(&mut self, first: usize, last: usize, removed: usize, text: &str) {
+        if self.shown_version != self.version || first != last || text.contains('\n') {
+            return;
+        }
+        for s in &mut self.shown {
+            if s.line == first {
+                s.len = s.len + text.len() - removed;
+            } else if s.line > first {
+                s.start = s.start + text.len() - removed;
+            }
+        }
+        self.shown_version = self.version + 1;
+    }
+
+    /// The paragraphs as last laid out; none once the text changed since in a way their
+    /// offsets do not follow (a paste above moved them, and `offset - start` would underflow).
     fn laid_out(&self) -> &[Shown] {
         if self.shown_version == self.version { &self.shown } else { &[] }
     }
 
-    /// The buffer offset under screen point `p`, from what was last laid out (the caret when
-    /// that is stale).
-    fn index_at(&self, p: Point<Pixels>) -> usize {
+    /// The buffer offset under screen point `p`, from what was last laid out; `None` while
+    /// that is stale (the pointer waits for the next frame rather than act somewhere else).
+    fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
         let shown = self.laid_out();
-        let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
-            return self.cursor();
-        };
+        let (first, last) = (shown.first()?, shown.last()?);
         if p.y < first.top {
-            return first.start;
+            return Some(first.start);
         }
         if p.y >= last.top + last.height {
-            return last.start + last.len;
+            return Some(last.start + last.len);
         }
         let s = shown
             .iter()
             .find(|s| p.y < s.top + s.height)
             .unwrap_or(last);
         let local = point(p.x - self.text_left, p.y - s.top);
-        s.start + s.view.to_source(s.lines.index_at(local)).min(s.len)
+        Some(s.start + s.view.to_source(s.lines.index_at(local)).min(s.len))
     }
 
     /// Shapes paragraph `ix` at `width`, styled as Live Preview shows it now.
@@ -1400,7 +1423,7 @@ impl Editor {
         // markup from the next frame on).
         if let Some((at, select, down)) = self.page_caret.take() {
             let before = self.cursor();
-            let mut to = self.index_at(at);
+            let mut to = self.index_at(at).unwrap_or(before);
             if to == before {
                 to = if down { self.rope.len_bytes() } else { 0 };
             }
@@ -1904,7 +1927,7 @@ impl Editor {
     /// Live Preview on a line not being edited, or anywhere with `ctrl`. Its buffer offset.
     fn followable_at(&self, p: Point<Pixels>, ctrl: bool) -> Option<usize> {
         let styled = self.styled.as_ref()?;
-        let at = self.index_at(p);
+        let at = self.index_at(p)?;
         let line = self.rope.byte_to_line(at);
         // Past a line's end isn't on it.
         if at == self.line_bounds(at).1 || !(ctrl || (self.hides() && !self.editing_lines().contains(&line))) {
@@ -2264,7 +2287,8 @@ impl Editor {
             if prev == at {
                 return window.play_system_bell();
             }
-            return self.edit(prev..at, "", true, window, cx);
+            self.edit(prev..at, "", true, window, cx);
+            return;
         }
         self.edit(self.sel.clone(), "", false, window, cx);
     }
@@ -2276,7 +2300,8 @@ impl Editor {
             if next == at {
                 return window.play_system_bell();
             }
-            return self.edit(at..next, "", true, window, cx);
+            self.edit(at..next, "", true, window, cx);
+            return;
         }
         self.edit(self.sel.clone(), "", false, window, cx);
     }
@@ -2435,15 +2460,16 @@ impl Editor {
         single: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.reading.on {
-            return;
+            return false;
         }
-        self.change(range, text, single, window, cx);
+        self.change(range, text, single, window, cx)
     }
 
     /// `edit`, in the rendered view too: for changes nevis makes itself (links settled or
     /// followed, files dropped), which must not be lost there; only typing is kept out.
+    /// Both return whether an undo step was recorded.
     fn change(
         &mut self,
         range: Range<usize>,
@@ -2451,11 +2477,12 @@ impl Editor {
         single: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.apply(range, text, single);
+    ) -> bool {
+        let recorded = self.apply(range, text, single);
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+        recorded
     }
 
     /// The word or paragraph (with its line break) under `at`, for double and triple clicks.
@@ -2493,8 +2520,8 @@ impl Editor {
         {
             return self.follow(at, e.modifiers.control, cx);
         }
+        let Some(at) = self.index_at(e.position) else { return };
         self.selecting = true;
-        let at = self.index_at(e.position);
         let unit = e.click_count.clamp(1, 3);
         if unit == 1 {
             self.drag = (1, at..at);
@@ -2584,20 +2611,28 @@ impl Editor {
         if delta < px(0.) {
             return if self.top_line == 0 { delta.max(-self.top_offset) } else { delta };
         }
-        let last = self.rope.len_lines() - 1;
-        match self.laid_out().last() {
-            // The last paragraph's bottom stops at the view's.
-            Some(s) if s.line == last => delta.min((s.top + s.height - self.view_bottom).max(px(0.))),
-            Some(_) => delta,
-            None => px(0.),
+        let Some(s) = self.laid_out().last() else { return px(0.) };
+        // The last paragraph's bottom stops at the view's: what is left below the view is
+        // the last one laid out plus the known heights after it (a drawn block's lines are 0).
+        let mut left = s.top + s.height - self.view_bottom;
+        for h in self.heights.get(s.line + 1..).unwrap_or_default() {
+            if left >= delta {
+                break;
+            }
+            match h {
+                Some(h) => left += *h,
+                // Not measured yet: at least a paragraph's worth more, so a full step.
+                None => return delta,
+            }
         }
+        delta.min(left.max(px(0.)))
     }
 
     /// The selection of a drag extended to screen point `at`.
     /// Redrawn only when it changed, so a drag held still costs no frames.
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let before = (self.sel.clone(), self.reversed);
-        let at = self.index_at(at);
+        let Some(at) = self.index_at(at) else { return };
         match &self.drag {
             (1, _) => self.place(at, true),
             (unit, first) => {
@@ -2622,7 +2657,7 @@ impl Editor {
         let Some(text) = cx.read_from_primary().and_then(|item| item.text()) else {
             return;
         };
-        let at = self.index_at(e.position);
+        let Some(at) = self.index_at(e.position) else { return };
         self.place(at, false);
         self.edit(at..at, &text.replace("\r\n", "\n"), false, window, cx);
     }
@@ -2933,7 +2968,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.offset_to_utf16(self.index_at(p)))
+        self.index_at(p).map(|at| self.offset_to_utf16(at))
     }
 }
 

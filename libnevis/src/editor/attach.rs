@@ -200,6 +200,8 @@ impl Editor {
             }
         };
         self.sel = shift(sel.start)..shift(sel.end);
+        // Redo puts the shifted selection back too.
+        self.history.set_after(self.selection());
     }
 }
 

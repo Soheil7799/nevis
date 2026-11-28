@@ -445,7 +445,7 @@ impl Editor {
     /// Right-click: the caret goes there (unless it is in a selection), and the menu opens.
     fn spell_click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let at = self.index_at(e.position);
+        let Some(at) = self.index_at(e.position) else { return };
         if self.sel.is_empty() {
             self.place(at, false);
         }

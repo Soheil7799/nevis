@@ -349,7 +349,8 @@ impl Editor {
     /// (done). A double-click goes to the source there; a click on a note opens it.
     pub(super) fn read_click(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         if e.click_count == 2 {
-            let at = self.index_at(e.position);
+            // Not laid out since an edit: the click waits for the next frame.
+            let Some(at) = self.index_at(e.position) else { return true };
             if self.reading.mirror {
                 cx.emit(Event::EditAt(at));
             } else {
