@@ -19,7 +19,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::lines::Lines;
 use crate::theme::{self, hsla};
-use crate::{bidi, fonts};
+use crate::caret::Caret;
+use crate::{a11y, bidi, fonts};
 
 actions!(
     libnevis,
@@ -87,6 +88,7 @@ pub struct Field {
     laid: Option<(Lines, Point<Pixels>)>,
     selecting: bool,
     style: theme::Style,
+    caret: Caret,
 }
 
 impl EventEmitter<Changed> for Field {}
@@ -105,6 +107,7 @@ impl Field {
             laid: None,
             selecting: false,
             style,
+            caret: Caret::new(cx),
         }
     }
 
@@ -326,12 +329,18 @@ impl Focusable for Field {
 }
 
 impl Render for Field {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
+        self.caret.sync(&focus, (&self.text, &self.sel, self.reversed), self.style.caret_blink(), window, cx);
+        let (anchor, caret) = if self.reversed { (self.sel.end, self.sel.start) } else { (self.sel.start, self.sel.end) };
+        let runs = window.is_a11y_active().then(|| a11y::TextRuns::new(&self.text, Some((anchor, caret)))).flatten();
         let c = &self.style.colors;
         div()
             .id(ElementId::Name(self.label.clone()))
             .role(gpui::Role::TextInput)
             .aria_label(self.label.clone())
+            .aria_placeholder(self.placeholder.clone())
+            .when_some(runs, |field, runs| field.a11y_synthetic_children(move |b| runs.push(b)))
             .key_context("Field")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -488,6 +497,7 @@ impl Element for FieldElement {
                 eprintln!("libnevis: paint: {err}");
             }
             if focus.is_focused(window)
+                && self.field.read(cx).caret.visible(cx)
                 && let Some(cursor) = painted.cursor.take()
             {
                 window.paint_quad(cursor);
