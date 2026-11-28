@@ -181,3 +181,84 @@ fn a_click_before_the_layout_catches_up_does_nothing() {
             .unwrap();
     });
 }
+
+/// The go-to-line bar opened on a 200-line note, the caret on line 5, then `typed` typed.
+fn go_to(window: WindowHandle<Editor>, typed: &str, cx: &mut AsyncApp) {
+    window
+        .update(cx, |e, window, cx| {
+            window.focus(&e.focus_handle(cx), cx);
+            e.place(e.line_start(4) + 2, false);
+            e.show_go_to(window, cx);
+        })
+        .unwrap();
+    draw(window, cx);
+    window
+        .update(cx, |e, _, cx| {
+            let field = e.go_to.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text(typed, cx));
+        })
+        .unwrap();
+    draw(window, cx);
+}
+
+fn numbered() -> String {
+    (1..=200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn go_to_line_follows_the_typing_centred_and_enter_keeps_it() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "۱۲۰:۳", cx);
+        window
+            .read_with(cx, |e, _| {
+                assert_eq!(e.cursor(), e.line_start(119) + 2, "line 120, column 3");
+                // The line's middle is the view's.
+                let row = e.laid_out().iter().find(|s| s.line == 119).unwrap();
+                let middle = f32::from(row.top + row.height / 2.);
+                let view = f32::from(e.view_bottom - e.view_height / 2.);
+                assert!((middle - view).abs() < 2., "centred: {middle} vs {view}");
+            })
+            .unwrap();
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
+        window
+            .update(cx, |e, w, _| {
+                assert!(e.go_to.is_none(), "Enter closes the bar");
+                assert!(e.focus.is_focused(w), "and gives the note the focus");
+                assert_eq!(e.cursor(), e.line_start(119) + 2, "and keeps the caret there");
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn escape_closes_go_to_line_and_puts_the_caret_back() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "150", cx);
+        let before = window.read_with(cx, |e, _| e.line_start(4) + 2).unwrap();
+        assert_ne!(window.read_with(cx, |e, _| e.cursor()).unwrap(), before, "it followed the typing");
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::CloseGoToLine), cx)).unwrap();
+        draw(window, cx);
+        window
+            .read_with(cx, |e, _| {
+                assert!(e.go_to.is_none());
+                assert_eq!(e.cursor(), before);
+                assert_eq!((e.top_line, e.top_offset), (0, px(0.)), "the scroll back too");
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_line_past_the_end_marks_the_field_and_enter_keeps_it_open() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "201", cx);
+        window
+            .read_with(cx, |e, _| {
+                assert!(e.go_to.as_ref().unwrap().invalid, "marked");
+                assert_eq!(e.cursor(), e.line_start(4) + 2, "the caret stays");
+            })
+            .unwrap();
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
+        window.read_with(cx, |e, _| assert!(e.go_to.is_some(), "still open")).unwrap();
+    });
+}

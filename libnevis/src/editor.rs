@@ -59,6 +59,7 @@ mod pointer_tests;
 mod motion_tests;
 mod complete;
 mod find;
+mod goto;
 mod kept;
 mod reading;
 mod scroll;
@@ -366,6 +367,8 @@ pub struct Editor {
     pub pending_scroll: Pixels,
     /// Scroll so the caret shows on the next layout.
     reveal: bool,
+    /// With `reveal`: the caret's row centred in the view (Go to Line).
+    center: bool,
     /// Page Up/Down: the screen point the caret goes to once the page has scrolled, and whether
     /// it selects, and whether it goes down.
     page_caret: Option<(Point<Pixels>, bool, bool)>,
@@ -427,6 +430,8 @@ pub struct Editor {
     /// Shown after the name in the title ("new file", "deleted on disk").
     note: Option<&'static str>,
     find: find::FindState,
+    /// The go-to-line bar, while open.
+    go_to: Option<goto::GoTo>,
     spell: spelling::SpellState,
     complete: complete::CompleteState,
     /// The notes around this one, as the host knows them (`set_vault`): none, and links
@@ -494,6 +499,7 @@ impl Editor {
             top_offset: px(0.),
             pending_scroll: px(0.),
             reveal: false,
+            center: false,
             page_caret: None,
             view_height: px(0.),
             view_bottom: px(0.),
@@ -529,6 +535,7 @@ impl Editor {
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(&style, cx),
+            go_to: None,
             spell: spelling::SpellState::new(options.spell_check()),
             complete: complete::CompleteState::default(),
             vault: None,
@@ -1320,7 +1327,10 @@ impl Editor {
             let lines = self.kept.lines(&shaped.view.text, &shaped.line, width, shaped.line_height);
             let row_top = lines.caret(shaped.view.to_view(caret - start)).y;
             let row_bottom = row_top + shaped.line_height;
-            if caret_line < self.top_line
+            if std::mem::take(&mut self.center) {
+                self.top_line = caret_line;
+                self.top_offset = row_top + shaped.line_height / 2. - view_height / 2.;
+            } else if caret_line < self.top_line
                 || (caret_line == self.top_line && row_top < self.top_offset)
             {
                 self.top_line = caret_line;
@@ -1646,6 +1656,7 @@ impl Editor {
             return;
         }
         self.find.set_style(&style, cx);
+        self.set_go_to_style(&style, cx);
         self.font_size = style.text_size.into();
         self.theme = style;
         // The fonts and sizes may have changed with it, and the drawings' colours.
@@ -3276,6 +3287,7 @@ impl Render for Editor {
             .child(crate::scrollbar::vertical("note-bar", &self.bar).color(hsla(self.theme.colors.text)));
         let note = self.with_completion(note, window, cx);
         let note = self.with_spelling(note, window, cx);
+        let note = self.with_go_to_bar(note, cx);
         self.with_find_bar(note, window, cx)
     }
 }

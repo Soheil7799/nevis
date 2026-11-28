@@ -132,6 +132,7 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("commands::ShowPalette", "Command palette: run any command by name", Help),
     ("commands::About", "About nevis", Help),
     ("commands::ShowOutline", "Go to a heading", View),
+    ("libnevis::GoToLine", "Go to a line", View),
     ("tabs::ToggleSidebar", "Folder sidebar", View),
     ("tabs::ToggleReading", "Rendered view ⇄ source", View),
     ("tabs::SideBySide", "Source and rendered side by side", View),
@@ -206,6 +207,8 @@ const INTERNAL: &[&str] = &[
     "libnevis::SpellMenuPick",
     "libnevis::SpellMenuClose",
     "libnevis::Complete",
+    "libnevis::ConfirmGoToLine",
+    "libnevis::CloseGoToLine",
 ];
 
 /// A command as the palette lists it.

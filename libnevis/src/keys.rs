@@ -7,6 +7,7 @@
 //!
 //! - `Text`: the note's text, where typing and the caret's keys work;
 //! - `FindBar`, with `Replacement` while the replace field has the focus;
+//! - `GoToBar`: the go-to-line bar;
 //! - `SpellMenu` and `Complete`, on `Text` while the note's menu or the completion shows;
 //! - `Input`: a text input (`input::Input`: the find bar's fields, or one the host shows itself).
 //!
@@ -115,6 +116,10 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("alt-r", "libnevis::ToggleRegex", BAR),
     key("tab", "libnevis::SwitchField", BAR),
     key("shift-tab", "libnevis::SwitchField", BAR),
+    // Go to Line: Ctrl+I as gedit and GNOME Text Editor (Ctrl+G is Find Next).
+    key("ctrl-i", "libnevis::GoToLine", ANYWHERE),
+    key("enter", "libnevis::ConfirmGoToLine", Scope::Editor("GoToBar")),
+    key("escape", "libnevis::CloseGoToLine", Scope::Editor("GoToBar")),
     // The note's text.
     key("backspace", "libnevis::Backspace", TEXT),
     key("shift-backspace", "libnevis::Backspace", TEXT),
