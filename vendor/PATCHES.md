@@ -72,7 +72,7 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   `bidi::leading_digits::a_variable_font_draws_bold`, which fails without the change. Carry it
   to loom; worth an upstream PR, only with Soheil's OK.
 
-## cosmic-text 0.19.0, vendored with one local fix (nevis only)
+## cosmic-text 0.19.0, vendored with two local fixes (nevis only)
 
 `cosmic-text/` is cosmic-text 0.19.0 (MIT OR Apache-2.0, both license files kept) as published on
 crates.io, copied from the cargo registry with only `src/`, the licenses, README and CHANGELOG;
@@ -87,6 +87,23 @@ the line resumes in", at word 0. When span 0 runs against the paragraph directio
 Tested by `app/src/bidi.rs` `leading_digits`. Not reported upstream (local patch by decision);
 drop this folder and the `[patch.crates-io]` line once a cosmic-text release lays out "286 سلام"
 with all its glyphs (run those tests against it first). If loom re-vendors GPUI, carry it there too.
+
+Long paragraphs with many spans (asked for by Soheil, 2026-11-28), marked `// nevis:` in
+`src/shape.rs`: `ShapeWord::build` (is a plain ASCII word's attrs compatible?) and
+`ShapeSpan::build` (any decoration? which decoration spans?) walked every attribute span of the
+paragraph, once per word and once per shape span. GPUI gives each font run its own span, so a
+one-paragraph note was quadratic: 1 MB took 20 s to open, 300 KB took 2.2 s. All three now ask
+the `RangeMap` for `overlapping(range)` only, as `shape_run` already did. The old code skipped
+every span that did not overlap, so the results are the same. Tested by `libnevis`
+`bidi::many_spans`: a multi-span paragraph (bold across a word, colour, underline, strike, a
+Persian run) shapes to the same glyphs and decoration spans as unpatched 0.19.0 (a recorded
+digest), and four times the words takes 4.5 times as long (unpatched: 17 times, 24 s in a debug
+build). Opening a one-paragraph note in nevis-gpui (`NEVIS_BENCH=open`, headless gamescope, two
+runs each): 1 MB from 15.0 to 17.1 s down to 7.7 to 7.8 s, 300 KB from 1.2 s down to 0.66 to
+0.70 s. The rest of the 1 MB time is GPUI's wrapping (`gpui/src/text_system/line_layout.rs`
+`LineLayout::wrap` walks every glyph once per row), not cosmic-text: laying the same 1 MB out
+unwrapped takes 0.34 s. Drop it once a cosmic-text release does the same; worth an upstream PR, only with
+Soheil's OK.
 
 ## Not applied (kept in `prs/` for reference)
 
