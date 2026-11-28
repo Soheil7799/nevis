@@ -450,3 +450,94 @@ mod leading_digits {
         assert!(ink(bold) > ink(regular) * 5 / 4, "{} vs {}", ink(bold), ink(regular));
     }
 }
+
+#[cfg(test)]
+mod many_spans {
+    //! nevis patches cosmic-text to look only at the attribute spans overlapping each word and
+    //! shape span (vendor/PATCHES.md, "Long paragraphs with many spans"); before, a 1 MB
+    //! paragraph took 20 s to shape.
+    use cosmic_text::{
+        Attrs, AttrsList, Color, Family, FontSystem, ShapeLine, Shaping, UnderlineStyle, Weight,
+        fontdb,
+    };
+    use std::time::{Duration, Instant};
+
+    fn font_system() -> FontSystem {
+        let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
+        let vazirmatn: &[u8] = include_bytes!("../fonts/Vazirmatn-Regular.ttf");
+        FontSystem::new_with_fonts([
+            fontdb::Source::Binary(std::sync::Arc::new(onest.to_vec())),
+            fontdb::Source::Binary(std::sync::Arc::new(vazirmatn.to_vec())),
+        ])
+    }
+
+    /// A stable digest (FNV-1a) of everything shaping produced, font ids left out.
+    fn digest(line: &ShapeLine) -> u64 {
+        let mut out = String::new();
+        for span in &line.spans {
+            out += &format!("{:?}{:?}", span.level, span.decoration_spans);
+            for word in &span.words {
+                out += &format!("|{}", word.blank);
+                for g in &word.glyphs {
+                    out += &format!(
+                        ",{}-{}:{}:{}:{}:{:?}",
+                        g.start, g.end, g.glyph_id, g.font_weight.0, g.x_advance, g.color_opt
+                    );
+                }
+            }
+        }
+        out.bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Bold across a word's middle (the slow path), colour only (the fast path), underline and
+    /// strike spans, default gaps, and a Persian run (more than one shape span).
+    #[test]
+    fn shaping_a_multi_span_paragraph_is_unchanged() {
+        let text = "Plain words then bold half-words, colour, underline سلام دنیا struck and done.";
+        let base = Attrs::new().family(Family::Name("Onest"));
+        let mut attrs = AttrsList::new(&base);
+        let at = |s: &str| text.find(s).unwrap();
+        attrs.add_span(at("then") + 2..at("bold") + 4, &base.clone().weight(Weight::BOLD));
+        attrs.add_span(at("colour")..at("colour") + 6, &base.clone().color(Color::rgb(200, 0, 0)));
+        attrs.add_span(at("underline")..at("دنیا"), &base.clone().underline(UnderlineStyle::Single));
+        attrs.add_span(at("struck")..at("struck") + 6, &base.clone().strikethrough());
+
+        let line = ShapeLine::new(&mut font_system(), text, &attrs, Shaping::Advanced, 4);
+        assert!(line.spans.len() > 1, "the Persian run is a shape span of its own");
+        assert!(line.spans.iter().any(|s| !s.decoration_spans.is_empty()));
+        // Recorded with the unpatched cosmic-text 0.19.0.
+        assert_eq!(digest(&line), EXPECTED);
+    }
+    const EXPECTED: u64 = 8_309_724_226_424_009_103;
+
+    /// `words` words in Onest, every other one bold, so every word is its own attribute span.
+    fn shape_time(words: usize) -> Duration {
+        let text = "lorem ipsum dolor sit amet ".repeat(words / 5);
+        let base = Attrs::new().family(Family::Name("Onest"));
+        let mut attrs = AttrsList::new(&base);
+        let mut start = 0;
+        for (i, word) in text.split_inclusive(' ').enumerate() {
+            if i % 2 == 0 {
+                attrs.add_span(start..start + word.len(), &base.clone().weight(Weight::BOLD));
+            }
+            start += word.len();
+        }
+        let mut fs = font_system();
+        // Warm the word cache, so the timing is the span bookkeeping more than shaping.
+        ShapeLine::new(&mut fs, &text, &attrs, Shaping::Advanced, 4);
+        let t = Instant::now();
+        ShapeLine::new(&mut fs, &text, &attrs, Shaping::Advanced, 4);
+        t.elapsed()
+    }
+
+    /// Linear in the paragraph's length: four times the words (and spans) takes well under
+    /// sixteen times as long. The unpatched code was quadratic here.
+    #[test]
+    fn a_long_many_span_paragraph_shapes_in_linear_time() {
+        let small = shape_time(5_000);
+        let large = shape_time(20_000);
+        eprintln!("5k words: {small:?}, 20k words: {large:?}");
+        assert!(large < small * 8, "5k words: {small:?}, 20k words: {large:?}");
+    }
+}

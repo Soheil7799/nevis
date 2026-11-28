@@ -823,11 +823,12 @@ impl ShapeWord {
 
         if is_simple_ascii && !word.is_empty() && {
             let attrs_start = attrs_list.get_span(word_range.start);
-            attrs_list.spans_iter().all(|(other_range, other_attrs)| {
-                word_range.end <= other_range.start
-                    || other_range.end <= word_range.start
-                    || attrs_start.compatible(&other_attrs.as_attrs())
-            })
+            // nevis: only the spans overlapping the word, not all of them per word (quadratic on
+            // a long many-span paragraph); vendor/PATCHES.md.
+            attrs_list
+                .spans
+                .overlapping(&word_range)
+                .all(|(_, other_attrs)| attrs_start.compatible(&other_attrs.as_attrs()))
         } {
             shaping.run(
                 &mut glyphs,
@@ -1103,11 +1104,11 @@ impl ShapeSpan {
         // Early-out: skip font lookup and span iteration when no decorations exist.
         // For plain text (the common case) this is a single bool check.
         let any_decoration = attrs_list.defaults().text_decoration.has_decoration()
-            || attrs_list.spans_iter().any(|(range, attr_owned)| {
-                let start = range.start.max(span_range.start);
-                let end = range.end.min(span_range.end);
-                start < end && attr_owned.as_attrs().text_decoration.has_decoration()
-            });
+            // nevis: only the spans overlapping this shape span, not all of them per span.
+            || attrs_list
+                .spans
+                .overlapping(&span_range)
+                .any(|(_, attr_owned)| attr_owned.as_attrs().text_decoration.has_decoration());
 
         if any_decoration {
             // Get font metrics once from the primary glyph of this shape span
@@ -1126,7 +1127,8 @@ impl ShapeSpan {
                 // Track which sub-ranges of span_range are covered by explicit spans
                 let mut covered_end = span_range.start;
 
-                for (range, attr_owned) in attrs_list.spans_iter() {
+                // nevis: as above, only the overlapping spans (the rest were skipped below).
+                for (range, attr_owned) in attrs_list.spans.overlapping(&span_range) {
                     // Compute intersection with our shape span's byte range
                     let start = range.start.max(span_range.start);
                     let end = range.end.min(span_range.end);
