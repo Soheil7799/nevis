@@ -17,7 +17,7 @@ use nevis_core::listing;
 use nevis_core::search::{self, Found};
 
 use crate::bidi;
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::finder::{self, Choose, ChooseInNewTab, Dismiss, Down, Up};
 use crate::quick_open::name_and_folder;
 use crate::theme::{Theme, hsla};
@@ -30,7 +30,7 @@ pub enum Event {
 }
 
 pub struct FolderSearch {
-    field: Entity<Field>,
+    field: Entity<Input>,
     root: PathBuf,
     /// The files under the root, listed by the first search after the popup opens.
     files: Option<Arc<Vec<String>>>,
@@ -56,11 +56,16 @@ impl FolderSearch {
     /// The search through the notes under `root` for `query`, its field focused.
     pub fn new(root: PathBuf, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
-            let mut field = Field::new("Search in folder", "Search in folder", crate::theme::style(cx), cx);
+            let mut field = Input::new(cx).label("Search in folder").placeholder("Search in folder").style(crate::theme::style(cx));
             field.set_text(query, cx);
+            field.select_all(cx);
             field
         });
-        let typed = cx.subscribe(&field, |this, _, _: &field::Changed, cx| this.schedule(cx));
+        let typed = cx.subscribe(&field, |this, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                this.schedule(cx);
+            }
+        });
         window.focus(&field.focus_handle(cx), cx);
         let mut search = FolderSearch {
             field,
@@ -82,7 +87,10 @@ impl FolderSearch {
 
     /// Puts `text` in the field (a tag clicked), searching for it.
     pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.field.update(cx, |f, cx| f.set_text(text, cx));
+        self.field.update(cx, |f, cx| {
+            f.set_text(text, cx);
+            f.select_all(cx);
+        });
         window.focus(&self.field.focus_handle(cx), cx);
         self.run(cx);
     }
@@ -98,7 +106,7 @@ impl FolderSearch {
 
     /// Searches the files in the background; the list fills in when that's done.
     fn run(&mut self, cx: &mut Context<Self>) {
-        let query = self.field.read(cx).text.clone();
+        let query = self.field.read(cx).text().to_owned();
         let this = self.searches.fetch_add(1, Ordering::SeqCst) + 1;
         if query.trim().is_empty() {
             self.pending = None;
@@ -220,7 +228,7 @@ impl Render for FolderSearch {
                 .into_any_element()
             })
             .collect();
-        let typed = !self.field.read(cx).text.trim().is_empty();
+        let typed = !self.field.read(cx).text().trim().is_empty();
         let mut body = Vec::new();
         if typed && self.shown == self.searches.load(Ordering::SeqCst) {
             let status = self.status();

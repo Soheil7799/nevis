@@ -5,7 +5,7 @@
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role, SharedString, Subscription, Window, div, prelude::*, px};
 
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::finder::{Choose, ChooseInNewTab, Dismiss};
 use crate::palette::Dismissed;
 use crate::theme::{Theme, hsla};
@@ -17,7 +17,7 @@ type Done = Box<dyn Fn(String, &mut Window, &mut App)>;
 
 pub struct Ask {
     title: SharedString,
-    field: Entity<Field>,
+    field: Entity<Input>,
     error: Option<SharedString>,
     check: Check,
     done: Done,
@@ -36,12 +36,15 @@ impl Ask {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = Field::new(title, "", crate::theme::style(cx), cx);
+            let mut field = Input::new(cx).label(title.to_owned()).style(crate::theme::style(cx));
             field.set_text(initial, cx);
             field.select(0..stem(initial), cx);
             field
         });
-        let typed = cx.subscribe(&field, |ask, _, _: &field::Changed, cx| {
+        let typed = cx.subscribe(&field, |ask, _, event: &InputEvent, cx| {
+            if *event != InputEvent::Changed {
+                return;
+            }
             ask.error = None;
             cx.notify();
         });
@@ -56,7 +59,7 @@ impl Ask {
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.check)(&self.field.read(cx).text) {
+        match (self.check)(self.field.read(cx).text()) {
             Ok(value) => {
                 cx.emit(Dismissed);
                 (self.done)(value, window, cx);

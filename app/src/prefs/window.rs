@@ -16,7 +16,7 @@ use nevis_core::palettes::Palette;
 use nevis_core::settings::{DEFAULT_TEXT_SIZE, Settings};
 
 use super::look;
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::finder;
 use crate::fonts;
 use crate::theme::{self, DEFAULT_BODY, DEFAULT_MONO, Theme, hsla};
@@ -47,8 +47,8 @@ pub struct SettingsWindow {
     choice: String,
     appearance: look::Appearance,
     picking: Option<Picking>,
-    hex: Entity<Field>,
-    filter: Entity<Field>,
+    hex: Entity<Input>,
+    filter: Entity<Input>,
     /// The font families, all and monospaced (worked out once, when first asked for).
     families: Option<Arc<[SharedString]>>,
     monospaced: Option<Arc<[SharedString]>>,
@@ -61,11 +61,15 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     pub fn new(page: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hex = cx.new(|cx| Field::new("Text colour, as #rrggbb", "#rrggbb", theme::style(cx), cx));
-        let filter = cx.new(|cx| Field::new("Font", "Find a font", theme::style(cx), cx));
+        let hex = cx.new(|cx| Input::new(cx).label("Text colour, as #rrggbb").placeholder("#rrggbb").style(theme::style(cx)));
+        let filter = cx.new(|cx| Input::new(cx).label("Font").placeholder("Find a font").style(theme::style(cx)));
         let subscriptions = vec![
             cx.observe_global::<Theme>(|this, cx| this.reread(cx)),
-            cx.subscribe(&filter, |this, _, _: &field::Changed, cx| this.filter_fonts(cx)),
+            cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
+                if *event == InputEvent::Changed {
+                    this.filter_fonts(cx);
+                }
+            }),
         ];
         // The window closed by the window manager: Settings opens anew next time.
         window.on_window_should_close(cx, |_, cx| {
@@ -186,7 +190,7 @@ impl SettingsWindow {
             Some(Picking::Font(false)) => self.families.clone(),
             _ => None,
         };
-        let query = self.filter.read(cx).text.to_lowercase();
+        let query = self.filter.read(cx).text().to_lowercase();
         self.shown_fonts = list.map_or_else(Vec::new, |all| fonts_matching(&all, &query));
         self.selected_font = 0;
         self.font_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -203,7 +207,7 @@ impl SettingsWindow {
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.picking {
             Some(Picking::Color) => {
-                let typed = self.hex.read(cx).text.trim().to_owned();
+                let typed = self.hex.read(cx).text().trim().to_owned();
                 let typed = if typed.starts_with('#') { typed } else { format!("#{typed}") };
                 match Rgb::hex(&typed) {
                     Some(color) => self.use_color(Some(color), window, cx),

@@ -24,7 +24,7 @@ use regex_automata::{Anchored, Input, MatchKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Editor;
-use crate::field::{self, Field};
+use crate::input::{self, InputEvent};
 use crate::theme::{Style, hsla};
 
 actions!(
@@ -205,8 +205,8 @@ type Key = (u64, String, Options);
 pub struct FindState {
     pub open: bool,
     replacing: bool,
-    query: Entity<Field>,
-    with: Entity<Field>,
+    query: Entity<input::Input>,
+    with: Entity<input::Input>,
     options: Options,
     /// The matches of the last finished search, and what it was run for.
     pub matches: Vec<Range<usize>>,
@@ -224,9 +224,14 @@ pub struct FindState {
 
 impl FindState {
     pub fn new(style: &Style, cx: &mut Context<Editor>) -> Self {
-        let query = cx.new(|cx| Field::new("Find", "Find", style.clone(), cx));
-        let with = cx.new(|cx| Field::new("Replace with", "Replace with", style.clone(), cx));
-        let typed = cx.subscribe(&query, |editor, _, _: &field::Changed, cx| {
+        let field = |name: &'static str, cx: &mut Context<Editor>| {
+            cx.new(|cx| input::Input::new(cx).label(name).placeholder(name).style(style.clone()))
+        };
+        let (query, with) = (field("Find", cx), field("Replace with", cx));
+        let typed = cx.subscribe(&query, |editor, _, event: &InputEvent, cx| {
+            if *event != InputEvent::Changed {
+                return;
+            }
             editor.find.select_from = Some(anchor(editor.sel.start, editor.view_range()));
             editor.search(cx);
         });
@@ -265,7 +270,7 @@ impl Editor {
     }
 
     fn find_key(&self, cx: &App) -> Key {
-        (self.version, self.find.query.read(cx).text.clone(), self.find.options)
+        (self.version, self.find.query.read(cx).text().to_owned(), self.find.options)
     }
 
     /// Starts a search for the current query unless one for it is done or under way.
@@ -356,10 +361,8 @@ impl Editor {
             query.update(cx, |field, cx| {
                 if !selected.is_empty() && !selected.contains('\n') {
                     field.set_text(&selected, cx);
-                } else {
-                    let text = field.text.clone();
-                    field.set_text(&text, cx);
                 }
+                field.select_all(cx);
             });
         }
         let to_replacement;
@@ -380,7 +383,7 @@ impl Editor {
     }
 
     fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.query.read(cx).text.is_empty() {
+        if self.find.query.read(cx).text().is_empty() {
             return self.show_find(false, window, cx);
         }
         self.settle(cx);
@@ -399,7 +402,7 @@ impl Editor {
     fn replace_one(&mut self, _: &ReplaceOne, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_matches(cx);
         if found.binary_search_by(|m| m.start.cmp(&self.sel.start)).is_ok_and(|ix| found[ix] == self.sel) {
-            let with = self.find.with.read(cx).text.clone();
+            let with = self.find.with.read(cx).text().to_owned();
             self.history.seal();
             self.edit(self.sel.clone(), &with, false, window, cx);
             self.history.seal();
@@ -412,7 +415,7 @@ impl Editor {
 
     fn replace_everywhere(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_matches(cx);
-        let with = self.find.with.read(cx).text.clone();
+        let with = self.find.with.read(cx).text().to_owned();
         let text = self.rope.to_string();
         let Some((range, new)) = replace_all(&text, &found, &with) else {
             return window.play_system_bell();
@@ -447,7 +450,7 @@ impl Editor {
             return error.clone();
         }
         let found = &self.find.matches;
-        if self.find.query.read(cx).text.is_empty() || self.find.found.is_none() {
+        if self.find.query.read(cx).text().is_empty() || self.find.found.is_none() {
             return String::new();
         }
         let more = if self.find.capped { "+" } else { "" };
@@ -682,5 +685,42 @@ mod tests {
         after.replace_range(step.start..step.start + step.new.len(), &step.old);
         assert_eq!(after, text);
         assert!(history.undo().is_none());
+    }
+
+    #[test]
+    fn enter_and_shift_enter_in_the_find_field_step_through_the_matches() {
+        use gpui::{Focusable, Keystroke};
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = seen.clone();
+        crate::editor::pointer_tests::with_editor("one two one two".to_owned(), async move |window, cx| {
+            cx.update(|cx| crate::bind_default_keys(cx, crate::keys::DEFAULT_CONTEXT).unwrap());
+            window
+                .update(cx, |e, window, cx| {
+                    window.focus(&e.focus_handle(cx), cx);
+                    window.dispatch_action(Box::new(Find), cx);
+                    e.find.query.update(cx, |f, cx| f.set_text("two", cx));
+                })
+                .unwrap();
+            // The search runs in the background; its first match is selected when it is done.
+            for _ in 0..100 {
+                cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+                crate::editor::pointer_tests::draw(window, cx);
+                if window.read_with(cx, |e, _| e.find.found.is_some()).unwrap() {
+                    break;
+                }
+            }
+            let sel = |cx: &mut gpui::AsyncApp| window.read_with(cx, |e, _| e.sel.clone()).unwrap();
+            heard.borrow_mut().push(sel(cx));
+            for keys in ["enter", "shift-enter"] {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                heard.borrow_mut().push(sel(cx));
+            }
+            let query = window.read_with(cx, |e, cx| e.find.query.read(cx).text().to_owned()).unwrap();
+            assert_eq!(query, "two", "the field keeps its query, without a line break");
+        });
+        assert_eq!(*seen.borrow(), [4..7, 12..15, 4..7]);
     }
 }
