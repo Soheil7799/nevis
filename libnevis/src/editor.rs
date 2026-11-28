@@ -380,6 +380,8 @@ pub struct Editor {
     bar: scroll::NoteScroll,
     /// Long paragraphs' rows, kept while their shaping is (`kept.rs`).
     kept: kept::KeptLines,
+    /// The bracket and quote pairs auto-close typed, whose closers a closer typed steps over.
+    auto_closed: aids::AutoClosed,
     shown: Vec<Shown>,
     /// The text's version `shown` was laid out for: its offsets are stale once they differ.
     shown_version: u64,
@@ -500,6 +502,7 @@ impl Editor {
             estimate: scroll::Estimate::new(lines),
             bar: scroll::NoteScroll::default(),
             kept: kept::KeptLines::default(),
+            auto_closed: aids::AutoClosed::default(),
             shown: Vec::new(),
             shown_version: 0,
             text_left: px(0.),
@@ -708,6 +711,7 @@ impl Editor {
             self.rope.byte_to_char(range.end),
         );
         let start = self.rope.char_to_byte(from);
+        self.auto_closed.adjust(&(start..self.rope.char_to_byte(to)), text.len());
         self.rope.remove(from..to);
         self.rope.insert(from, text);
         self.keep_layout_through(first, last, range.end - start, text);
@@ -771,6 +775,7 @@ impl Editor {
     /// A caret move: ends the undo step and, unless it is ↑ ↓, forgets the goal x.
     fn moved(&mut self) {
         self.history.seal();
+        self.auto_closed.keep_around(self.cursor());
         if !std::mem::take(&mut self.keep_goal) {
             self.goal = None;
         }
@@ -1312,12 +1317,7 @@ impl Editor {
         if std::mem::take(&mut self.reveal) {
             let shaped = self.shape(caret_line, width, window);
             let start = self.line_start(caret_line);
-            let lines = Lines::new(
-                &shaped.view.text,
-                [&**shaped.line],
-                width,
-                shaped.line_height,
-            );
+            let lines = self.kept.lines(&shaped.view.text, &shaped.line, width, shaped.line_height);
             let row_top = lines.caret(shaped.view.to_view(caret - start)).y;
             let row_bottom = row_top + shaped.line_height;
             if caret_line < self.top_line
@@ -2151,6 +2151,7 @@ impl Editor {
         self.heights = vec![None; lines];
         self.estimate = scroll::Estimate::new(lines);
         self.goal = None;
+        self.auto_closed = aids::AutoClosed::default();
         self.syntax = Highlights::new(&self.path, lines, self.markdown);
         self.top_line = self.top_line.min(lines - 1);
         let caret = self.rope.char_to_byte(self.rope.byte_to_char(caret.min(self.rope.len_bytes())));
@@ -2414,7 +2415,7 @@ impl Editor {
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         let lists = self.options.continue_lists();
-        let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, lists);
+        let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, self.syntax.is_code(), lists);
         self.aid(change, window, cx);
     }
 
@@ -2977,9 +2978,11 @@ impl EntityInputHandler for Editor {
         if range == self.sel
             && !self.reading.on
             && self.options.auto_close()
-            && let Some(change) = aids::auto_close(&self.rope, range.clone(), text, self.markdown)
+            && let Some(change) = aids::auto_close(&self.rope, range.clone(), text, self.markdown, &self.auto_closed)
         {
-            return self.type_aid(change, window, cx);
+            let (range, text) = (change.range.clone(), change.text.clone());
+            self.type_aid(change, window, cx);
+            return self.auto_closed.record(&range, &text);
         }
         // A key typed (one character) may join the typing before it.
         let single = text.chars().count() == 1;

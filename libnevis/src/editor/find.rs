@@ -116,7 +116,7 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
             Some(b) if !m.is_empty() && b[m.end()] => Some(m.range()),
             Some(b) => ends
                 .as_mut()
-                .and_then(|(dfa, cache)| last_bound_end(dfa, cache, text, m.start(), b))
+                .and_then(|(dfa, cache)| last_bound_end(dfa, cache, text, m.range(), b))
                 .map(|end| m.start()..end),
         };
         if let Some(range) = whole {
@@ -130,14 +130,23 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
     Ok(out)
 }
 
-/// The last end on a word bound (`bounds`) of any match of `dfa` starting at `start`, none
-/// empty; `None` also when the lazy DFA gives up (a `\b` next to non-ASCII text).
-fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, start: usize, bounds: &[bool]) -> Option<usize> {
-    let input = Input::new(text).range(start..).anchored(Anchored::Yes);
+/// The last end on a word bound (`bounds`) of any match of `dfa` starting where `found` (the
+/// regular expression's own match) does, none empty, up to the first bound past `found`'s end;
+/// the last one reached when the lazy DFA gives up (a `\b` next to non-ASCII text).
+///
+/// shortcut: a longer match running on past that bound into later words is not looked for, so
+/// a whole-word search stays linear on a long line; scan further if that is ever missed.
+fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, found: Range<usize>, bounds: &[bool]) -> Option<usize> {
+    let start = found.start;
+    let limit = (found.end.max(start + 1)..=text.len()).find(|&i| bounds[i])?;
+    // Look-around still sees the text past `limit`, as the range leaves the haystack whole.
+    let input = Input::new(text).range(start..limit).anchored(Anchored::Yes);
     let mut state = OverlappingState::start();
     let mut last = None;
     loop {
-        dfa.try_search_overlapping_fwd(cache, &input, &mut state).ok()?;
+        if dfa.try_search_overlapping_fwd(cache, &input, &mut state).is_err() {
+            return last;
+        }
         let Some(end) = state.get_match().map(|m| m.offset()) else { return last };
         if end > start && bounds[end] {
             last = Some(end);
@@ -598,6 +607,12 @@ mod tests {
         // Another alternative from the same start ends on a bound: found.
         let re = Options { regex: true, ..o };
         assert_eq!(found("foobar foo", "foo|foobar", re), ["foobar", "foo"]);
+        // The lazy DFA gives up at the Persian letter after "foo b": the bound end it reached
+        // ("foo") is kept.
+        assert_eq!(found("foo bس", r"foo b|foo\b", re), ["foo"]);
+        // An end is looked for only up to the first bound past the regex's own match ("fo"),
+        // so "foo bar" is not scanned on to.
+        assert_eq!(found("foo bar", "fo|foo|foo bar", re), ["foo"]);
         assert_eq!(found("FooBar", "foo|foobar", re), ["FooBar"]);
         assert_eq!(found("کتابخانه کتاب", "کتاب|کتابخانه", re), ["کتابخانه", "کتاب"]);
         assert!(found("foobarx", "foo|foobar", re).is_empty());

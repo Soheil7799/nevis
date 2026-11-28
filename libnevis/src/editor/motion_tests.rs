@@ -1,10 +1,12 @@
 //! The caret's keys and the typing aids in a headless window: the goal column off screen,
 //! ↑ ↓ leaving a selection from its edge, Home / End pressed twice, and a bracket pair typed,
-//! stepped over and undone as one step.
+//! stepped over and undone as one step, but not one typed by hand; a callout completed in an
+//! auto-closed bracket; the caret's reveal using the kept rows.
 
 use gpui::{Action, AsyncApp, EntityInputHandler, Focusable, WindowHandle};
 
-use super::pointer_tests::with_editor;
+use super::complete::CompleteAccept;
+use super::pointer_tests::{draw, with_editor};
 use super::{Backspace, Down, Editor, End, Home, Undo, Up};
 
 /// The editor focused, then `setup` run on it.
@@ -102,5 +104,60 @@ fn a_bracket_pair_is_typed_stepped_over_and_undone_as_one_step() {
         set(window, cx, |e, _| e.options = e.options.clone().with_auto_close(false));
         typed(window, "(", cx);
         assert_eq!(text(window, cx), "f(");
+    });
+}
+
+#[test]
+fn a_closer_typed_by_hand_or_left_by_the_caret_is_typed_not_stepped_over() {
+    with_editor("say \"quoted\"".to_owned(), async move |window, cx| {
+        set(window, cx, |e, _| e.place(4, false));
+        typed(window, "\"", cx);
+        assert_eq!(text(window, cx), "say \"\"quoted\"", "a quote typed by hand stays");
+        set(window, cx, |e, _| {
+            let end = e.rope.len_bytes();
+            e.apply(0..end, "f", false);
+            e.place(1, false);
+        });
+        typed(window, "(", cx);
+        assert_eq!(text(window, cx), "f()");
+        // The caret leaves the pair and comes back: its closer is no longer stepped over.
+        set(window, cx, |e, _| {
+            e.place(0, false);
+            e.place(2, false);
+        });
+        typed(window, ")", cx);
+        assert_eq!(text(window, cx), "f())");
+    });
+}
+
+#[test]
+fn a_callout_completed_in_an_auto_closed_bracket_is_closed_once() {
+    with_editor(String::new(), async move |window, cx| {
+        set(window, cx, |_, _| {});
+        for key in [">", " ", "[", "!", "w", "a", "r"] {
+            typed(window, key, cx);
+        }
+        assert_eq!(text(window, cx), "> [!war]", "the bracket auto-closed");
+        draw(window, cx);
+        let offered = window.read_with(cx, |e, _| e.complete.offers.first().map(|o| o.text.clone())).unwrap();
+        assert_eq!(offered.as_deref(), Some("warning] "));
+        assert_eq!(press(window, CompleteAccept, cx), "> [!warning] ".len());
+        assert_eq!(text(window, cx), "> [!warning] ");
+    });
+}
+
+#[test]
+fn the_caret_reveal_takes_a_long_paragraphs_rows_from_the_kept_ones() {
+    with_editor("word ".repeat(1000), async move |window, cx| {
+        let asked = |window: WindowHandle<Editor>, reveal: bool, cx: &mut AsyncApp| {
+            set(window, cx, |e, _| e.reveal = reveal);
+            let before = window.read_with(cx, |e, _| e.kept.asked).unwrap();
+            draw(window, cx);
+            window.read_with(cx, |e, _| e.kept.asked).unwrap() - before
+        };
+        set(window, cx, |e, _| e.place(2500, false));
+        draw(window, cx);
+        let drawn = asked(window, false, cx);
+        assert_eq!(asked(window, true, cx), drawn + 1, "the reveal asks the kept rows too");
     });
 }

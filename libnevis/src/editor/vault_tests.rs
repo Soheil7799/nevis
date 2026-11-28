@@ -119,6 +119,36 @@ fn a_vault_completes_links_tags_and_headings_and_draws_embeds() {
 }
 
 #[test]
+fn a_link_completed_in_auto_closed_brackets_is_closed_once() {
+    use gpui::{Action, EntityInputHandler, Focusable};
+    with_editor(async |window, cx| {
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.set_vault(Some(Arc::new(Fake)), cx);
+                for key in ["[", "[", "Pla"] {
+                    editor.replace_text_in_range(None, key, window, cx);
+                }
+                assert_eq!(editor.text(), "[[Pla]]", "both brackets auto-closed");
+            })
+            .unwrap();
+        for _ in 0..20 {
+            cx.background_executor().timer(Duration::from_millis(25)).await;
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            if window.read_with(cx, |editor, _| !editor.complete.offers.is_empty()).unwrap() {
+                break;
+            }
+        }
+        window
+            .update(cx, |_, window, cx| window.dispatch_action(super::complete::CompleteAccept.boxed_clone(), cx))
+            .unwrap();
+        window
+            .read_with(cx, |editor, _| assert_eq!((editor.text(), editor.cursor()), ("[[Plans]]".to_owned(), 9)))
+            .unwrap();
+    });
+}
+
+#[test]
 fn a_composition_is_one_undo_step_and_undo_puts_back_the_caret_end() {
     use super::{Backspace, Redo, Undo};
     use gpui::EntityInputHandler;

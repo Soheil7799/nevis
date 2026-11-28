@@ -32,11 +32,18 @@ struct Entry {
 pub(super) struct KeptLines {
     kept: Vec<Entry>,
     next: Vec<Entry>,
+    /// How many times rows were asked for (the editor's caret reveal and its drawing both ask).
+    #[cfg(test)]
+    pub(super) asked: usize,
 }
 
 impl KeptLines {
     /// The rows of `line` (shaped from `text`), laid out to `width` in rows `line_height` tall.
     pub(super) fn lines(&mut self, text: &str, line: &WrappedLine, width: Pixels, line_height: Pixels) -> Rc<Lines> {
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
         if text.len() < KEPT_FROM {
             return Rc::new(Lines::new(text, [&***line], width, line_height));
         }
@@ -45,6 +52,10 @@ impl KeptLines {
                 && e.wraps[..] == line.wrap_boundaries[..]
                 && (e.width, e.line_height) == (width, line_height)
         };
+        // Asked for already this frame (the caret's reveal, then the drawing).
+        if let Some(e) = self.next.iter().find(same) {
+            return e.lines.clone();
+        }
         let lines = match self.kept.iter().find(same) {
             Some(e) => e.lines.clone(),
             None => Rc::new(Lines::new(text, [&***line], width, line_height)),
@@ -86,5 +97,7 @@ mod tests {
         let short = kept.lines("short", &one, px(500.), px(26.));
         kept.frame_done();
         assert!(!Rc::ptr_eq(&short, &kept.lines("short", &one, px(500.), px(26.))), "a short one is never kept");
+        let fresh = kept.lines(&text, &one, px(400.), px(26.));
+        assert!(Rc::ptr_eq(&fresh, &kept.lines(&text, &one, px(400.), px(26.))), "asked again in the same frame: kept");
     }
 }

@@ -154,10 +154,12 @@ pub fn table(rope: &Rope, caret: usize, how: tables::Edit) -> Option<Change> {
 
 /// Enter: a new table row, a list or quote continued (or ended on an empty item) in Markdown
 /// outside code; else a line break taking the line's indent, as GtkSourceView's auto-indent.
-pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, continue_lists: bool) -> Change {
+/// `code`: the file has a syntax (a code file, not plain text).
+pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, code: bool, continue_lists: bool) -> Change {
     let ix = rope.byte_to_line(caret);
     let (start, text) = line(rope, ix);
-    let markdown = markdown && !in_code(rope, ix);
+    let fenced = markdown && in_code(rope, ix);
+    let markdown = markdown && !fenced;
     if markdown && let Some(change) = table(rope, caret, tables::Edit::NewRow) {
         return change;
     }
@@ -176,9 +178,9 @@ pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, conti
         return Change::typed(sel, "\n".into());
     }
     let indent = leading_space(before);
-    // In code, between a bracket pair: the closer on a line of its own, the caret on an indented
-    // line between (gpui-kit `enter`, base/state.rs:2552-2600).
-    let split = !markdown
+    // In a code file or a fenced code block, between a bracket pair: the closer on a line of its
+    // own, the caret on an indented line between (gpui-kit `enter`, base/state.rs:2552-2600).
+    let split = (fenced || (code && !markdown))
         && BRACKETS.iter().any(|&(open, close)| before.ends_with(open) && after.starts_with(close));
     if split {
         let inner = format!("\n{indent}{}", indent_unit(indent));
@@ -389,13 +391,69 @@ fn escaped(rope: &Rope, at: usize) -> bool {
     (0..at).rev().take_while(|&i| rope.char(i) == '\\').count() % 2 == 1
 }
 
+// Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
+// 1c59d66, crates/base/src/input/editor/auto_close.rs. Licensed under the Apache License,
+// Version 2.0.
+/// The pairs auto-close typed (opener and closer, bytes), followed through edits: only their
+/// closers are stepped over by a closer typed, so one typed by hand stays typed.
+#[derive(Debug, Default)]
+pub struct AutoClosed {
+    pairs: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl AutoClosed {
+    /// `text` was typed at `range` by `auto_close`: a pair (an opener and its closer at a
+    /// caret) is tracked.
+    pub fn record(&mut self, range: &Range<usize>, text: &str) {
+        let mut chars = text.chars();
+        if let (true, Some(open), Some(close), None) = (range.is_empty(), chars.next(), chars.next(), chars.next())
+            && PAIRS.contains(&(open, close))
+        {
+            let at = range.start + open.len_utf8();
+            self.pairs.push((range.start..at, at..at + close.len_utf8()));
+        }
+    }
+
+    /// `edit` became `new_len` bytes: the pairs after it move, a pair whose halves it touched
+    /// is forgotten (gpui-kit `AutoClosedPairs::adjust`).
+    pub fn adjust(&mut self, edit: &Range<usize>, new_len: usize) {
+        let delta = new_len as isize - edit.len() as isize;
+        let shift = |range: &mut Range<usize>| {
+            range.start = range.start.saturating_add_signed(delta);
+            range.end = range.end.saturating_add_signed(delta);
+        };
+        self.pairs.retain_mut(|(open, close)| {
+            if edit.end <= open.start {
+                shift(open);
+                shift(close);
+            } else if edit.start >= open.end && edit.end <= close.start {
+                shift(close);
+            } else if edit.start < close.end {
+                return false;
+            }
+            true
+        });
+    }
+
+    /// The caret moved to `caret`: the pairs it left are forgotten.
+    pub fn keep_around(&mut self, caret: usize) {
+        self.pairs.retain(|(open, close)| open.end <= caret && caret <= close.start);
+    }
+
+    /// A tracked closer starts at `at`.
+    fn closes_at(&self, at: usize) -> bool {
+        self.pairs.iter().any(|(_, close)| close.start == at)
+    }
+}
+
 /// One character `typed` over `sel`, as gpui-kit's auto-close (`auto_close_target` and
 /// `skip_over_target`, base/state.rs:2239-2345): a selection is wrapped in an opener and its
 /// closer (in Markdown outside code, in `*`, `_`, `~` and backticks too), and stays selected;
 /// at a caret an opener gets its closer after it when a blank, a closer or the line's end
-/// follows, and a closer typed before the same closer steps over it. A quote (`"`) pairs only
+/// follows, and a closer typed before the same closer auto-close put there (`closers`) steps
+/// over it. A quote (`"`) pairs only
 /// after no letter or digit, so it can close a word. `None`: type it as it is.
-pub fn auto_close(rope: &Rope, sel: Range<usize>, typed: &str, markdown: bool) -> Option<Change> {
+pub fn auto_close(rope: &Rope, sel: Range<usize>, typed: &str, markdown: bool, closers: &AutoClosed) -> Option<Change> {
     let mut chars = typed.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else {
         return None;
@@ -414,7 +472,7 @@ pub fn auto_close(rope: &Rope, sel: Range<usize>, typed: &str, markdown: bool) -
         return None;
     }
     let next = rope.get_char(rope.byte_to_char(at));
-    if next == Some(c) && PAIRS.iter().any(|&(_, close)| close == c) {
+    if next == Some(c) && closers.closes_at(at) && PAIRS.iter().any(|&(_, close)| close == c) {
         let after = at + c.len_utf8();
         return Some(Change { range: at..at, text: String::new(), sel: after..after, reversed: false });
     }
@@ -491,7 +549,7 @@ mod tests {
 
     fn enter_in(text: &str, markdown: bool, continue_lists: bool) -> String {
         let (rope, sel) = at(text);
-        after(&rope, enter(&rope, sel.clone(), sel.end, markdown, continue_lists))
+        after(&rope, enter(&rope, sel.clone(), sel.end, markdown, !markdown, continue_lists))
     }
 
     #[test]
@@ -531,6 +589,9 @@ mod tests {
         assert_eq!(enter_in("s = \"^\"", false, true), "s = \"\n^\"");
         // A tab-indented line nests by a tab.
         assert_eq!(enter_in("\tf(^)", false, true), "\tf(\n\t\t^\n\t)");
+        // In plain text (no syntax, a .txt note): the indent only.
+        let (rope, sel) = at("see (^)");
+        assert_eq!(after(&rope, enter(&rope, sel.clone(), sel.end, false, false, true)), "see (\n^)");
     }
 
     #[test]
@@ -661,7 +722,38 @@ mod tests {
 
     fn typed(text: &str, key: &str, markdown: bool) -> String {
         let (rope, sel) = at(text);
-        auto_close(&rope, sel, key, markdown).map_or_else(|| "as typed".to_owned(), |change| after(&rope, change))
+        auto_close(&rope, sel, key, markdown, &AutoClosed::default())
+            .map_or_else(|| "as typed".to_owned(), |change| after(&rope, change))
+    }
+
+    /// `keys` typed one by one at the caret in Markdown, as the editor does: through
+    /// `auto_close` with the pairs it typed tracked; `None` a caret move to the text's start.
+    fn type_keys(text: &str, keys: &[Option<&str>]) -> String {
+        let (mut rope, sel) = at(text);
+        let mut caret = sel.end;
+        let mut closers = AutoClosed::default();
+        for key in keys {
+            let Some(key) = key else {
+                caret = 0;
+                closers.keep_around(caret);
+                continue;
+            };
+            let change = auto_close(&rope, caret..caret, key, true, &closers)
+                .unwrap_or_else(|| Change::typed(caret..caret, (*key).to_owned()));
+            closers.adjust(&change.range, change.text.len());
+            let (from, to) = (rope.byte_to_char(change.range.start), rope.byte_to_char(change.range.end));
+            rope.remove(from..to);
+            rope.insert(from, &change.text);
+            closers.record(&change.range, &change.text);
+            caret = change.sel.start;
+            if change.range.is_empty() && change.text.is_empty() {
+                // Stepped over: a caret move.
+                closers.keep_around(caret);
+            }
+        }
+        let mut text = rope.to_string();
+        text.insert(caret, '^');
+        text
     }
 
     #[test]
@@ -684,11 +776,31 @@ mod tests {
     }
 
     #[test]
-    fn a_closer_typed_before_the_same_closer_steps_over_it() {
-        assert_eq!(typed("f(x^)", ")", false), "f(x)^");
-        assert_eq!(typed("\"hi^\"", "\"", true), "\"hi\"^");
-        assert_eq!(typed("«سلام^»", "»", true), "«سلام»^");
+    fn a_closer_typed_before_the_closer_auto_close_put_there_steps_over_it() {
+        assert_eq!(type_keys("f^", &[Some("("), Some("x"), Some(")")]), "f(x)^");
+        assert_eq!(type_keys("^", &[Some("\""), Some("hi"), Some("\"")]), "\"hi\"^");
+        assert_eq!(type_keys("گفت ^", &[Some("«"), Some("سلام"), Some("»")]), "گفت «سلام»^");
+        // Nested pairs: each closer in turn.
+        assert_eq!(type_keys("^", &[Some("("), Some("["), Some("]"), Some(")")]), "([])^");
+        // A closer typed by hand is not stepped over, nor one the caret has left.
+        assert_eq!(type_keys("say ^\"quoted\"", &[Some("\"")]), "say \"^\"quoted\"");
+        assert_eq!(type_keys("f(a, g(b^)", &[Some(")")]), "f(a, g(b)^)");
+        assert_eq!(type_keys("«سلام^»", &[Some("»")]), "«سلام»^»");
         assert_eq!(typed("x^]", ")", true), "as typed");
+    }
+
+    #[test]
+    fn tracked_pairs_follow_edits_and_go_with_their_halves() {
+        let mut closers = AutoClosed::default();
+        closers.record(&(2..2), "()");
+        // Typed inside: the closer moves on; before the pair: both do.
+        closers.adjust(&(3..3), 1);
+        assert!(closers.closes_at(4));
+        closers.adjust(&(0..0), 2);
+        assert!(closers.closes_at(6) && !closers.closes_at(4));
+        // The closer deleted: forgotten.
+        closers.adjust(&(6..7), 0);
+        assert!(!closers.closes_at(6));
     }
 
     #[test]

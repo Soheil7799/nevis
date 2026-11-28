@@ -196,23 +196,22 @@ impl Editor {
         }
     }
 
-    /// Puts row `ix` in place of what was typed for it: a link closed with "]]".
+    /// Puts row `ix` in place of what was typed for it: a link closed with "]]", a callout's
+    /// type with "] ". A closer already after the caret (typed, or put there by auto-close) is
+    /// taken in, so it is not doubled.
     fn accept_completion(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(offer), Some((typed, start))) = (self.complete.offers.get(ix).cloned(), self.completing()) else { return };
         let caret = self.cursor();
-        let closed = self.rope.chars_at(self.rope.byte_to_char(caret)).take(2).eq("]]".chars());
-        let link = matches!(typed, Typed::Link(_) | Typed::Heading(..));
-        let text = if link && !closed { format!("{}]]", offer.text) } else { offer.text };
+        let next_is = |closer: &str| self.rope.chars_at(self.rope.byte_to_char(caret)).take(closer.chars().count()).eq(closer.chars());
+        let (text, end) = match typed {
+            Typed::Link(_) | Typed::Heading(..) => (format!("{}]]", offer.text), if next_is("]]") { caret + 2 } else { caret }),
+            // The offer ends in "] " already.
+            Typed::Callout(_) => (offer.text, if next_is("]") { caret + 1 } else { caret }),
+            Typed::Tag(_) => (offer.text, caret),
+        };
         self.history.seal();
-        let recorded = self.edit(start..caret, &text, false, window, cx);
+        self.edit(start..end, &text, false, window, cx);
         self.history.seal();
-        if link && closed {
-            self.move_to(self.cursor() + 2, cx);
-            if recorded {
-                // Redo puts the caret past the "]]" too.
-                self.history.set_after(self.selection());
-            }
-        }
         self.complete.offers.clear();
     }
 
