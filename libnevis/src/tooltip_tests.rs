@@ -88,6 +88,21 @@ fn a_dismissed_tooltip_stays_away_until_the_pointer_leaves() {
 }
 
 #[test]
+fn a_press_dismisses_only_its_own_tooltip() {
+    let (mut m, t0) = (Machine::default(), Instant::now());
+    m.enter("a", t0, &TIMING);
+    m.elapse(t0);
+    // "a" leaving, the press lands on "b" before "b"'s enter: "a"'s tooltip is not "b"'s.
+    m.leave(&"a", t0, &TIMING);
+    assert!(!m.press(&"b"));
+    assert_eq!(m.shown(), Some(&"a"));
+    assert_eq!(m.dismissed, None);
+    assert!(m.press(&"a"));
+    assert_eq!(m.shown(), None);
+    assert_eq!(m.enter("a", t0, &TIMING), Timer::Keep, "put away until the pointer leaves");
+}
+
+#[test]
 fn zero_delays_show_and_hide_at_once() {
     let timing = Timing { show_delay: Duration::ZERO, hide_delay: Duration::ZERO, grace: Duration::ZERO };
     let (mut m, t0) = (Machine::default(), Instant::now());

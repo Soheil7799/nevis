@@ -17,7 +17,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use gpui::{App, KeyBinding, KeyBindingContextPredicate};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, SharedString};
 
 /// The key context the editor uses unless the host names another (`Options::with_key_context`).
 pub const DEFAULT_CONTEXT: &str = "Editor";
@@ -246,9 +246,49 @@ pub fn bind_default_keys(cx: &mut App, context: &str) -> Result<(), KeysError> {
     Ok(())
 }
 
+/// `bindings` as people type them ("Ctrl+W", alternatives apart by spaces as
+/// `aria-keyshortcuts` wants them, the strongest first), for a tooltip or a menu; `fallback`
+/// when there are none, as before the first frame with them bound has been drawn.
+///
+/// `bindings` as `Window::bindings_for_action_in` or `bindings_for_action_in_context` give
+/// them, the strongest last: the keys shown follow what the host bound, not what libnevis
+/// guessed.
+pub fn shortcut_text(bindings: &[KeyBinding], fallback: &str) -> SharedString {
+    if bindings.is_empty() {
+        return SharedString::new(fallback);
+    }
+    let typed = |binding: &KeyBinding| -> String {
+        let strokes = binding.keystrokes().iter().map(|stroke| {
+            let m = stroke.modifiers();
+            let mut out = String::new();
+            for (on, name) in [(m.control, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+"), (m.platform, "Super+")] {
+                if on {
+                    out += name;
+                }
+            }
+            let mut key = stroke.key().chars();
+            out.extend(key.next().into_iter().flat_map(char::to_uppercase));
+            out + key.as_str()
+        });
+        strokes.collect::<Vec<_>>().join(" ")
+    };
+    bindings.iter().rev().map(typed).collect::<Vec<_>>().join(" ").into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_read_as_typed_strongest_first() {
+        let bound = [
+            KeyBinding::new("f3", crate::input::InputCopy, None),
+            KeyBinding::new("ctrl-shift-w", crate::input::InputCopy, None),
+            KeyBinding::new("ctrl-,", crate::input::InputCopy, None),
+        ];
+        assert_eq!(shortcut_text(&bound, "x"), "Ctrl+, Ctrl+Shift+W F3");
+        assert_eq!(shortcut_text(&[], "Ctrl+W"), "Ctrl+W");
+    }
 
     #[test]
     fn the_defaults_leave_the_hosts_keys_alone() {

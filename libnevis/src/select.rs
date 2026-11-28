@@ -224,6 +224,17 @@ pub struct Painted {
     lines: OnceCell<Lines>,
 }
 
+impl std::fmt::Debug for Painted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Painted")
+            .field("bounds", &self.bounds())
+            .field("align", &self.align)
+            .field("text_len", &self.text.len())
+            .field("links", &self.links.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Painted {
     /// Where it was drawn, in window coordinates.
     pub fn bounds(&self) -> Bounds<Pixels> {
@@ -298,6 +309,16 @@ pub struct TextSelection<K> {
     /// The word or segment first clicked, which a word or segment drag keeps.
     unit_anchor: (Pos<K>, Pos<K>),
     painted: HashMap<K, Rc<Painted>>,
+}
+
+impl<K: std::fmt::Debug> std::fmt::Debug for TextSelection<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextSelection")
+            .field("selection", &self.selection)
+            .field("dragging", &self.dragging)
+            .field("painted", &self.painted.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<K: Default> Default for TextSelection<K> {
@@ -445,6 +466,11 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
 
     /// The press is released at `p` after `click_count` clicks: the drag ends. A single click
     /// that selected nothing, on a link's glyph, returns where the link goes, to follow it.
+    ///
+    /// The string is the segment's link as given, unchecked: it may come from a message or a
+    /// note someone else wrote. Before opening it, check its scheme against the ones the host
+    /// allows (`https`, `mailto`, …), never hand `file:`, `javascript:` or an unknown scheme
+    /// to the system's opener (CWE-20).
     pub fn release(&mut self, p: Point<Pixels>, click_count: usize) -> Option<String> {
         self.dragging = false;
         let clicked = self.selection.is_some_and(|s| s.is_empty()) && click_count == 1;
@@ -476,6 +502,16 @@ pub struct SelectableText<K> {
     /// Inline code: its bytes and background, drawn as rounded chips (as gpui-kit's text view
     /// does) rather than the run's flat, edge-to-edge background.
     chips: Vec<(Range<usize>, Hsla)>,
+}
+
+impl<K: std::fmt::Debug> std::fmt::Debug for SelectableText<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectableText")
+            .field("key", &self.key)
+            .field("text_len", &self.string.len())
+            .field("links", &self.links.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<K: Copy + Ord + Hash + 'static> SelectableText<K> {

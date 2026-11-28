@@ -2,7 +2,9 @@
 //! GTK nevis): a one-line bar above the note that takes "line" or "line:column", in Latin,
 //! Persian (۰-۹) or Arabic-Indic (٠-٩) digits. Its placeholder is the caret's line and the
 //! line count. The caret follows what is typed, the line centred in the view; Enter keeps it
-//! there and closes the bar, Escape closes it and puts the caret and the scroll back. A line
+//! there and closes the bar, Escape closes it and puts the caret, the scroll and the rendered
+//! view back. Focus moving elsewhere in the window (a click in the note) closes it where the
+//! caret is, so a later Escape puts back nothing stale. A line
 //! past the note's end, or anything not a number, marks the input and Enter rings the bell.
 //!
 //! One [`Input`] serves every opening (its text emptied, its placeholder set anew). Enter in a
@@ -72,21 +74,36 @@ fn placeholder(line: u32, lines: usize) -> String {
 /// The bar: its input, kept while closed, and what it opened on.
 pub struct GoTo {
     pub(super) input: Entity<Input>,
-    /// While open: the selection and the scroll anchor when it opened, for Escape.
-    before: Option<(Selection, (usize, Pixels))>,
+    /// While open: the selection, the scroll anchor and whether the rendered view showed when
+    /// it opened, for Escape.
+    before: Option<Before>,
     pub(super) invalid: bool,
     _typed: Subscription,
+    _left: Subscription,
+}
+
+#[derive(Clone)]
+struct Before {
+    selection: Selection,
+    top: (usize, Pixels),
+    reading: bool,
 }
 
 impl GoTo {
-    pub(super) fn new(style: &Style, cx: &mut Context<Editor>) -> Self {
+    pub(super) fn new(style: &Style, window: &mut Window, cx: &mut Context<Editor>) -> Self {
         let input = cx.new(|cx| Input::new(cx).label("Go to line").style(style.clone()));
         let typed = cx.subscribe(&input, |editor, _, event: &InputEvent, cx| {
             if *event == InputEvent::Changed {
                 editor.follow_go_to(cx);
             }
         });
-        GoTo { input, before: None, invalid: false, _typed: typed }
+        let left = cx.on_focus_out(&input.focus_handle(cx), window, |editor, _, window, cx| {
+            // Not when the whole window lost the focus (another app in front): still open on return.
+            if window.is_window_active() {
+                editor.leave_go_to(cx);
+            }
+        });
+        GoTo { input, before: None, invalid: false, _typed: typed, _left: left }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -111,6 +128,7 @@ impl Editor {
         if self.go_to.is_open() {
             return;
         }
+        let reading = self.is_reading();
         // Lines are the source's, as Find's matches.
         self.set_reading(false, cx);
         let placeholder = placeholder(self.caret_place().0, self.rope.len_lines());
@@ -119,7 +137,7 @@ impl Editor {
             input.set_text("", cx);
             input.set_placeholder(placeholder, cx);
         });
-        self.go_to.before = Some((self.selection(), (self.top_line, self.top_offset)));
+        self.go_to.before = Some(Before { selection: self.selection(), top: (self.top_line, self.top_offset), reading });
         self.set_go_to_invalid(false, cx);
         cx.notify();
     }
@@ -163,12 +181,20 @@ impl Editor {
         self.center = true;
     }
 
+    /// The caret and the scroll back where they were when the bar opened.
     fn restore_go_to(&mut self, cx: &mut Context<Self>) {
-        let Some((sel, top)) = self.go_to.before.clone() else { return };
-        self.restore(&sel);
-        (self.top_line, self.top_offset) = top;
+        let Some(before) = self.go_to.before.clone() else { return };
+        self.restore(&before.selection);
+        (self.top_line, self.top_offset) = before.top;
         (self.reveal, self.center) = (false, false);
         cx.notify();
+    }
+
+    /// The focus went elsewhere in the window: the bar closes, the caret where it is now.
+    pub(super) fn leave_go_to(&mut self, cx: &mut Context<Self>) {
+        if self.go_to.before.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn confirm_go_to(&mut self, _: &ConfirmGoToLine, window: &mut Window, cx: &mut Context<Self>) {
@@ -185,7 +211,9 @@ impl Editor {
 
     fn close_go_to(&mut self, _: &CloseGoToLine, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_go_to(cx);
-        self.go_to.before = None;
+        if let Some(before) = self.go_to.before.take() {
+            self.set_reading(before.reading, cx);
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }

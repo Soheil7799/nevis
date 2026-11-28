@@ -194,6 +194,9 @@ struct ScrollState {
     /// How far the text is scrolled up (`>= 0`), and how far it can be.
     scrolled: Pixels,
     extent: Pixels,
+    /// One line only: how far its text is moved right (negative: left) to keep the caret in
+    /// view.
+    shifted: Pixels,
 }
 
 impl ScrollbarHandle for Scroll {
@@ -213,10 +216,14 @@ impl ScrollbarHandle for Scroll {
     }
 }
 
-/// The text as last laid out: for that text, its lines and the top-left corner of its first
-/// row on screen (scrolled).
+/// What the shaped lines were shaped for: the input's version, the wrap width, the font size.
+type ShapeKey = (u64, Option<Pixels>, Pixels);
+
+/// The text as last laid out: for that `version` of it (of `len` bytes), its lines and the
+/// top-left corner of its first row on screen (scrolled).
 struct Laid {
-    text: String,
+    version: u64,
+    len: usize,
     lines: Lines,
     origin: Point<Pixels>,
 }
@@ -251,6 +258,13 @@ pub struct Input {
     selecting: bool,
     drag: (Unit, Range<usize>),
 
+    /// Bumped whenever what shows changes (the text, the composition, the style or the
+    /// placeholder): it keys the shaped lines, the rope and the last layout.
+    version: u64,
+    /// What shows, shaped for (`version`, wrap width, font size): shaped once per change.
+    shaped: Option<(ShapeKey, Rc<Vec<WrappedLine>>)>,
+    /// The text as a rope for the line and word motions shared with the editor, for `version`.
+    rope: Option<(u64, Rope)>,
     laid: Option<Laid>,
     scroll: Scroll,
     /// Scroll the caret into view on the next layout (it moved, or the text changed).
@@ -263,6 +277,19 @@ pub struct Input {
 }
 
 impl EventEmitter<InputEvent> for Input {}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The text's length only: it may be a message not sent yet.
+        f.debug_struct("Input")
+            .field("label", &self.label)
+            .field("multi_line", &self.multi_line)
+            .field("text_len", &self.text.len())
+            .field("selection", &self.sel)
+            .field("composing", &self.marked.is_some())
+            .finish_non_exhaustive()
+    }
+}
 
 impl Input {
     /// An empty one-line input with no label or placeholder, in nevis's default style.
@@ -288,6 +315,9 @@ impl Input {
             keep_goal: false,
             selecting: false,
             drag: (Unit::Char, 0..0),
+            version: 0,
+            shaped: None,
+            rope: None,
             laid: None,
             scroll: Scroll::default(),
             reveal: true,
@@ -365,6 +395,7 @@ impl Input {
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
         if style != self.style {
             self.style = style;
+            self.changed();
             cx.notify();
         }
     }
@@ -374,6 +405,7 @@ impl Input {
         let placeholder = placeholder.into();
         if placeholder != self.placeholder {
             self.placeholder = placeholder;
+            self.changed();
             cx.notify();
         }
     }
@@ -412,6 +444,7 @@ impl Input {
         self.history = History::new();
         if self.text != text {
             self.text = text;
+            self.changed();
             self.text_stale = true;
             cx.emit(InputEvent::Changed);
         }
@@ -470,7 +503,13 @@ impl Input {
         }
         cx.emit(InputEvent::Submit(self.text.clone()));
         self.set_text("", cx);
-        self.scroll.0.borrow_mut().scrolled = px(0.);
+        let mut s = self.scroll.0.borrow_mut();
+        (s.scrolled, s.shifted) = (px(0.), px(0.));
+    }
+
+    /// What shows changed: shaped anew on the next layout.
+    fn changed(&mut self) {
+        self.version = self.version.wrapping_add(1);
     }
 
     /// `text` as this input holds it: Windows and old Mac line breaks as `\n`, and in one line
@@ -533,6 +572,7 @@ impl Input {
     /// `text` replaces `range`, the caret after it, with no undo step.
     fn splice(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         self.text.replace_range(range.clone(), text);
+        self.changed();
         let at = range.start + text.len();
         self.sel = at..at;
         self.reversed = false;
@@ -548,6 +588,8 @@ impl Input {
         if let Some((start, old, before)) = self.compose.take() {
             let now = self.marked.take().map_or(String::new(), |m| self.text[m].to_owned());
             let _ = self.history.record(start, old, now, before, Intent::Atomic);
+            // No longer underlined.
+            self.changed();
         }
         self.marked = None;
     }
@@ -560,7 +602,17 @@ impl Input {
 
     /// The lines as last laid out, while they are this text's.
     fn laid_out(&self) -> Option<&Laid> {
-        self.laid.as_ref().filter(|laid| laid.text == self.text)
+        self.laid.as_ref().filter(|laid| laid.version == self.version)
+    }
+
+    /// The text as a rope, built once per change.
+    fn rope(&mut self) -> &Rope {
+        let version = self.version;
+        if self.rope.as_ref().is_some_and(|(built, _)| *built != version) {
+            self.rope = None;
+        }
+        let text = &self.text;
+        &self.rope.get_or_insert_with(|| (version, Rope::from_str(text))).1
     }
 
     /// The byte under `p` on screen; `None` until the text is laid out as it is now.
@@ -626,25 +678,31 @@ impl Input {
             self.goal = None;
         }
         self.keep_goal = true;
-        let rope = Rope::from_str(&self.text);
-        let column = motion::column(&rope, from);
-        let goal = self.goal.get_or_insert(Goal { x: None, column });
-        match self.laid.as_ref().filter(|laid| laid.text == self.text) {
+        let goal = match self.goal {
+            Some(goal) => goal,
+            None => Goal { x: None, column: motion::column(self.rope(), from) },
+        };
+        let len = self.text.len();
+        let (to, x) = match self.laid_out() {
             Some(laid) => {
-                let x = *goal.x.get_or_insert(laid.lines.caret(from).x);
-                laid.lines.vertical_x(from, dir, x, self.text.len())
+                let x = goal.x.unwrap_or_else(|| laid.lines.caret(from).x);
+                (laid.lines.vertical_x(from, dir, x, len), Some(x))
             }
             None => {
+                let rope = self.rope();
                 let line = rope.byte_to_line(from) as i64 + i64::from(dir);
-                if line < 0 {
+                let to = if line < 0 {
                     0
                 } else if line as usize >= rope.len_lines() {
-                    self.text.len()
+                    len
                 } else {
-                    motion::at_column(&rope, line as usize, goal.column)
-                }
+                    motion::at_column(rope, line as usize, goal.column)
+                };
+                (to, goal.x)
             }
-        }
+        };
+        self.goal = Some(Goal { x, ..goal });
+        to
     }
 
     fn up_down(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -685,8 +743,8 @@ impl Input {
     fn delete_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let range = if self.sel.is_empty() {
             let at = self.cursor();
-            let rope = Rope::from_str(&self.text);
-            let edge = if forward { aids::word_forward(&rope, at) } else { aids::word_back(&rope, at) };
+            let rope = self.rope();
+            let edge = if forward { aids::word_forward(rope, at) } else { aids::word_back(rope, at) };
             edge.unwrap_or_else(|| {
                 let to = word_from(&self.text, at, forward);
                 at.min(to)..at.max(to)
@@ -964,10 +1022,10 @@ fn runs(text: &str, marked: Option<&Range<usize>>, body: &SharedString, color: H
 }
 
 /// `text` shaped as hard lines, wrapped at `wrap` when given.
-fn shape(text: &str, runs: &[TextRun], font_size: Pixels, wrap: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
+fn shape(text: SharedString, runs: &[TextRun], font_size: Pixels, wrap: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
     window
         .text_system()
-        .shape_text(SharedString::from(text.to_owned()), font_size, runs, wrap, None)
+        .shape_text(text, font_size, runs, wrap, None)
         .map(|lines| lines.into_vec())
         .unwrap_or_default()
 }
@@ -1064,7 +1122,11 @@ impl Render for Input {
 /// What a frame paints: each hard line shaped with its top and alignment, the selection, the
 /// caret.
 struct Painted {
-    lines: Vec<(WrappedLine, Pixels, TextAlign)>,
+    /// Each line's left edge (one line moves sideways).
+    left: Pixels,
+    /// The lines as shaped (kept for the next frames), and each one's top and alignment.
+    lines: Rc<Vec<WrappedLine>>,
+    tops: Vec<(Pixels, TextAlign)>,
     line_height: Pixels,
     selection: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
@@ -1079,17 +1141,39 @@ fn text_size(window: &Window) -> Pixels {
 }
 
 impl Input {
-    /// What shows (the text, or the placeholder while empty), and its runs.
-    fn shown(&self) -> (String, Vec<TextRun>) {
-        let c = &self.style.colors;
-        if self.text.is_empty() {
-            let shown = self.placeholder.to_string();
-            let runs = runs(&shown, None, &self.style.body, hsla(c.dim));
-            (shown, runs)
-        } else {
-            (self.text.clone(), runs(&self.text, self.marked.as_ref(), &self.style.body, hsla(c.text)))
+    /// What shows (the text, or the placeholder while empty), shaped as hard lines wrapped at
+    /// `wrap`: once per change, not per frame.
+    fn shaped(&mut self, wrap: Option<Pixels>, font_size: Pixels, window: &Window) -> Rc<Vec<WrappedLine>> {
+        let key = (self.version, wrap, font_size);
+        if self.shaped.as_ref().is_none_or(|(shaped, _)| *shaped != key) {
+            let c = &self.style.colors;
+            let (shown, runs) = if self.text.is_empty() {
+                (self.placeholder.clone(), runs(&self.placeholder, None, &self.style.body, hsla(c.dim)))
+            } else {
+                let runs = runs(&self.text, self.marked.as_ref(), &self.style.body, hsla(c.text));
+                (SharedString::from(self.text.clone()), runs)
+            };
+            self.shaped = Some((key, Rc::new(shape(shown, &runs, font_size, wrap, window))));
         }
+        self.shaped.as_ref().map(|(_, lines)| lines.clone()).unwrap_or_default()
     }
+}
+
+/// How far one line's text moves right (negative: left) from `shifted` so that the caret drawn
+/// from `caret` (its left edge, from the text's left edge) stays inside `width`, the least it
+/// can; the text's rows reach from `left` to `right`. Moved no further than the text (and the
+/// caret) need, so text that fits stays where its alignment puts it.
+fn sideways(shifted: Pixels, caret: Pixels, left: Pixels, right: Pixels, width: Pixels) -> Pixels {
+    let caret_width = px(2.);
+    let mut shifted = shifted;
+    if caret + shifted < px(0.) {
+        shifted = -caret;
+    } else if caret + caret_width + shifted > width {
+        shifted = width - caret_width - caret;
+    }
+    let least = (width - right.max(caret + caret_width)).min(px(0.));
+    let most = (-left.min(caret)).max(px(0.));
+    shifted.clamp(least, most)
 }
 
 impl Element for InputElement {
@@ -1120,16 +1204,18 @@ impl Element for InputElement {
             return (window.request_layout(style, [], cx), ());
         }
         // As tall as the text's rows at the width it gets, from `min_rows` to `max_rows`.
-        let (shown, runs) = input.shown();
         let (min, max) = (input.min_rows, input.max_rows);
         let font_size = text_size(window);
-        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+        let input = self.input.clone();
+        let layout = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.unwrap_or(match available.width {
                 gpui::AvailableSpace::Definite(w) => w,
                 _ => px(10_000.),
             });
-            let rows: usize =
-                shape(&shown, &runs, font_size, Some(width), window).iter().map(|l| l.wrap_boundaries().len() + 1).sum();
+            // Shaped here once; prepaint at this width takes the same lines.
+            let rows: usize = input.update(cx, |input, _| {
+                input.shaped(Some(width), font_size, window).iter().map(|l| l.wrap_boundaries().len() + 1).sum()
+            });
             size(width, line_height * rows.clamp(min, max) as f32)
         });
         (layout, ())
@@ -1148,13 +1234,16 @@ impl Element for InputElement {
         let font_size = text_size(window);
         self.input.update(cx, |input, _| {
             let c = input.style.colors.clone();
-            let (shown, runs) = input.shown();
             let wrap = input.multi_line.then_some(bounds.size.width);
-            let shaped = shape(&shown, &runs, font_size, wrap, window);
-            let lines = Lines::new(&shown, shaped.iter().map(|l| &***l), bounds.size.width, line_height);
+            let shaped = input.shaped(wrap, font_size, window);
+            let shown = if input.text.is_empty() { input.placeholder.as_ref() } else { input.text.as_str() };
+            let width = bounds.size.width;
+            let lines = Lines::new(shown, shaped.iter().map(|l| &***l), width, line_height);
 
             // Keep the caret's row in view after it moved; leave a wheel or a scrollbar alone.
             let caret = if input.text.is_empty() { point(px(0.), px(0.)) } else { lines.caret(input.cursor()) };
+            // The caret's left edge: before its x in a right-to-left line.
+            let caret_left = if input.rtl() { caret.x - px(2.) } else { caret.x };
             let extent = (line_height * lines.row_count() as f32 - bounds.size.height).max(px(0.));
             let mut s = input.scroll.0.borrow_mut();
             let mut scrolled = s.scrolled.min(extent);
@@ -1165,9 +1254,17 @@ impl Element for InputElement {
                     scrolled = caret.y + line_height - bounds.size.height;
                 }
             }
-            *s = ScrollState { viewport: bounds, scrolled, extent };
+            // One line scrolls sideways instead, always to the caret (no wheel moves it).
+            let shifted = if input.multi_line || input.text.is_empty() {
+                px(0.)
+            } else {
+                let rows = lines.paras.iter().flat_map(|p| p.rows.iter().map(move |r| (bidi::align_offset(p.align, width, r.width), r.width)));
+                let (left, right) = rows.fold((px(0.), px(0.)), |(l, r), (x, w)| (l.min(x), r.max(x + w)));
+                sideways(s.shifted, caret_left, left, right, width)
+            };
+            *s = ScrollState { viewport: bounds, scrolled, extent, shifted };
             drop(s);
-            let origin = point(bounds.left(), bounds.top() - scrolled);
+            let origin = point(bounds.left() + shifted, bounds.top() - scrolled);
 
             let mut cursor = None;
             let mut selection = Vec::new();
@@ -1177,31 +1274,30 @@ impl Element for InputElement {
                 let x = if right { bounds.right() - px(2.) } else { origin.x };
                 cursor = Some(fill(Bounds::new(point(x, origin.y), size(px(2.), line_height)), hsla(c.accent)));
             } else if input.sel.is_empty() {
-                let x = if input.rtl() { caret.x - px(2.) } else { caret.x };
-                cursor = Some(fill(Bounds::new(origin + point(x, caret.y), size(px(2.), line_height)), hsla(c.accent)));
+                cursor = Some(fill(Bounds::new(origin + point(caret_left, caret.y), size(px(2.), line_height)), hsla(c.accent)));
             } else {
                 for b in lines.spans(input.sel.start, input.sel.end) {
                     selection.push(fill(Bounds::new(origin + b.origin, b.size), hsla(c.selection)));
                 }
             }
             let mut top = origin.y;
-            let painted = shaped
-                .into_iter()
+            let tops = shaped
+                .iter()
                 .zip(&lines.paras)
                 .map(|(line, para)| {
                     let at = top;
                     top += line.size(line_height).height;
-                    (line, at, para.align)
+                    (at, para.align)
                 })
                 .collect();
             // Clicks and the IME work on the text, not the placeholder.
             let lines = if input.text.is_empty() {
-                Lines::new("", shape("", &[], font_size, None, window).iter().map(|l| &***l), bounds.size.width, line_height)
+                Lines::new("", shape(SharedString::default(), &[], font_size, None, window).iter().map(|l| &***l), width, line_height)
             } else {
                 lines
             };
-            input.laid = Some(Laid { text: input.text.clone(), lines, origin });
-            Painted { lines: painted, line_height, selection, cursor }
+            input.laid = Some(Laid { version: input.version, len: input.text.len(), lines, origin });
+            Painted { left: origin.x, lines: shaped, tops, line_height, selection, cursor }
         })
     }
 
@@ -1233,8 +1329,8 @@ impl Element for InputElement {
             for quad in painted.selection.drain(..) {
                 window.paint_quad(quad);
             }
-            for (line, top, align) in &painted.lines {
-                let at = point(bounds.left(), *top);
+            for (line, (top, align)) in painted.lines.iter().zip(&painted.tops) {
+                let at = point(painted.left, *top);
                 let align_to = Bounds::new(at, size(bounds.size.width, line.size(line_height).height));
                 if let Err(err) = line.paint(at, line_height, *align, Some(align_to), window, cx) {
                     eprintln!("libnevis: input: paint: {err}");
@@ -1352,7 +1448,7 @@ impl EntityInputHandler for Input {
         // Mid-composition the text is newer than its last layout: that layout, near enough for
         // where the IME puts its window.
         let laid = self.laid.as_ref()?;
-        let len = laid.text.len();
+        let len = laid.len;
         let (a, b) = (laid.lines.caret(range.start.min(len)), laid.lines.caret(range.end.min(len)));
         // The range's first row: from its start to its end when on the same row.
         let right = if a.y == b.y { a.x.max(b.x) } else { a.x };
@@ -1399,6 +1495,25 @@ mod tests {
         assert_eq!(word_from(t, t.len(), false), t.find('ب').unwrap());
         assert_eq!(word_from(t, t.len(), true), t.len());
         assert_eq!(word_from(t, 0, false), 0);
+    }
+
+    #[test]
+    fn one_line_moves_sideways_only_as_far_as_the_caret_needs() {
+        let w = px(100.);
+        // Fits: stays put.
+        assert_eq!(sideways(px(0.), px(40.), px(0.), px(60.), w), px(0.));
+        // English 300 wide, the caret at its end: the end shows at the right edge.
+        assert_eq!(sideways(px(0.), px(300.), px(0.), px(300.), w), px(-202.));
+        // The caret back at the start: all the way back.
+        assert_eq!(sideways(px(-202.), px(0.), px(0.), px(300.), w), px(0.));
+        // Mid-line, in view: kept as it was.
+        assert_eq!(sideways(px(-150.), px(200.), px(0.), px(300.), w), px(-150.));
+        // Persian 300 wide, right-aligned (from -200 to 100), the caret at its end on the left.
+        assert_eq!(sideways(px(0.), px(-202.), px(-200.), px(100.), w), px(202.));
+        // Its start, on the right: back.
+        assert_eq!(sideways(px(202.), px(98.), px(-200.), px(100.), w), px(0.));
+        // The text shrank: never moved past its ends.
+        assert_eq!(sideways(px(-202.), px(20.), px(0.), px(20.), w), px(0.));
     }
 
     #[test]

@@ -139,6 +139,7 @@ pub trait WithTooltip: StatefulInteractiveElement + ParentElement + Sized {
     ///
     /// The element needs an id unique among its siblings (it is `Stateful`), and no other
     /// tooltip; its hover listener and children stay its own.
+    #[must_use]
     fn with_tooltip(self, layer: &Entity<TooltipLayer>, tooltip: Tooltip) -> Self {
         let this = self.aria_description(tooltip.text.clone());
         let this = match &tooltip.keys {
@@ -170,6 +171,15 @@ pub struct TooltipLayer {
     seen: Rc<Cell<Option<Bounds<Pixels>>>>,
     timer: Option<Task<()>>,
     _escape: Subscription,
+}
+
+impl std::fmt::Debug for TooltipLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TooltipLayer")
+            .field("timing", &self.timing)
+            .field("shown", &self.shown())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TooltipLayer {
@@ -214,6 +224,14 @@ impl TooltipLayer {
     /// Puts the tooltip away (as Escape does) until the pointer leaves its element.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.machine.dismiss() {
+            self.timer = None;
+            cx.notify();
+        }
+    }
+
+    /// A press on `key`: puts its tooltip away, not another element's.
+    fn press(&mut self, key: &GlobalElementId, cx: &mut Context<Self>) {
+        if self.machine.press(key) {
             self.timer = None;
             cx.notify();
         }
@@ -398,7 +416,7 @@ fn listen(armed: Armed, window: &mut Window, _: &mut App) {
     });
     window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && armed.hitbox.is_hovered(window) {
-            armed.layer.update(cx, |layer, cx| layer.dismiss(cx));
+            armed.layer.update(cx, |layer, cx| layer.press(&armed.key, cx));
         }
     });
 }
@@ -527,6 +545,12 @@ impl<K: PartialEq> Machine<K> {
             }
             None => false,
         }
+    }
+
+    /// A press on `key`: dismisses its tooltip if it is the current one (a press elsewhere,
+    /// say under a tooltip still leaving, leaves the current one alone). False if it was not.
+    fn press(&mut self, key: &K) -> bool {
+        self.current() == Some(key) && self.dismiss()
     }
 
     /// The current element is gone.

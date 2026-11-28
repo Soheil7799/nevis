@@ -1,6 +1,7 @@
 //! The input in a headless GPUI window (no display server), with the default keys bound:
 //! Enter and Shift+Enter, keeping or clearing on submit, growing then scrolling, the edge
-//! events, a pasted picture, the placeholder, undo and a Persian line's caret.
+//! events, a pasted picture, the placeholder, undo, the IME's composition, a Persian line's
+//! caret and a long line scrolled sideways to its caret.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -228,9 +229,9 @@ fn the_placeholder_shows_but_clicks_land_in_the_text() {
         assert_eq!(viewport.size.height, lh * 2., "as tall as the placeholder");
         let (laid, rows) = read(window, cx, |i| {
             let laid = i.laid.as_ref().unwrap();
-            (laid.text.clone(), laid.lines.row_count())
+            (laid.len, laid.lines.row_count())
         });
-        assert_eq!((laid.as_str(), rows), ("", 1), "laid out as the empty text it is");
+        assert_eq!((laid, rows), (0, 1), "laid out as the empty text it is");
         let down = MouseDownEvent {
             button: MouseButton::Left,
             position: viewport.center(),
@@ -296,5 +297,71 @@ fn a_persian_line_puts_its_caret_and_arrows_right_to_left() {
         let origin = read(window, cx, |i| i.laid.as_ref().unwrap().origin);
         let at = update(window, cx, |i, _| i.index_at(origin + point(px(299.), px(2.))));
         assert_eq!(at, Some(0));
+    });
+}
+
+#[test]
+fn a_composition_is_one_undo_step() {
+    with_input(|i| i, async |window, cx| {
+        window
+            .update(cx, |host, window, cx| {
+                host.input.update(cx, |i, cx| {
+                    i.replace_and_mark_text_in_range(None, "ن", None, window, cx);
+                    i.replace_and_mark_text_in_range(None, "نم", None, window, cx);
+                    assert_eq!(i.marked_text_range(window, cx), Some(0..2));
+                    i.replace_text_in_range(None, "نم", window, cx);
+                    assert_eq!(i.marked_text_range(window, cx), None);
+                })
+            })
+            .unwrap();
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "نم");
+        keys(window, "ctrl-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "", "one undo takes the whole composition");
+        keys(window, "ctrl-shift-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "نم");
+    });
+}
+
+/// The caret's x on screen, and the text area's left and right edges.
+fn caret_on_screen(window: WindowHandle<Host>, cx: &mut AsyncApp) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
+    read(window, cx, |i| {
+        let laid = i.laid.as_ref().unwrap();
+        let viewport = i.scroll.0.borrow().viewport;
+        ((laid.origin + laid.lines.caret(i.cursor())).x, viewport.left(), viewport.right())
+    })
+}
+
+#[test]
+fn a_long_line_scrolls_sideways_to_keep_the_caret_in_view() {
+    with_input(|i| i, async |window, cx| {
+        let english = "the quick brown fox jumps over the lazy dog ".repeat(4);
+        type_in(window, &english, cx);
+        draw(window, cx);
+        let (x, left, right) = caret_on_screen(window, cx);
+        assert!(x >= left && x <= right, "at the end: {x:?} in {left:?}..{right:?}");
+        assert!(read(window, cx, |i| i.scroll.0.borrow().shifted) < px(0.), "moved left");
+        // A click at the right edge lands near the end, not where the text was before it moved.
+        let at = update(window, cx, |i, _| i.index_at(point(right - px(1.), i.laid.as_ref().unwrap().origin.y + px(2.))));
+        assert!(at.is_some_and(|at| at + 3 >= english.len()), "{at:?}");
+        keys(window, "home", cx);
+        draw(window, cx);
+        let (x, left, _) = caret_on_screen(window, cx);
+        assert_eq!(x, left, "back at the start, the text where it began");
+
+        // A Persian line sits at the right and overflows to the left.
+        let persian = "امروز صبح زود از خانه بیرون رفتم و در کوچه‌ها قدم زدم ".repeat(4);
+        update(window, cx, |i, cx| i.set_text(&persian, cx));
+        draw(window, cx);
+        let (x, left, right) = caret_on_screen(window, cx);
+        assert!(x - px(2.) >= left && x <= right, "at the end, on the left: {x:?} in {left:?}..{right:?}");
+        assert!(read(window, cx, |i| i.scroll.0.borrow().shifted) > px(0.), "moved right");
+        keys(window, "home", cx);
+        draw(window, cx);
+        let (x, _, right) = caret_on_screen(window, cx);
+        assert_eq!(x, right, "back at its start, on the right");
+        // A short line again: where its alignment puts it.
+        update(window, cx, |i, cx| i.set_text("hi", cx));
+        draw(window, cx);
+        assert_eq!(read(window, cx, |i| i.scroll.0.borrow().shifted), px(0.));
     });
 }

@@ -39,6 +39,24 @@ The first version: nevis's GPUI editor as a library.
   `Changed`, `Submit`, `UpAtTop`, `DownAtBottom`, `PastePictures`. Its actions are
   `libnevis::Input…` under the `Input` key context (`keys::Scope::Input`, was `Field`).
   `examples/chat.rs`: a chat box on it.
+- `input::Input`: a long line in one-line mode scrolls sideways to keep the caret in view
+  (Persian lines too, overflowing to the left); clicks and the IME's window follow it. `Debug`.
+- `tooltip`: `TooltipLayer` (one per window: `new`, `set_style`, `set_timing`, `shown`,
+  `dismiss`), `Tooltip` (`new`, `keys`, `focus`), `Timing`, and `WithTooltip::with_tooltip`
+  (`#[must_use]`): tooltips in an overlay with a show delay, a grace period, focus tooltips,
+  Escape and right-to-left placement. A press puts away only the pressed element's tooltip.
+- `select`: a selection over many read-only text segments (a chat's messages):
+  `SelectableText`, `TextSelection`, `SharedSelection`, `Painted`, `Selection`, `Pos`,
+  `Unit`, `Links`, `selected_text`, `word_at`. `TextSelection::release` returns a link's
+  target unchecked: hosts check its scheme before opening it.
+- Go to Line (the `libnevis::GoToLine` action, Ctrl+I): a one-line bar above the note taking "line" or
+  "line:column" in Latin, Persian or Arabic-Indic digits; `Editor::go_to_centred`. Escape
+  puts the caret, the scroll and the rendered view back; focus leaving it closes it.
+- `keys::shortcut_text`: key bindings as people type them ("Ctrl+W"), for tooltips.
+- Faster long paragraphs (vendored patches, vendor/PATCHES.md): cosmic-text looks only at the
+  attribute spans each word overlaps, and GPUI wraps a paragraph in linear time (a 1 MB
+  one-paragraph note opened in 9 to 11 s before).
+- `lines::Lines::vertical` stays public (it was briefly test-only on this branch).
 
 Known: the editor's inner modules (`blocks`, `lines`, `markdown`, …) are still public from
 the extraction; they are not part of the stable API and may become private.

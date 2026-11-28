@@ -749,7 +749,15 @@ impl Tabs {
         title
     }
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The keys bound in the tab bar's context, as hard-coded until a frame has drawn.
+        let mut context = gpui::KeyContext::default();
+        context.add("Tabs");
+        let keys = |action: &dyn gpui::Action, fallback: &str| {
+            libnevis::keys::shortcut_text(&window.bindings_for_action_in_context(action, context.clone()), fallback)
+        };
+        let (close_keys, new_keys) = (keys(&CloseTab, "Ctrl+W"), keys(&NewTab, "Ctrl+T"));
+        let settings_keys = keys(&crate::prefs::OpenSettings, "Ctrl+,");
         let theme = cx.global::<Theme>();
         let c = &theme.colors;
         let (text, surface) = (hsla(c.text), hsla(c.surface));
@@ -875,7 +883,7 @@ impl Tabs {
                         .id(("close", id.as_u64()))
                         .role(Role::Button)
                         .aria_label("Close tab")
-                        .with_tooltip(&self.tooltips, Tooltip::new("Close tab").keys("Ctrl+W"))
+                        .with_tooltip(&self.tooltips, Tooltip::new("Close tab").keys(close_keys.clone()))
                         .min_w(px(10.))
                         .px(px(6.))
                         .my(px(4.))
@@ -900,7 +908,7 @@ impl Tabs {
             .id("new-tab")
             .role(Role::Button)
             .aria_label("New tab")
-            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys("Ctrl+T"))
+            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys(new_keys))
             .flex_none()
             .my(px(2.))
             .ml(px(2.))
@@ -935,7 +943,7 @@ impl Tabs {
                     .children(chips)
                     .child(new_tab),
             )
-            .child(gear(&self.tooltips, muted, text))
+            .child(gear(&self.tooltips, settings_keys, muted, text))
     }
 }
 
@@ -945,12 +953,12 @@ use crate::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
-fn gear(tooltips: &Entity<TooltipLayer>, muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
+fn gear(tooltips: &Entity<TooltipLayer>, keys: gpui::SharedString, muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
     div()
         .id("settings")
         .role(Role::Button)
         .aria_label("Settings")
-        .with_tooltip(tooltips, Tooltip::new("Settings").keys("Ctrl+,"))
+        .with_tooltip(tooltips, Tooltip::new("Settings").keys(keys))
         .cursor_pointer()
         .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))
         .flex_none()
@@ -1463,7 +1471,7 @@ impl Render for Tabs {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .when(bar, |d| d.child(self.tab_bar(cx)))
+                            .when(bar, |d| d.child(self.tab_bar(window, cx)))
                             .child(
                                 div()
                                     .id("page")

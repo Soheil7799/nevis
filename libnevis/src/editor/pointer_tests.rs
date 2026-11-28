@@ -287,3 +287,33 @@ fn the_enter_key_in_go_to_line_goes_there_once() {
             .unwrap();
     });
 }
+
+#[test]
+fn escape_from_go_to_line_brings_the_rendered_view_back() {
+    with_editor(numbered(), async move |window, cx| {
+        window.update(cx, |e, _, cx| e.set_reading(true, cx)).unwrap();
+        go_to(window, "150", cx);
+        window.read_with(cx, |e, _| assert!(!e.is_reading(), "the source, for its lines")).unwrap();
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::CloseGoToLine), cx)).unwrap();
+        window.read_with(cx, |e, _| assert!(e.is_reading(), "back as it was")).unwrap();
+        // Enter keeps the source: the caret went to the line.
+        go_to(window, "150", cx);
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
+        window.read_with(cx, |e, _| assert!(!e.is_reading())).unwrap();
+    });
+}
+
+/// A headless window is never active, so GPUI sends no focus-out: the listener's step is run
+/// as it would be.
+#[test]
+fn leaving_go_to_line_closes_it_where_the_caret_is() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "150", cx);
+        let there = window.read_with(cx, |e, _| e.cursor()).unwrap();
+        window.update(cx, |e, _, cx| e.leave_go_to(cx)).unwrap();
+        window.read_with(cx, |e, _| assert!(!e.go_to.is_open(), "closed")).unwrap();
+        // A later Escape (bound in the bar only, so dispatched here) puts nothing back.
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::CloseGoToLine), cx)).unwrap();
+        assert_eq!(window.read_with(cx, |e, _| e.cursor()).unwrap(), there);
+    });
+}

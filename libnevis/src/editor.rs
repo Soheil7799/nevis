@@ -535,7 +535,7 @@ impl Editor {
             asking: false,
             note: (disk.is_none() && !path.as_os_str().is_empty()).then_some("new file"),
             find: find::FindState::new(&style, cx),
-            go_to: goto::GoTo::new(&style, cx),
+            go_to: goto::GoTo::new(&style, window, cx),
             spell: spelling::SpellState::new(options.spell_check()),
             complete: complete::CompleteState::default(),
             vault: None,

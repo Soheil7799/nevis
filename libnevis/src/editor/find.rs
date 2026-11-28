@@ -494,13 +494,22 @@ impl Editor {
         let in_replacement = self.find.with.focus_handle(cx).contains_focused(window, cx);
         let count = self.count(cx);
         let tooltips = &self.find.tooltips;
-        let button = |id: &'static str, label: &'static str, name: &'static str, keys: &'static str| {
+        // The keys bound where the field would get them, as hard-coded until a frame has drawn.
+        let (query, with) = (self.find.query.focus_handle(cx), self.find.with.focus_handle(cx));
+        let shortcut = |action: &dyn gpui::Action, field: &gpui::FocusHandle, fallback: &str| {
+            Some(crate::keys::shortcut_text(&window.bindings_for_action_in(action, field), fallback))
+        };
+        let button = |id: &'static str, label: &'static str, name: &'static str, keys: Option<SharedString>| {
+            let tooltip = match &keys {
+                Some(keys) => Tooltip::new(name).keys(keys.clone()),
+                None => Tooltip::new(name),
+            };
             div()
                 .id(id)
                 .role(gpui::Role::Button)
                 .aria_label(name)
-                .aria_keyshortcuts(keys)
-                .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip(layer, Tooltip::new(name).keys(keys)))
+                .when_some(keys, |b, keys| b.aria_keyshortcuts(keys))
+                .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip(layer, tooltip))
                 .px_2()
                 .py_1()
                 .rounded_md()
@@ -509,7 +518,7 @@ impl Editor {
                 .hover(|s| s.bg(hsla(c.surface)))
                 .child(label)
         };
-        let toggle = |id: &'static str, label: &'static str, name: &'static str, keys: &'static str, on: bool| {
+        let toggle = |id: &'static str, label: &'static str, name: &'static str, keys: Option<SharedString>, on: bool| {
             button(id, label, name, keys)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .when(on, |b| b.bg(hsla(c.selection)))
@@ -518,8 +527,8 @@ impl Editor {
         let row = || div().flex().flex_row().flex_wrap().items_center().gap_1();
         let find_row = row()
             .child(self.find.query.clone())
-            .child(button("find-previous", "↑", "Previous match", "Shift+Enter Shift+F3").on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
-            .child(button("find-next", "↓", "Next match", "Enter F3").on_click(cx.listener(|e, _, w, cx| e.go(true, w, cx))))
+            .child(button("find-previous", "↑", "Previous match", shortcut(&FindPrevious, &query, "Shift+Enter Shift+F3")).on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
+            .child(button("find-next", "↓", "Next match", shortcut(&FindNext, &query, "Enter F3")).on_click(cx.listener(|e, _, w, cx| e.go(true, w, cx))))
             .child(
                 div()
                     .id("find-count")
@@ -529,15 +538,16 @@ impl Editor {
                     .text_color(hsla(if self.find.error.is_some() { c.error } else { c.dim }))
                     .child(count),
             )
-            .child(toggle("find-case", "Aa", "Match case", "Alt+C", o.case).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.case, cx))))
-            .child(toggle("find-word", "ab", "Whole words", "Alt+W", o.word).underline().on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.word, cx))))
-            .child(toggle("find-regex", ".*", "Regular expression", "Alt+R", o.regex).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.regex, cx))))
-            .child(button("find-close", "✕", "Close", "Escape").on_click(cx.listener(|e, _, w, cx| e.close_find(&CloseFind, w, cx))));
+            .child(toggle("find-case", "Aa", "Match case", shortcut(&ToggleCase, &query, "Alt+C"), o.case).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.case, cx))))
+            .child(toggle("find-word", "ab", "Whole words", shortcut(&ToggleWholeWords, &query, "Alt+W"), o.word).underline().on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.word, cx))))
+            .child(toggle("find-regex", ".*", "Regular expression", shortcut(&ToggleRegex, &query, "Alt+R"), o.regex).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.regex, cx))))
+            .child(button("find-close", "✕", "Close", shortcut(&CloseFind, &query, "Escape")).on_click(cx.listener(|e, _, w, cx| e.close_find(&CloseFind, w, cx))));
         let replace_row = self.find.replacing.then(|| {
             row()
                 .child(self.find.with.clone())
-                .child(button("replace-one", "Replace", "Replace", "Enter").on_click(cx.listener(|e, _, w, cx| e.replace_one(&ReplaceOne, w, cx))))
-                .child(button("replace-all", "Replace All", "Replace all", "").on_click(cx.listener(|e, _, w, cx| e.replace_everywhere(&ReplaceAll, w, cx))))
+                .child(button("replace-one", "Replace", "Replace", shortcut(&ReplaceOne, &with, "Enter")).on_click(cx.listener(|e, _, w, cx| e.replace_one(&ReplaceOne, w, cx))))
+                // No key replaces all.
+                .child(button("replace-all", "Replace All", "Replace all", None).on_click(cx.listener(|e, _, w, cx| e.replace_everywhere(&ReplaceAll, w, cx))))
         });
         div()
             .id("find-bar")

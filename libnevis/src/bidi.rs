@@ -526,9 +526,15 @@ mod many_spans {
         let mut fs = font_system();
         // Warm the word cache, so the timing is the span bookkeeping more than shaping.
         ShapeLine::new(&mut fs, &text, &attrs, Shaping::Advanced, 4);
-        let t = Instant::now();
-        ShapeLine::new(&mut fs, &text, &attrs, Shaping::Advanced, 4);
-        t.elapsed()
+        // The fastest of five: a busy machine slows single runs, never the best one much.
+        (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                ShapeLine::new(&mut fs, &text, &attrs, Shaping::Advanced, 4);
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
     }
 
     /// Linear in the paragraph's length: four times the words (and spans) takes well under
@@ -658,16 +664,23 @@ mod wrapping {
         assert!(row0.iter().all(|&index| index < starts[1]), "{row0:?} {starts:?}");
     }
 
-    /// Wrapping only: the unwrapped layout is cached first.
+    /// Wrapping only, the fastest of five runs: the unwrapped layout is cached first.
     fn wrap_time(bytes: usize) -> Duration {
         let text = ENGLISH.repeat(bytes / ENGLISH.len());
         let ts = text_system();
         shape(&ts, &text, None, None);
-        let t = Instant::now();
-        let line = shape(&ts, &text, Some(900.), None);
-        let elapsed = t.elapsed();
-        assert!(line.wrap_boundaries().len() > 10);
-        elapsed
+        // The fastest of five: a busy machine slows single runs, never the best one much.
+        // Each at its own width: a wrapped layout is cached by its width.
+        (0..5)
+            .map(|run| {
+                let t = Instant::now();
+                let line = shape(&ts, &text, Some(900. + run as f32), None);
+                let elapsed = t.elapsed();
+                assert!(line.wrap_boundaries().len() > 10);
+                elapsed
+            })
+            .min()
+            .unwrap_or_default()
     }
 
     /// Linear in the paragraph's length: four times the text wraps in well under sixteen times

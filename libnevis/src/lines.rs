@@ -190,7 +190,6 @@ impl Lines {
 
     /// The boundary on the row above (`-1`) or below (`1`) nearest to the caret's x; past the
     /// first or last row, the text's start or end.
-    #[cfg(test)]
     pub fn vertical(&self, index: usize, dir: i32, text_len: usize) -> usize {
         self.vertical_x(index, dir, self.caret(index).x, text_len)
     }
