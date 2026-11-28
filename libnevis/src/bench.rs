@@ -70,6 +70,8 @@ pub struct Bench {
     pub layout_started: Option<Instant>,
     work: Vec<f64>,
     typed: usize,
+    /// The scroll into the top paragraph at the last frame (`scroll`, one-paragraph notes).
+    last_offset: Option<f32>,
 }
 
 impl Bench {
@@ -111,6 +113,7 @@ impl Bench {
             layout_started: None,
             work: Vec::new(),
             typed: 0,
+            last_offset: None,
         })
     }
 
@@ -264,9 +267,16 @@ pub fn painted(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     let entity = cx.entity();
     match b.mode {
         Mode::Scroll => {
-            let end = editor.at_line() + 1 >= editor.rope.len_lines();
+            // At the last paragraph; in a one-paragraph note, once scrolling stops moving it.
+            let offset = f32::from(editor.top_offset());
+            let (top, lines) = (editor.at_line(), editor.rope.len_lines());
             let Some(b) = editor.bench.as_mut() else {
                 return;
+            };
+            let end = if lines > 1 {
+                top + 1 >= lines
+            } else {
+                b.last_offset.replace(offset) == Some(offset)
             };
             if b.frames.len() >= SCROLL_FRAMES || end {
                 b.running = false;
