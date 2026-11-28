@@ -44,6 +44,7 @@ pub mod rendered;
 pub mod scrollbar;
 pub mod syntax;
 pub mod theme;
+pub mod tooltip;
 pub mod vault;
 pub mod words;
 

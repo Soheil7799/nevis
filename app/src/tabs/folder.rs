@@ -27,7 +27,8 @@ impl Tabs {
 
     /// `folder` in the sidebar, shown.
     pub fn show_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let sidebar = cx.new(|cx| Sidebar::new(folder.clone(), cx));
+        let tooltips = self.tooltips.clone();
+        let sidebar = cx.new(|cx| Sidebar::new(folder.clone(), tooltips, cx));
         let subscription = cx.subscribe_in(&sidebar, window, |this, _, event: &sidebar::Event, window, cx| match event {
             sidebar::Event::Open { path, new_tab } => this.open(path.clone(), None, how(*new_tab), window, cx),
             sidebar::Event::NewNote => this.new_note(window, cx),

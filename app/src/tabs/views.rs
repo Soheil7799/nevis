@@ -32,6 +32,7 @@ impl Tabs {
                 editor.update(cx, |e, cx| e.set_style(style.clone(), cx));
             }
         }
+        self.tooltips.update(cx, |t, cx| t.set_style(style, cx));
     }
 
     /// The note in front between its rendered view and its source; side by side, the rendered
@@ -63,6 +64,7 @@ impl Tabs {
                 e.set_reading(false, cx);
                 e.new_mirror(window, cx)
             });
+            mirror.update(cx, |m, cx| m.set_tooltips(Some(self.tooltips.clone()), cx));
             let source = editor.clone();
             let subscription = cx.subscribe_in(&mirror, window, move |this, _, event, window, cx| {
                 this.mirror_event(&source, event, window, cx)

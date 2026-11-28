@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
 use gpui::{
-    App, AppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     KeyBinding, MouseButton, PathBuilder, Pixels, Point, Role, ScrollStrategy, SharedString,
     Task, UniformListScrollHandle, Window, actions, canvas, div, point, prelude::*, px,
     uniform_list,
@@ -24,6 +24,7 @@ use notify::Watcher;
 use crate::finder;
 use crate::fonts;
 use crate::theme::{Theme, hsla};
+use libnevis::tooltip::{Tooltip, TooltipLayer, WithTooltip};
 
 actions!(
     sidebar,
@@ -120,13 +121,15 @@ pub struct Sidebar {
     /// Bring the chosen row into view once it is listed.
     reveal: bool,
     watcher: Option<notify::RecommendedWatcher>,
+    /// The window's tooltips (the "+"'s).
+    tooltips: Entity<TooltipLayer>,
     _changes: Option<Task<()>>,
 }
 
 impl EventEmitter<Event> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, tooltips: Entity<TooltipLayer>, cx: &mut Context<Self>) -> Self {
         let mut sidebar = Sidebar {
             root: root.clone(),
             focus: cx.focus_handle(),
@@ -137,6 +140,7 @@ impl Sidebar {
             scroll: UniformListScrollHandle::new(),
             reveal: false,
             watcher: None,
+            tooltips,
             _changes: None,
         };
         sidebar.follow_disk(cx);
@@ -458,6 +462,7 @@ impl Render for Sidebar {
                     .id("sidebar-new")
                     .role(Role::Button)
                     .aria_label("New note")
+                    .with_tooltip(&self.tooltips, Tooltip::new("New note").keys("Ctrl+N"))
                     .px(px(10.))
                     .rounded(px(8.))
                     .text_color(muted)
