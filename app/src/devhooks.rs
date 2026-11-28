@@ -10,7 +10,8 @@
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
 //!   and in debug and timing (`--features bench`) builds input as if from the user:
 //!   `keys:ctrl-z shift-left …` (GPUI keystrokes),
-//!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2`,
+//!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2[,1 held]`
+//!   (held: no release until `release:x,y`),
 //!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
 //!   negative), `action:<namespace::Name>` (any action, as a key bound to it would),
 //!   `drag-file:x,y,<file>` then `drop-file:x,y` (a file dragged in from a file manager and
@@ -254,10 +255,16 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                     modifiers: Modifiers::default(),
                 }));
             }
-            events.push(match up {
-                PlatformInput::MouseUp(e) => PlatformInput::MouseUp(MouseUpEvent { position: at(2), ..e }),
-                other => other,
-            });
+            if numbers.get(4) != Some(&1.) {
+                events.push(match up {
+                    PlatformInput::MouseUp(e) => PlatformInput::MouseUp(MouseUpEvent { position: at(2), ..e }),
+                    other => other,
+                });
+            }
+        }
+        "release" if numbers.len() >= 2 => {
+            let [_, up] = click(at(0), MouseButton::Left, 1, None);
+            events.push(up);
         }
         "drag-file" if numbers.len() >= 2 => {
             let file = args.splitn(3, ',').nth(2).ok_or("drag-file:x,y,<file>")?;
@@ -279,7 +286,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 .update(cx, |_, window, cx| window.dispatch_action(action, cx))
                 .map_err(|e| e.to_string());
         }
-        _ => return Err("not a command (quit, snap, keys, type, click, drag, middle, right, scroll, drag-file, drop-file, clip-image, action, window)".to_owned()),
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, release, middle, right, scroll, drag-file, drop-file, clip-image, action, window)".to_owned()),
     }
     window
         .update(cx, move |_, window, cx| {
