@@ -541,3 +541,142 @@ mod many_spans {
         assert!(large < small * 8, "5k words: {small:?}, 20k words: {large:?}");
     }
 }
+
+#[cfg(test)]
+mod wrapping {
+    //! nevis assigns each glyph to its row once in GPUI's `LineLayout::wrap` (vendor/PATCHES.md,
+    //! "Wrapping in linear time"); before, every row scanned every glyph, and a 1 MB
+    //! one-paragraph note took 7.7 s to open.
+    use gpui::{PlatformTextSystem, SharedString, TextRun, TextSystem, WindowTextSystem, WrappedLine, px};
+    use gpui_wgpu::CosmicTextSystem;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn text_system() -> WindowTextSystem {
+        let ts = CosmicTextSystem::new("Vazirmatn");
+        let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
+        let vazirmatn: &[u8] = include_bytes!("../fonts/Vazirmatn-Regular.ttf");
+        ts.add_fonts(vec![onest.into(), vazirmatn.into()]).unwrap();
+        WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(ts))))
+    }
+
+    fn runs(text: &str) -> Vec<TextRun> {
+        crate::fonts::by_script(text)
+            .into_iter()
+            .map(|(len, persian)| TextRun {
+                len,
+                font: crate::fonts::font(
+                    if persian { "Vazirmatn" } else { "Onest" }.into(),
+                    gpui::FontWeight::NORMAL,
+                ),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect()
+    }
+
+    fn shape(ts: &WindowTextSystem, text: &str, wrap: Option<f32>, clamp: Option<usize>) -> WrappedLine {
+        ts.shape_text(SharedString::from(text.to_owned()), px(14.67), &runs(text), wrap.map(px), clamp)
+            .unwrap()
+            .remove(0)
+    }
+
+    /// A stable digest (FNV-1a) of the rows: every glyph in drawn order with its run and
+    /// position, and the wrap boundaries.
+    fn digest(line: &WrappedLine) -> u64 {
+        let mut out = format!("{:?}|", line.wrap_boundaries());
+        for run in line.runs() {
+            out += &format!("[{:?}", run.font_id);
+            for g in &run.glyphs {
+                out += &format!(",{}:{:?}:{:?}", g.index, g.id, g.position);
+            }
+        }
+        out.bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    const ENGLISH: &str = "The quick brown fox jumps over the lazy dog, then naps in the warm afternoon \
+        sun while the river runs on past the old mill and the bridge.";
+    const PERSIAN: &str = "امروز صبح زود از خانه بیرون رفتم و در کوچه‌های قدیمی شهر قدم زدم تا به بازار \
+        رسیدم و نان تازه خریدم.";
+    const MIXED: &str = "در سال ۱۴۰۳ نسخه 2.5 از Nevis را با فونت Vazirmatn نوشتم، و بعد page 42 of \
+        the manual را خواندم.";
+
+    /// Every row of English, Persian and mixed-direction paragraphs at several widths (and
+    /// clamped to two rows), glyph for glyph, as the unpatched wrap gave them.
+    #[test]
+    fn wrapped_rows_are_unchanged() {
+        let ts = text_system();
+        let mut got = Vec::new();
+        for text in [ENGLISH, PERSIAN, MIXED] {
+            for wrap in [60., 150., 333., 900.] {
+                got.push(digest(&shape(&ts, text, Some(wrap), None)));
+            }
+            got.push(digest(&shape(&ts, text, Some(150.), Some(2))));
+        }
+        // Recorded with the unpatched wrap.
+        assert_eq!(got, EXPECTED);
+    }
+    const EXPECTED: [u64; 15] = [
+        13_521_635_816_429_792_155,
+        7_530_332_168_993_992_768,
+        3_735_948_214_291_971_695,
+        2_923_610_736_354_209_028,
+        1_392_248_173_009_819_767,
+        303_513_613_791_211_807,
+        12_046_611_926_559_612_520,
+        327_426_396_911_018_652,
+        921_568_260_517_105_913,
+        16_760_688_936_828_324_521,
+        14_964_674_213_689_099_727,
+        10_767_506_181_530_397_490,
+        8_469_420_102_733_958_614,
+        6_611_882_357_363_087_482,
+        10_889_943_010_905_338_053,
+    ];
+
+    /// A wrapped Persian paragraph reads from its first row: the text's first character is
+    /// drawn before the first wrap boundary, and the rows start in reading order.
+    #[test]
+    fn a_wrapped_persian_paragraph_starts_on_the_first_row() {
+        let line = shape(&text_system(), PERSIAN, Some(150.), None);
+        let starts = line.row_starts();
+        assert!(starts.len() > 2, "{starts:?}");
+        assert!(starts.windows(2).all(|w| w[0] < w[1]), "{starts:?}");
+        let first = line.wrap_boundaries()[0];
+        let row0: Vec<usize> = line
+            .runs()
+            .iter()
+            .enumerate()
+            .flat_map(|(run_ix, run)| run.glyphs.iter().enumerate().map(move |(glyph_ix, g)| (run_ix, glyph_ix, g.index)))
+            .take_while(|&(r, g, _)| (r, g) < (first.run_ix, first.glyph_ix))
+            .map(|(_, _, index)| index)
+            .collect();
+        assert!(row0.contains(&0), "{row0:?}");
+        assert!(row0.iter().all(|&index| index < starts[1]), "{row0:?} {starts:?}");
+    }
+
+    /// Wrapping only: the unwrapped layout is cached first.
+    fn wrap_time(bytes: usize) -> Duration {
+        let text = ENGLISH.repeat(bytes / ENGLISH.len());
+        let ts = text_system();
+        shape(&ts, &text, None, None);
+        let t = Instant::now();
+        let line = shape(&ts, &text, Some(900.), None);
+        let elapsed = t.elapsed();
+        assert!(line.wrap_boundaries().len() > 10);
+        elapsed
+    }
+
+    /// Linear in the paragraph's length: four times the text wraps in well under sixteen times
+    /// as long. The unpatched wrap was quadratic here.
+    #[test]
+    fn a_long_paragraph_wraps_in_linear_time() {
+        let small = wrap_time(40_000);
+        let large = wrap_time(160_000);
+        eprintln!("40 KB: {small:?}, 160 KB: {large:?}");
+        assert!(large < small * 8, "40 KB: {small:?}, 160 KB: {large:?}");
+    }
+}

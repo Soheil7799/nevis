@@ -225,6 +225,7 @@ impl LineLayout {
                     index: glyph.index,
                     x: glyph.position.x,
                     advance: Pixels::ZERO,
+                    row: 0,
                 })
         }));
         drawn.sort_by_key(|glyph| glyph.x);
@@ -288,17 +289,20 @@ impl LineLayout {
             runs: Vec::new(),
             len: self.len,
         };
+        // nevis: each glyph is put in its row once, and a stable sort keeps the drawn order
+        // within a row. Scanning every glyph for every row was quadratic: a 1 MB paragraph
+        // took 8 s to wrap.
+        drawn.retain(|glyph| glyph.index < self.len);
+        for glyph in drawn.iter_mut() {
+            glyph.row = row_starts.partition_point(|&start| start <= glyph.index);
+        }
+        drawn.sort_by_key(|glyph| glyph.row);
+
         let mut boundaries = SmallVec::new();
         let mut x = px(0.);
-        let mut row_start = 0;
-        for row_end in row_starts.iter().copied().chain([self.len]) {
-            let mut row_glyphs = drawn
-                .iter()
-                .filter(|glyph| (row_start..row_end).contains(&glyph.index))
-                .peekable();
-            if let Some(first) = row_glyphs.peek()
-                && row_start > 0
-            {
+        for row_glyphs in drawn.chunk_by(|a, b| a.row == b.row) {
+            let first = &row_glyphs[0];
+            if first.row > 0 {
                 let font_id = self.runs[first.run_ix].font_id;
                 if wrapped.runs.last().is_none_or(|run| run.font_id != font_id) {
                     wrapped.runs.push(ShapedRun {
@@ -333,7 +337,6 @@ impl LineLayout {
                 }
                 x += drawn_glyph.advance;
             }
-            row_start = row_end;
         }
 
         Some((wrapped, boundaries))
@@ -560,6 +563,8 @@ struct DrawnGlyph {
     x: Pixels,
     /// How far it moves the pen: to the next glyph drawn, or the line's end.
     advance: Pixels,
+    /// nevis: the row it is wrapped into.
+    row: usize,
 }
 
 #[derive(Default)]

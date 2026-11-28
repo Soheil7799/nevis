@@ -71,6 +71,20 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   Italic is unchanged: a face with no italic is still drawn upright. Tested by `libnevis`
   `bidi::leading_digits::a_variable_font_draws_bold`, which fails without the change. Carry it
   to loom; worth an upstream PR, only with Soheil's OK.
+- Wrapping in linear time (approved by Soheil, 2026-11-28). `gpui/src/text_system/line_layout.rs`
+  `LineLayout::wrap` (from #67098) filtered every glyph of the line once per row, so wrapping
+  was quadratic in a paragraph's length: a 1 MB one-paragraph note took 9 to 11 s to open,
+  almost all of it in `shape_text` with a wrap width. Each glyph now gets its row once (a
+  binary search over the row starts), and a stable sort by row keeps the drawn order within
+  each row (right-to-left reading order depends on it). The output is the same, glyph for glyph.
+  `row_starts`, `row_extents` and the paint loops walk the glyphs or rows once already.
+  Numbers (release, `NEVIS_BENCH=open`, headless gamescope, 2 runs each): `para-1mb.md` first
+  frame 10.7 s / 9.1 s before, 0.75 s / 0.75 s after (shaping 8.7 s / 8.9 s, then 0.52 s);
+  `para-300k.md` 0.79 s / 0.78 s, then 0.34 s / 0.38 s. Tested by `libnevis` `bidi::wrapping`:
+  English, Persian and mixed-direction paragraphs at four widths and clamped to two rows give
+  the digests recorded with the unpatched code; a wrapped Persian paragraph reads from its first
+  row; and 160 KB wraps in under 8 times the time of 40 KB (14 times before, 4 after). Carry it
+  to loom; fold it into #67098 or upstream it only with Soheil's OK.
 
 ## cosmic-text 0.19.0, vendored with two local fixes (nevis only)
 
