@@ -32,12 +32,17 @@
 //! ```
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Task, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Subscription, Task, Window, WindowId};
 
 /// After typing or a move the caret stays shown this long before it blinks.
 const PAUSE: Duration = Duration::from_millis(300);
+
+/// How long `CaretBlink::from_desktop` waits for `gsettings` before it gives up on it.
+const GSETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How the caret blinks: each shown or hidden phase's length (zero: steady), and the
 /// idle time after which it stops, shown.
@@ -59,6 +64,7 @@ impl CaretBlink {
     }
 
     /// Stops blinking, shown, once `timeout` has passed since the last focus, edit or move.
+    #[must_use]
     pub const fn with_idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = Some(timeout);
         self
@@ -92,18 +98,13 @@ impl CaretBlink {
         Self::blinking(Duration::from_millis(cycle / 2)).with_idle_timeout(Duration::from_secs(timeout))
     }
 
-    /// The desktop's setting, read with `gsettings` (blocking: run it off the main thread).
-    /// GNOME's defaults where `gsettings` is missing or fails.
+    /// The desktop's setting, read with `gsettings` (blocking for up to 2 s: run it off the
+    /// main thread). GNOME's defaults where `gsettings` is missing, fails or hangs.
     // shortcut: reads it once, at start; follow `gsettings monitor` if a live change matters.
     pub fn from_desktop() -> Self {
-        let listing = std::process::Command::new("gsettings")
-            .args(["list-recursively", "org.gnome.desktop.interface"])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_default();
-        Self::from_gsettings(&listing)
+        let mut gsettings = Command::new("gsettings");
+        gsettings.args(["list-recursively", "org.gnome.desktop.interface"]);
+        Self::from_gsettings(&output_within(&mut gsettings, GSETTINGS_TIMEOUT).unwrap_or_default())
     }
 
     /// This one as it applies now: steady under GPUI's reduced motion, every steady spelling
@@ -123,6 +124,28 @@ impl CaretBlink {
             None => Some(delay),
         }
     }
+}
+
+/// What `command` prints, if it exits successfully within `timeout`; killed when it does not.
+/// Its output must fit a pipe's buffer (64 KB on Linux): it is read once it has exited.
+fn output_within(command: &mut Command, timeout: Duration) -> Option<String> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                // Hung (or not to be waited on): no zombie left behind.
+                child.kill().ok();
+                child.wait().ok();
+                return None;
+            }
+        }
+    };
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status.success().then_some(out)
 }
 
 impl Default for CaretBlink {
@@ -242,9 +265,19 @@ pub struct Caret {
     blink: Entity<Blink>,
     /// The hash of the view's selection as last synced.
     state: u64,
-    /// Following the view's focus and window (set up at the first `sync`).
-    watching: Vec<Subscription>,
+    /// The window the view was last synced in, and the subscriptions following the view's
+    /// focus and that window's activation (set up again when the view moves to another).
+    watching: Option<(WindowId, [Subscription; 3])>,
     _observe: Subscription,
+}
+
+impl std::fmt::Debug for Caret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Caret")
+            .field("state", &self.state)
+            .field("window", &self.watching.as_ref().map(|(window, _)| window))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Caret {
@@ -252,7 +285,7 @@ impl Caret {
     pub fn new<V: 'static>(cx: &mut Context<V>) -> Self {
         let blink = cx.new(Blink::new);
         let observe = cx.observe(&blink, |_, _, cx| cx.notify());
-        Caret { blink, state: 0, watching: Vec::new(), _observe: observe }
+        Caret { blink, state: 0, watching: None, _observe: observe }
     }
 
     /// Call in the view's `render`: blinks by `blink` while `focus` is focused in an active
@@ -267,32 +300,32 @@ impl Caret {
         cx: &mut Context<V>,
     ) {
         self.blink.update(cx, |b, cx| b.set_policy(blink, cx));
-        if self.watching.is_empty() {
-            self.watch(focus, window, cx);
-            // Focused before its first frame: no focus event comes now.
-            if focus.is_focused(window) && window.is_window_active() {
-                self.blink.update(cx, |blink, cx| blink.start(cx));
-            }
+        let id = window.window_handle().window_id();
+        if self.watching.as_ref().is_none_or(|(watched, _)| *watched != id) {
+            self.watching = Some((id, self.watch(focus, window, cx)));
+            // Focused before its first frame (or in its new window): no focus event comes now.
+            let on = focus.is_focused(window) && window.is_window_active();
+            self.blink.update(cx, |blink, cx| if on { blink.start(cx) } else { blink.stop(cx) });
         }
         let mut hasher = DefaultHasher::new();
         state.hash(&mut hasher);
         let state = hasher.finish();
         if state != self.state {
             self.state = state;
-            self.blink.update(cx, |blink, cx| blink.pause(cx));
+            self.blink.update(cx, Blink::pause);
         }
     }
 
-    fn watch<V: 'static>(&mut self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<V>) {
+    fn watch<V: 'static>(&self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<V>) -> [Subscription; 3] {
         let blink = self.blink.downgrade();
         let on_focus = cx.on_focus(focus, window, move |_, window, cx| {
             if window.is_window_active() {
-                blink.update(cx, |blink, cx| blink.start(cx)).ok();
+                blink.update(cx, Blink::start).ok();
             }
         });
         let blink = self.blink.downgrade();
         let on_blur = cx.on_blur(focus, window, move |_, _, cx| {
-            blink.update(cx, |blink, cx| blink.stop(cx)).ok();
+            blink.update(cx, Blink::stop).ok();
         });
         // An inactive window shows no caret, and runs no timer for it.
         let blink = self.blink.downgrade();
@@ -303,7 +336,7 @@ impl Caret {
                 .update(cx, |blink, cx| if on { blink.start(cx) } else { blink.stop(cx) })
                 .ok();
         });
-        self.watching = vec![on_focus, on_blur, activation];
+        [on_focus, on_blur, activation]
     }
 
     /// Whether to draw the caret now.
@@ -353,6 +386,76 @@ mod tests {
         // The pause over (or no pause): whole phases.
         assert_eq!(blink.delay(true, PAUSE), Some(HALF));
         assert_eq!(blink.delay(false, Duration::from_millis(100)), Some(HALF));
+    }
+
+    #[test]
+    fn a_hung_or_failing_command_gives_nothing_in_time() {
+        let mut echo = Command::new("echo");
+        echo.arg("blink");
+        assert_eq!(output_within(&mut echo, Duration::from_secs(5)).as_deref(), Some("blink\n"));
+        let started = Instant::now();
+        let mut sleep = Command::new("sleep");
+        sleep.arg("10");
+        assert_eq!(output_within(&mut sleep, Duration::from_millis(100)), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "killed at the timeout");
+        assert_eq!(output_within(&mut Command::new("false"), Duration::from_secs(5)), None);
+        assert_eq!(output_within(&mut Command::new("/nonexistent/gsettings"), Duration::from_secs(5)), None);
+    }
+
+    /// The blink's state machine as it runs, in a headless app (its windows are never active, so
+    /// `Caret::sync` would not start it): what `visible` is at each step.
+    #[test]
+    fn the_blink_turns_pauses_rests_and_stops() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let blink = cx.new(Blink::new);
+            cx.spawn(async move |cx| {
+                let wait = async |ms: u64, cx: &mut gpui::AsyncApp| {
+                    cx.background_executor().timer(Duration::from_millis(ms)).await;
+                };
+                let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
+                look(cx);
+                // Typing while not focused shows nothing.
+                blink.update(cx, |b, cx| b.pause(cx));
+                look(cx);
+                let policy = CaretBlink::blinking(Duration::from_millis(100)).with_idle_timeout(Duration::from_secs(1));
+                blink.update(cx, |b, cx| {
+                    b.set_policy(policy, cx);
+                    b.start(cx);
+                });
+                look(cx);
+                // Hidden for its second phase (100..200 ms).
+                wait(150, cx).await;
+                look(cx);
+                // Typed: shown through the pause (300 ms), then hidden for a phase.
+                blink.update(cx, |b, cx| b.pause(cx));
+                look(cx);
+                wait(150, cx).await;
+                look(cx);
+                wait(200, cx).await;
+                look(cx);
+                // Idle past the timeout: shown, and it stays so.
+                wait(850, cx).await;
+                look(cx);
+                wait(250, cx).await;
+                look(cx);
+                // Blurred: hidden, and it stays so.
+                blink.update(cx, |b, cx| b.stop(cx));
+                wait(250, cx).await;
+                look(cx);
+                // Steady: shown, and it stays so.
+                blink.update(cx, |b, cx| {
+                    b.set_policy(CaretBlink::steady(), cx);
+                    b.start(cx);
+                });
+                wait(250, cx).await;
+                look(cx);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert_eq!(*seen.borrow(), [false, false, true, false, true, true, false, true, true, false, true]);
     }
 
     #[test]

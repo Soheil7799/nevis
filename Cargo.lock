@@ -2950,6 +2950,7 @@ dependencies = [
  "notify",
  "pulldown-cmark",
  "regex",
+ "regex-automata",
  "ropey",
  "rustix",
  "spellbook",

@@ -6,7 +6,8 @@
 //! and UIA adapters their own. Without runs a screen reader cannot read the text.
 //!
 //! `TextRuns` builds them: one run per line (keeping its line break; a line longer than 255
-//! characters continues over several), a character being a grapheme cluster, word starts as
+//! characters continues over several), a character being a grapheme cluster (or, for a cluster
+//! longer than AccessKit's 255 bytes, each of its `char`s), word starts as
 //! `words.rs` finds words (Unicode word segments holding a letter or digit, so a Persian word
 //! with a zero-width non-joiner is one word), and a right-to-left line's runs marked so. Build
 //! them in `render` only while `Window::is_a11y_active`, and hand them to the view's element
@@ -17,7 +18,7 @@
 //! use libnevis::a11y::TextRuns;
 //!
 //! fn field(text: &str, caret: usize, window: &Window) -> impl IntoElement {
-//!     let runs = window.is_a11y_active().then(|| TextRuns::new(text, Some((caret, caret)))).flatten();
+//!     let runs = window.is_a11y_active().then(|| TextRuns::new(text, Some((caret, caret))));
 //!     div()
 //!         .id("field")
 //!         .role(gpui::Role::TextInput)
@@ -40,11 +41,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bidi;
 
-/// A text above this many bytes gives only an excerpt around the caret, so a screen reader
-/// is not handed a multi-megabyte note every frame.
+/// The default `limit` of `TextRuns::from_rope`: a text above this many bytes gives only an
+/// excerpt around the caret, so a screen reader is not handed a multi-megabyte note.
 pub const FULL_TEXT_LIMIT: usize = 1024 * 1024;
 
-/// The excerpt's size, for a text above `FULL_TEXT_LIMIT`.
+/// The excerpt's size, for a text above the limit (never more than the limit).
 const EXCERPT_BYTES: usize = 4 * 1024;
 
 /// AccessKit's per-run lists hold `u8`s, so a run holds at most this many characters.
@@ -74,9 +75,8 @@ pub struct TextRuns {
 
 impl TextRuns {
     /// The runs of `text`, with `selection` as byte offsets (anchor, focus; equal for a caret),
-    /// or `None` for text without a caret. `None` when a character is longer than 255 bytes
-    /// (AccessKit cannot describe it).
-    pub fn new(text: &str, selection: Option<(usize, usize)>) -> Option<Self> {
+    /// or `None` for text without a caret.
+    pub fn new(text: &str, selection: Option<(usize, usize)>) -> Self {
         let mut words = text
             .split_word_bound_indices()
             .filter(|(_, w)| w.chars().any(char::is_alphanumeric))
@@ -87,7 +87,7 @@ impl TextRuns {
         for line in text.split_inclusive('\n') {
             let base = line.as_ptr() as usize - text.as_ptr() as usize;
             let rtl = bidi::first_strong_rtl(line);
-            let graphemes: Vec<(usize, &str)> = line.grapheme_indices(true).collect();
+            let graphemes: Vec<(usize, &str)> = characters(line).collect();
             let count = graphemes.len().div_ceil(RUN_CHARACTERS);
             for (index, chunk) in graphemes.chunks(RUN_CHARACTERS).enumerate() {
                 let mut run = Run {
@@ -106,7 +106,8 @@ impl TextRuns {
                     if at != 0 && words.next_if_eq(&at).is_some() {
                         run.word_starts.push(i as u8);
                     }
-                    run.character_lengths.push(u8::try_from(grapheme.len()).ok()?);
+                    // `characters` gives at most 255 bytes.
+                    run.character_lengths.push(grapheme.len() as u8);
                     run.text.push_str(grapheme);
                 }
                 start += chunk.len();
@@ -127,20 +128,22 @@ impl TextRuns {
             });
         }
         let selection = selection.map(|(anchor, focus)| (character_index(text, anchor), character_index(text, focus)));
-        Some(TextRuns { runs, selection })
+        TextRuns { runs, selection }
     }
 
-    /// The runs of `rope` (as `new`), or above `FULL_TEXT_LIMIT` of a 4 KB excerpt around the
-    /// selection's focus.
-    pub fn from_rope(rope: &Rope, selection: Option<(usize, usize)>) -> Option<Self> {
-        if rope.len_bytes() <= FULL_TEXT_LIMIT {
+    /// The runs of `rope` (as `new`), or when it is longer than `limit` bytes
+    /// ([`FULL_TEXT_LIMIT`] is a default) of an excerpt around the selection's focus, 4 KB or
+    /// `limit` if less.
+    pub fn from_rope(rope: &Rope, selection: Option<(usize, usize)>, limit: usize) -> Self {
+        if rope.len_bytes() <= limit {
             return Self::new(&rope.to_string(), selection);
         }
+        let half = EXCERPT_BYTES.min(limit) / 2;
         let focus = selection.map_or(0, |(_, focus)| focus.min(rope.len_bytes()));
         // On character boundaries: back to the start of the character an offset falls in.
         let clip = |at: usize| rope.char_to_byte(rope.byte_to_char(at.min(rope.len_bytes())));
-        let start = clip(focus.saturating_sub(EXCERPT_BYTES / 2));
-        let end = clip(focus + EXCERPT_BYTES / 2);
+        let start = clip(focus.saturating_sub(half));
+        let end = clip(focus + half);
         let excerpt = rope.byte_slice(start..end).to_string();
         let selection = selection.map(|(anchor, focus)| (anchor.clamp(start, end) - start, focus.clamp(start, end) - start));
         Self::new(&excerpt, selection)
@@ -213,9 +216,20 @@ impl Run {
     }
 }
 
-/// The grapheme index at byte `offset`, a grapheme the offset falls inside counting as before it.
+/// `text`'s characters as AccessKit counts them, with their byte offsets: its grapheme
+/// clusters, a cluster longer than 255 bytes split into its `char`s.
+fn characters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.grapheme_indices(true).flat_map(|(at, grapheme)| {
+        let whole = (grapheme.len() <= usize::from(u8::MAX)).then_some((at, grapheme));
+        let split = whole.is_none().then(|| grapheme.char_indices().map(move |(i, c)| (at + i, &grapheme[i..i + c.len_utf8()])));
+        whole.into_iter().chain(split.into_iter().flatten())
+    })
+}
+
+/// The character index at byte `offset`, a character the offset falls inside counting as
+/// before it.
 fn character_index(text: &str, offset: usize) -> usize {
-    text.grapheme_indices(true).take_while(|(start, _)| *start < offset).count()
+    characters(text).take_while(|(start, _)| *start < offset).count()
 }
 
 #[cfg(test)]
@@ -223,7 +237,7 @@ mod tests {
     use super::*;
 
     fn capture(text: &str, selection: (usize, usize)) -> TextRuns {
-        TextRuns::new(text, Some(selection)).unwrap()
+        TextRuns::new(text, Some(selection))
     }
 
     fn texts(runs: &TextRuns) -> Vec<&str> {
@@ -294,7 +308,7 @@ mod tests {
 
     #[test]
     fn read_only_text_has_no_caret() {
-        let runs = TextRuns::new("ab\ncd", None).unwrap();
+        let runs = TextRuns::new("ab\ncd", None);
         assert_eq!(texts(&runs), ["ab\n", "cd"]);
         assert!(runs.selection().is_none());
     }
@@ -322,11 +336,28 @@ mod tests {
         let prefix = "سلام ".repeat(FULL_TEXT_LIMIT / 9 + 1);
         let rope = Rope::from_str(&format!("{prefix}here{}", " end".repeat(2000)));
         let focus = prefix.len();
-        let runs = TextRuns::from_rope(&rope, Some((rope.len_bytes(), focus))).unwrap();
+        let runs = TextRuns::from_rope(&rope, Some((rope.len_bytes(), focus)), FULL_TEXT_LIMIT);
         let excerpt = runs.text();
         assert!(excerpt.len() <= EXCERPT_BYTES);
         let (anchor, focus) = runs.selection().unwrap();
         assert_eq!(excerpt.graphemes(true).nth(focus), Some("h"));
         assert_eq!(anchor, excerpt.graphemes(true).count());
+        // Under its limit a rope is whole; a lower limit cuts a smaller one.
+        let small = Rope::from_str(&"word ".repeat(2000));
+        assert_eq!(TextRuns::from_rope(&small, None, FULL_TEXT_LIMIT).text().len(), small.len_bytes());
+        assert!(TextRuns::from_rope(&small, Some((5000, 5000)), 64).text().len() <= 64);
+    }
+
+    #[test]
+    fn a_cluster_longer_than_255_bytes_is_split_into_its_chars() {
+        // "a" and 200 combining acute accents (2 bytes each): one 401-byte cluster.
+        let long = format!("a{}", "\u{301}".repeat(200));
+        let text = format!("x{long}y");
+        let runs = capture(&text, (text.len(), text.len()));
+        assert_eq!(runs.text(), text);
+        let lengths: Vec<u8> = runs.runs.iter().flat_map(|r| r.character_lengths.iter().copied()).collect();
+        assert_eq!(lengths.len(), 1 + 201 + 1);
+        assert_eq!(&lengths[..3], [1, 1, 2]);
+        assert_eq!(runs.selection(), Some((203, 203)));
     }
 }

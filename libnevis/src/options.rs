@@ -123,6 +123,7 @@ impl Options {
         self.live_preview
     }
     /// Sets `live_preview`.
+    #[must_use]
     pub fn with_live_preview(mut self, on: bool) -> Self {
         self.live_preview = on;
         self
@@ -133,6 +134,7 @@ impl Options {
         self.open_rendered
     }
     /// Sets `open_rendered`.
+    #[must_use]
     pub fn with_open_rendered(mut self, on: bool) -> Self {
         self.open_rendered = on;
         self
@@ -143,6 +145,7 @@ impl Options {
         self.line_numbers
     }
     /// Sets `line_numbers`.
+    #[must_use]
     pub fn with_line_numbers(mut self, on: bool) -> Self {
         self.line_numbers = on;
         self
@@ -153,6 +156,7 @@ impl Options {
         self.continue_lists
     }
     /// Sets `continue_lists`.
+    #[must_use]
     pub fn with_continue_lists(mut self, on: bool) -> Self {
         self.continue_lists = on;
         self
@@ -164,6 +168,7 @@ impl Options {
         self.auto_close
     }
     /// Sets `auto_close`.
+    #[must_use]
     pub fn with_auto_close(mut self, on: bool) -> Self {
         self.auto_close = on;
         self
@@ -174,6 +179,7 @@ impl Options {
         self.autosave
     }
     /// Sets `autosave`.
+    #[must_use]
     pub fn with_autosave(mut self, on: bool) -> Self {
         self.autosave = on;
         self
@@ -184,6 +190,7 @@ impl Options {
         self.centered
     }
     /// Sets `centered`.
+    #[must_use]
     pub fn with_centered(mut self, on: bool) -> Self {
         self.centered = on;
         self
@@ -195,6 +202,7 @@ impl Options {
         self.highlight_current_line
     }
     /// Sets `highlight_current_line`.
+    #[must_use]
     pub fn with_highlight_current_line(mut self, on: bool) -> Self {
         self.highlight_current_line = on;
         self
@@ -205,6 +213,7 @@ impl Options {
         self.spell_check
     }
     /// Sets `spell_check`.
+    #[must_use]
     pub fn with_spell_check(mut self, on: bool) -> Self {
         self.spell_check = on;
         self
@@ -216,6 +225,7 @@ impl Options {
         self.spell_language.as_deref()
     }
     /// Sets `spell_language`.
+    #[must_use]
     pub fn with_spell_language(mut self, language: Option<String>) -> Self {
         self.spell_language = language;
         self
@@ -227,6 +237,7 @@ impl Options {
         &self.spell_locales
     }
     /// Sets `spell_locales`.
+    #[must_use]
     pub fn with_spell_locales(mut self, locales: Vec<String>) -> Self {
         self.spell_locales = locales;
         self
@@ -238,6 +249,7 @@ impl Options {
         &self.dictionary_dirs
     }
     /// Sets `dictionary_dirs`.
+    #[must_use]
     pub fn with_dictionary_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.dictionary_dirs = dirs;
         self
@@ -249,6 +261,7 @@ impl Options {
         self.personal_dictionary_dir.as_deref()
     }
     /// Sets `personal_dictionary_dir`.
+    #[must_use]
     pub fn with_personal_dictionary_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.personal_dictionary_dir = dir;
         self
@@ -260,6 +273,7 @@ impl Options {
         &self.key_context
     }
     /// Sets `key_context`.
+    #[must_use]
     pub fn with_key_context(mut self, context: impl Into<SharedString>) -> Self {
         self.key_context = context.into();
         self
@@ -271,6 +285,7 @@ impl Options {
         &self.menu_items
     }
     /// Sets `menu_items`.
+    #[must_use]
     pub fn with_menu_items(mut self, items: Vec<MenuItem>) -> Self {
         self.menu_items = items;
         self

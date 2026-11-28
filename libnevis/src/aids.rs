@@ -57,6 +57,12 @@ fn leading_space(text: &str) -> &str {
 }
 
 /// How many columns `text` takes, tabs to the next stop.
+/// One indent level for a line indented by `indent`: a tab where it starts with one, else
+/// `TAB` spaces.
+fn indent_unit(indent: &str) -> String {
+    if indent.starts_with('\t') { "\t".into() } else { " ".repeat(TAB) }
+}
+
 fn columns(text: &str) -> usize {
     text.chars().fold(0, |col, c| if c == '\t' { col + TAB - col % TAB } else { col + 1 })
 }
@@ -173,9 +179,9 @@ pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, conti
     // In code, between a bracket pair: the closer on a line of its own, the caret on an indented
     // line between (gpui-kit `enter`, base/state.rs:2552-2600).
     let split = !markdown
-        && PAIRS[..3].iter().any(|&(open, close)| before.ends_with(open) && after.starts_with(close));
+        && BRACKETS.iter().any(|&(open, close)| before.ends_with(open) && after.starts_with(close));
     if split {
-        let inner = format!("\n{indent}{}", " ".repeat(TAB));
+        let inner = format!("\n{indent}{}", indent_unit(indent));
         let at = caret + inner.len();
         return Change { range: caret..caret, text: format!("{inner}\n{indent}"), sel: at..at, reversed: false };
     }
@@ -248,8 +254,8 @@ pub fn tab(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back:
         // Tab with the caret in a list item nests it a level, as Shift+Tab takes it out one.
         let ix = rope.byte_to_line(caret);
         if !back && sel.is_empty() && lists::is_item(&line_text(rope, ix)) {
-            let indent = " ".repeat(TAB);
-            return rewrite_lines(rope, sel, reversed, (ix, ix), |line| (format!("{indent}{line}"), 0, 0, TAB));
+            let indent = indent_unit(leading_space(&line_text(rope, ix)));
+            return rewrite_lines(rope, sel, reversed, (ix, ix), |line| (format!("{indent}{line}"), 0, 0, indent.len()));
         }
     }
     let lines = covered(rope, &sel);
@@ -359,7 +365,10 @@ pub fn move_lines(rope: &Rope, sel: Range<usize>, down: bool) -> Option<Change> 
 
 /// Brackets and quotes typed in pairs, and what each opener closes with. The ASCII apostrophe
 /// is left out: in prose it is mostly in a word (don't), not a quote.
-const PAIRS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('«', '»')];
+const PAIRS: &[(char, char)] = &[BRACKETS[0], BRACKETS[1], BRACKETS[2], ('"', '"'), ('«', '»')];
+
+/// The bracket pairs, which smart Enter splits in code (quotes it does not).
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// Markdown's marks, which only wrap a selection: typed at a caret they often stand alone (a
 /// `*` bullet, a `snake_case` name, a code fence's backticks).
@@ -520,6 +529,8 @@ mod tests {
         assert_eq!(enter_in("see (^)", true, true), "see (\n^)");
         // A quote pair is not split.
         assert_eq!(enter_in("s = \"^\"", false, true), "s = \"\n^\"");
+        // A tab-indented line nests by a tab.
+        assert_eq!(enter_in("\tf(^)", false, true), "\tf(\n\t\t^\n\t)");
     }
 
     #[test]
@@ -602,6 +613,8 @@ mod tests {
         assert_eq!(nest("```\n- b^\n```", true), "```\n- b ^\n```");
         assert_eq!(nest("> - b^", true), "> - b   ^");
         assert_eq!(nest("text^", true), "text    ^");
+        // A tab-indented item nests by a tab.
+        assert_eq!(nest("- a\n\t- b^", true), "- a\n\t\t- b^");
     }
 
     #[test]

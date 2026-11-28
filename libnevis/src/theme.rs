@@ -100,36 +100,42 @@ impl Style {
     }
 
     /// Popups and code blocks.
+    #[must_use]
     pub fn with_surface(mut self, color: Hsla) -> Style {
         self.palette.surface = rgb(color);
         self.derived()
     }
 
     /// Comments, placeholders, struck-through text, URLs.
+    #[must_use]
     pub fn with_quiet(mut self, color: Hsla) -> Style {
         self.palette.comment = rgb(color);
         self.derived()
     }
 
     /// Borders and rules (the default is the text faded into the background).
+    #[must_use]
     pub fn with_line(mut self, color: Hsla) -> Style {
         self.line = Some(rgb(color));
         self.derived()
     }
 
     /// Misspellings, a find that can't be searched for, removed lines.
+    #[must_use]
     pub fn with_error(mut self, color: Hsla) -> Style {
         self.palette.red = rgb(color);
         self.derived()
     }
 
     /// Numbers, bullets, types, changed lines.
+    #[must_use]
     pub fn with_warning(mut self, color: Hsla) -> Style {
         (self.palette.orange, self.palette.yellow) = (rgb(color), rgb(color));
         self.derived()
     }
 
     /// Strings, added lines.
+    #[must_use]
     pub fn with_success(mut self, color: Hsla) -> Style {
         self.palette.green = rgb(color);
         self.derived()
@@ -137,30 +143,35 @@ impl Style {
 
     /// The text font and the code font, by family name (a missing one falls back to GPUI's
     /// default; the host loads font files).
+    #[must_use]
     pub fn with_fonts(mut self, body: impl Into<SharedString>, mono: impl Into<SharedString>) -> Style {
         (self.body, self.mono) = (body.into(), mono.into());
         self
     }
 
     /// The body text's size (headings scale from it).
+    #[must_use]
     pub fn with_text_size(mut self, size: Pixels) -> Style {
         self.text_size = size;
         self
     }
 
     /// Lines' height, as a multiple of the text size (1.6 by default).
+    #[must_use]
     pub fn with_line_height(mut self, ratio: f32) -> Style {
         self.line_height = ratio;
         self
     }
 
     /// The corners of the page the editor sits on, which the find bar's top follows.
+    #[must_use]
     pub fn with_radius(mut self, radius: Pixels) -> Style {
         self.radius = radius;
         self
     }
 
     /// How the caret blinks (GNOME's default: 600 ms phases, steady after 10 s idle).
+    #[must_use]
     pub fn with_caret_blink(mut self, blink: CaretBlink) -> Style {
         self.caret_blink = blink;
         self

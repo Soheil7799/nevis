@@ -10,6 +10,10 @@ use super::Editor;
 use crate::a11y::TextRuns;
 use crate::caret::Caret;
 
+/// The editor hands a screen reader at most this much of a note, else an excerpt around the
+/// caret: the runs go into the accessibility tree on every frame, a blink's too.
+const A11Y_TEXT_LIMIT: usize = 64 * 1024;
+
 /// The text, selection and mode the runs were built for: (version, selection, reversed, rendered).
 type Key = (u64, Range<usize>, bool, bool);
 
@@ -44,7 +48,7 @@ impl Editor {
         let (anchor, focus) = if self.reversed { (self.sel.end, self.sel.start) } else { (self.sel.start, self.sel.end) };
         // The rendered view takes no caret; it reads the note as written.
         let selection = (!self.reading.on).then_some((anchor, focus));
-        let runs = Rc::new(TextRuns::from_rope(&self.rope, selection)?);
+        let runs = Rc::new(TextRuns::from_rope(&self.rope, selection, A11Y_TEXT_LIMIT));
         self.caret.runs = Some((key, runs.clone()));
         Some(runs)
     }

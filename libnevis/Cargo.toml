@@ -37,6 +37,8 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The find bar (Unicode word boundaries and case folding).
 regex = "1"
+# Whole-word regular expressions: every match end from a start (find.rs), as regex builds it.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "unicode", "hybrid"] }
 # Live Preview's pictures and embeds read from their Markdown (nevis-core's parser).
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 # Code colours (as loom); the pure-Rust regex engine, so no C library (Oniguruma) to build.

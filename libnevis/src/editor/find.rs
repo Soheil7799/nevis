@@ -19,6 +19,8 @@ use gpui::{
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use regex::RegexBuilder;
+use regex_automata::hybrid::dfa::{Cache, DFA, OverlappingState};
+use regex_automata::{Anchored, Input, MatchKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Editor;
@@ -89,20 +91,58 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
         at[text.len()] = true;
         at
     });
+    // A regular expression's leftmost-first match can end inside a word where another of its
+    // matches from the same start ends on a bound (`foo|foobar` in "foobar"): those are looked
+    // for with every match end a lazy DFA reaches from that start.
+    let mut ends = (options.word && options.regex)
+        .then(|| {
+            let syntax = regex_automata::util::syntax::Config::new().case_insensitive(!options.case).multi_line(true);
+            let config = DFA::config().match_kind(MatchKind::All).unicode_word_boundary(true);
+            DFA::builder().configure(config).syntax(syntax).build(&pattern).ok()
+        })
+        .flatten()
+        .map(|dfa| {
+            let cache = dfa.create_cache();
+            (dfa, cache)
+        });
     let after = |i: usize| i + text[i..].chars().next().map_or(1, char::len_utf8);
     let mut out = Vec::new();
     let mut from = 0;
     while out.len() < limit && from <= text.len() {
         let Some(m) = re.find_at(text, from) else { break };
-        if !m.is_empty() && bounds.as_ref().is_none_or(|b| b[m.start()] && b[m.end()]) {
-            out.push(m.range());
-            from = m.end();
+        let whole = match &bounds {
+            None => (!m.is_empty()).then(|| m.range()),
+            Some(b) if !b[m.start()] => None,
+            Some(b) if !m.is_empty() && b[m.end()] => Some(m.range()),
+            Some(b) => ends
+                .as_mut()
+                .and_then(|(dfa, cache)| last_bound_end(dfa, cache, text, m.start(), b))
+                .map(|end| m.start()..end),
+        };
+        if let Some(range) = whole {
+            from = range.end;
+            out.push(range);
         } else {
             // Not a whole word (or empty): look again one character on.
             from = after(m.start());
         }
     }
     Ok(out)
+}
+
+/// The last end on a word bound (`bounds`) of any match of `dfa` starting at `start`, none
+/// empty; `None` also when the lazy DFA gives up (a `\b` next to non-ASCII text).
+fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, start: usize, bounds: &[bool]) -> Option<usize> {
+    let input = Input::new(text).range(start..).anchored(Anchored::Yes);
+    let mut state = OverlappingState::start();
+    let mut last = None;
+    loop {
+        dfa.try_search_overlapping_fwd(cache, &input, &mut state).ok()?;
+        let Some(end) = state.get_match().map(|m| m.offset()) else { return last };
+        if end > start && bounds[end] {
+            last = Some(end);
+        }
+    }
 }
 
 /// The match to go to forward from `from`: the first starting there or later, else the first.
@@ -555,6 +595,12 @@ mod tests {
         assert_eq!(found("می‌خواهم خواهم", "خواهم", o), ["خواهم"]);
         // A whole-word regular expression across two words ("a b" ends inside "bc").
         assert_eq!(found("a bc d", r"\w+ \w", Options { regex: true, ..o }), ["bc d"]);
+        // Another alternative from the same start ends on a bound: found.
+        let re = Options { regex: true, ..o };
+        assert_eq!(found("foobar foo", "foo|foobar", re), ["foobar", "foo"]);
+        assert_eq!(found("FooBar", "foo|foobar", re), ["FooBar"]);
+        assert_eq!(found("کتابخانه کتاب", "کتاب|کتابخانه", re), ["کتابخانه", "کتاب"]);
+        assert!(found("foobarx", "foo|foobar", re).is_empty());
     }
 
     #[test]

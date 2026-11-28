@@ -2149,6 +2149,8 @@ impl Editor {
         self.parsing = None;
         let lines = self.rope.len_lines();
         self.heights = vec![None; lines];
+        self.estimate = scroll::Estimate::new(lines);
+        self.goal = None;
         self.syntax = Highlights::new(&self.path, lines, self.markdown);
         self.top_line = self.top_line.min(lines - 1);
         let caret = self.rope.char_to_byte(self.rope.byte_to_char(caret.min(self.rope.len_bytes())));

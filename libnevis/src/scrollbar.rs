@@ -40,7 +40,7 @@ use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Size, Style,
-    UniformListScrollHandle, Window, fill, point, px, size,
+    UniformListScrollHandle, Window, accesskit, fill, point, px, size,
 };
 
 /// The bar's width; the thumb sits at its right edge, [`INSET`] in.
@@ -51,7 +51,7 @@ const THUMB_ACTIVE: Pixels = px(8.);
 /// Space between the thumb and the bar's edges.
 const INSET: Pixels = px(2.);
 /// The shortest thumb, however long the content.
-pub const MIN_THUMB: Pixels = px(32.);
+pub(crate) const MIN_THUMB: Pixels = px(32.);
 /// Shown this long after the content last moved, then faded out over `FADE`.
 const IDLE: Duration = Duration::from_millis(1000);
 const FADE: Duration = Duration::from_millis(300);
@@ -131,18 +131,31 @@ pub fn vertical<H: ScrollbarHandle + Clone>(id: impl Into<ElementId>, handle: &H
     Scrollbar { id: id.into(), handle: Rc::new(handle.clone()), color: gpui::white() }
 }
 
-/// The bar element (made by [`vertical`]).
+/// The bar element (made by [`vertical`]). Screen readers see it as a vertical scroll bar
+/// whose value is how far the content is scrolled, in pixels.
 pub struct Scrollbar {
     id: ElementId,
     handle: Rc<dyn ScrollbarHandle>,
     color: Hsla,
 }
 
+impl std::fmt::Debug for Scrollbar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scrollbar").field("id", &self.id).field("color", &self.color).finish_non_exhaustive()
+    }
+}
+
 impl Scrollbar {
     /// The thumb's colour, drawn faded (the text colour fits: it shows on the background).
+    #[must_use]
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = color;
         self
+    }
+
+    /// How far the content can scroll, as of the handle's last layout.
+    fn extent(&self) -> Pixels {
+        self.handle.content_size().height - self.handle.viewport_bounds().size.height
     }
 }
 
@@ -160,21 +173,21 @@ struct State {
 /// Where the thumb is on a track: its top and length, how far it can travel, and how far the
 /// content can scroll (gpui-kit's `ThumbGeometry`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Thumb {
+pub(crate) struct Thumb {
     /// The thumb's top, in the track's coordinates.
-    pub top: Pixels,
+    pub(crate) top: Pixels,
     /// Its length.
-    pub length: Pixels,
+    pub(crate) length: Pixels,
     /// How far its top can move along the track.
-    pub travel: Pixels,
+    pub(crate) travel: Pixels,
     /// How far the content can scroll.
-    pub extent: Pixels,
+    pub(crate) extent: Pixels,
 }
 
 impl Thumb {
     /// The thumb on `track` for a `viewport` tall view of `content` scrolled to `offset`
     /// (`<= 0`); `None` when everything shows.
-    pub fn new(track: Bounds<Pixels>, viewport: Pixels, content: Pixels, offset: Pixels) -> Option<Thumb> {
+    pub(crate) fn new(track: Bounds<Pixels>, viewport: Pixels, content: Pixels, offset: Pixels) -> Option<Thumb> {
         let extent = content - viewport;
         if extent <= px(1.) || viewport <= px(0.) {
             return None;
@@ -187,7 +200,7 @@ impl Thumb {
     }
 
     /// The offset that puts the thumb's point `grab` below its top at `y` on `track`.
-    pub fn offset_for(self, track: Bounds<Pixels>, y: Pixels, grab: Pixels) -> Pixels {
+    pub(crate) fn offset_for(self, track: Bounds<Pixels>, y: Pixels, grab: Pixels) -> Pixels {
         if self.travel <= px(0.) {
             return px(0.);
         }
@@ -196,7 +209,7 @@ impl Thumb {
 
     /// The offset a click on the track at `y` moves `offset` to: a page of `page` toward the
     /// click, within the content.
-    pub fn paged(self, y: Pixels, offset: Pixels, page: Pixels) -> Pixels {
+    pub(crate) fn paged(self, y: Pixels, offset: Pixels, page: Pixels) -> Pixels {
         if y < self.top {
             (offset + page).min(px(0.))
         } else {
@@ -205,7 +218,7 @@ impl Thumb {
     }
 
     /// `y` is on the thumb.
-    pub fn contains(self, y: Pixels) -> bool {
+    pub(crate) fn contains(self, y: Pixels) -> bool {
         y >= self.top && y <= self.top + self.length
     }
 }
@@ -231,6 +244,19 @@ impl Element for Scrollbar {
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
         None
+    }
+
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        // As its hitbox: only while there is something to scroll.
+        (self.extent() > px(1.)).then_some(accesskit::Role::ScrollBar)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        let extent = self.extent();
+        node.set_orientation(accesskit::Orientation::Vertical);
+        node.set_min_numeric_value(0.);
+        node.set_max_numeric_value(extent.to_f64());
+        node.set_numeric_value((-self.handle.offset().y).clamp(px(0.), extent).to_f64());
     }
 
     fn request_layout(
@@ -422,6 +448,34 @@ mod tests {
         assert_eq!(t.paged(t.top - px(5.), px(-600.), px(400.)), px(-200.), "above: a page up");
         assert_eq!(t.paged(t.top - px(5.), px(-200.), px(400.)), px(0.), "not past the top");
         assert_eq!(t.paged(t.top + t.length + px(5.), px(-1000.), px(400.)), px(-1200.), "not past the end");
+    }
+
+    /// A handle that shows 400 of 1600 pixels, scrolled 600 down.
+    #[derive(Clone)]
+    struct Fixed;
+
+    impl ScrollbarHandle for Fixed {
+        fn viewport_bounds(&self) -> Bounds<Pixels> {
+            Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)))
+        }
+        fn offset(&self) -> Point<Pixels> {
+            point(px(0.), px(-600.))
+        }
+        fn set_offset(&self, _: Point<Pixels>) {}
+        fn content_size(&self) -> Size<Pixels> {
+            size(px(600.), px(1600.))
+        }
+    }
+
+    #[test]
+    fn screen_readers_see_a_vertical_scroll_bar_and_its_position() {
+        let bar = vertical("bar", &Fixed);
+        assert_eq!(bar.a11y_role(), Some(accesskit::Role::ScrollBar));
+        let mut node = accesskit::Node::new(accesskit::Role::ScrollBar);
+        bar.write_a11y_info(&mut node);
+        assert_eq!(node.orientation(), Some(accesskit::Orientation::Vertical));
+        assert_eq!((node.min_numeric_value(), node.max_numeric_value()), (Some(0.), Some(1200.)));
+        assert_eq!(node.numeric_value(), Some(600.));
     }
 
     #[test]

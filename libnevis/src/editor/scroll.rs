@@ -168,6 +168,34 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_measures_the_new_text_afresh() {
+        use super::super::pointer_tests::{draw, with_editor};
+        let tall = vec!["word ".repeat(400); 200].join("\n");
+        let short = vec!["x"; 200].join("\n");
+        let height = |text: String, reload: Option<String>| {
+            let got = Rc::new(std::cell::Cell::new(px(0.)));
+            let out = got.clone();
+            with_editor(text, async move |window, cx| {
+                if let Some(short) = reload {
+                    // Measured at the end too, then reloaded with short lines and drawn at the top.
+                    window.update(cx, |e, _, _| (e.top_line, e.top_offset) = (190, px(0.))).unwrap();
+                    draw(window, cx);
+                    window
+                        .update(cx, |e, window, cx| {
+                            e.reload(&short, None, window, cx);
+                            (e.top_line, e.top_offset) = (0, px(0.));
+                        })
+                        .unwrap();
+                    draw(window, cx);
+                }
+                out.set(window.read_with(cx, |e, _| e.bar.content_size().height).unwrap());
+            });
+            got.get()
+        };
+        assert_eq!(height(tall, Some(short.clone())), height(short, None));
+    }
+
+    #[test]
     fn the_bar_scrolls_within_the_note() {
         let note = NoteScroll::default();
         let view = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)));

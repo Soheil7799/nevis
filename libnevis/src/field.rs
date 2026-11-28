@@ -333,7 +333,7 @@ impl Render for Field {
         let focus = self.focus.clone();
         self.caret.sync(&focus, (&self.text, &self.sel, self.reversed), self.style.caret_blink(), window, cx);
         let (anchor, caret) = if self.reversed { (self.sel.end, self.sel.start) } else { (self.sel.start, self.sel.end) };
-        let runs = window.is_a11y_active().then(|| a11y::TextRuns::new(&self.text, Some((anchor, caret)))).flatten();
+        let runs = window.is_a11y_active().then(|| a11y::TextRuns::new(&self.text, Some((anchor, caret))));
         let c = &self.style.colors;
         div()
             .id(ElementId::Name(self.label.clone()))
