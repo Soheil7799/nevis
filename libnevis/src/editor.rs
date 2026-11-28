@@ -38,7 +38,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::bench::Bench;
 use crate::blocks::{self, Drawing, Formula, Paint};
 use crate::file::{self, Disk, Stamp};
-use crate::history::History;
+use crate::history::{History, Intent, Selection};
 use crate::lines::Lines;
 use crate::markdown::{self, Styling, View};
 use crate::syntax::Highlights;
@@ -344,7 +344,7 @@ pub struct Editor {
     marked: Option<Range<usize>>,
     /// An IME composition under way: where it started, the text it replaced and the selection
     /// before it, so the committed text is one undo step.
-    compose: Option<(usize, String, Range<usize>)>,
+    compose: Option<(usize, String, Selection)>,
     history: History,
     /// The x that ↑ ↓ and Page Up/Down keep, until another move.
     goal_x: Option<Pixels>,
@@ -569,6 +569,7 @@ impl Editor {
     pub fn select(&mut self, anchor: usize, caret: usize, cx: &mut Context<Self>) {
         self.sel = self.snap(anchor.min(caret))..self.snap(anchor.max(caret));
         self.reversed = caret < anchor;
+        self.history.seal();
         self.reveal = true;
         cx.notify();
     }
@@ -687,13 +688,32 @@ impl Editor {
 
     /// Replaces `range` with `text` as an undo step, or as part of the last one when `single`
     /// (one character typed or deleted by a key).
-    pub fn apply(&mut self, range: Range<usize>, text: &str, single: bool) {
+    /// Returns whether it was an undo step (it changed the text).
+    pub fn apply(&mut self, range: Range<usize>, text: &str, single: bool) -> bool {
         let start = self.snap(range.start);
         let range = start..self.snap(range.end).max(start);
         let old = self.rope.byte_slice(range.clone()).to_string();
-        self.history
-            .record(range.start, old, text.to_owned(), self.sel.clone(), single);
+        let intent = match (single, text.is_empty()) {
+            (true, false) if range.is_empty() => Intent::Typing,
+            (true, true) if range.end == self.cursor() => Intent::Backspace,
+            (true, true) => Intent::DeleteForward,
+            _ => Intent::Atomic,
+        };
+        let recorded = self.history.record(range.start, old, text.to_owned(), self.selection(), intent);
         self.replace(range, text);
+        recorded
+    }
+
+    /// The selection and the end the caret is on, as undo keeps it.
+    fn selection(&self) -> Selection {
+        Selection { range: self.sel.clone(), reversed: self.reversed }
+    }
+
+    /// Puts back a selection undo kept, clamped to the text.
+    fn restore(&mut self, s: Selection) {
+        let len = self.rope.len_bytes();
+        self.sel = s.range.start.min(len)..s.range.end.min(len);
+        self.reversed = s.reversed;
     }
 
     /// A caret move: ends the undo step and, unless it is ↑ ↓, forgets the goal x.
@@ -1464,12 +1484,13 @@ impl Editor {
         };
         let (range, text) = blocks::tick(mark, task.start + 1);
         let (sel, reversed) = (self.sel.clone(), self.reversed);
-        self.history.seal();
-        self.apply(range.clone(), text, false);
-        self.history.seal();
+        let recorded = self.apply(range.clone(), text, false);
         let moved = |p: usize| if p >= range.end { p + text.len() - range.len() } else { p };
         self.sel = moved(sel.start)..moved(sel.end);
         self.reversed = reversed;
+        if recorded {
+            self.history.set_after(self.selection());
+        }
         self.reveal = false;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
@@ -2255,10 +2276,11 @@ impl Editor {
             return;
         }
         let single = change.range.is_empty() && change.text == "\n";
-        self.apply(change.range, &change.text, single);
-        let len = self.rope.len_bytes();
-        self.sel = change.sel.start.min(len)..change.sel.end.min(len);
-        self.reversed = change.reversed;
+        let recorded = self.apply(change.range, &change.text, single);
+        self.restore(Selection { range: change.sel, reversed: change.reversed });
+        if recorded {
+            self.history.set_after(self.selection());
+        }
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
@@ -2321,8 +2343,7 @@ impl Editor {
             return window.play_system_bell();
         };
         self.replace(e.start..e.start + e.new.len(), &e.old);
-        let len = self.rope.len_bytes();
-        self.sel = e.sel_before.start.min(len)..e.sel_before.end.min(len);
+        self.restore(e.before);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2335,6 +2356,7 @@ impl Editor {
             return window.play_system_bell();
         };
         self.replace(e.start..e.start + e.old.len(), &e.new);
+        self.restore(e.after);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2511,7 +2533,7 @@ impl Editor {
             let now = self.marked.take().map_or(String::new(), |m| {
                 self.rope.byte_slice(m).to_string()
             });
-            self.history.record(start, old, now, sel_before, false);
+            self.history.record(start, old, now, sel_before, Intent::Atomic);
         }
         self.marked = None;
     }
@@ -2688,6 +2710,8 @@ impl EntityInputHandler for Editor {
     ) {
         self.sel = self.range_from_utf16(&range_utf16);
         self.reversed = false;
+        // A caret the IME moved ends the undo step, as a caret moved by a key does.
+        self.history.seal();
         cx.notify();
     }
 
@@ -2719,7 +2743,7 @@ impl EntityInputHandler for Editor {
             // The composition committed: one undo step from before it started.
             if let Some((start, old, sel_before)) = self.compose.take() {
                 self.replace(range, text);
-                self.history.record(start, old, text.to_owned(), sel_before, false);
+                self.history.record(start, old, text.to_owned(), sel_before, Intent::Atomic);
             }
             self.goal_x = None;
             window.notify_text_input_changed(&self.focus);
@@ -2749,7 +2773,7 @@ impl EntityInputHandler for Editor {
         }
         if self.compose.is_none() {
             let old = self.rope.byte_slice(range.clone()).to_string();
-            self.compose = Some((range.start, old, self.sel.clone()));
+            self.compose = Some((range.start, old, self.selection()));
         }
         // The text being composed isn't an undo step until it is committed.
         self.replace(range.clone(), text);
