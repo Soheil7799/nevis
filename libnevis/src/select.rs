@@ -167,17 +167,23 @@ impl Unit {
 /// a caret at a word's end, before a space, takes the word (the click was on its last letter);
 /// past the end, the last word.
 pub fn word_at(text: &str, byte: usize) -> Range<usize> {
-    let mut before: Option<(Range<usize>, bool)> = None;
+    // A segment holding a letter or digit is a word, as in `words.rs`.
+    let is_word = |w: &str| w.chars().any(char::is_alphanumeric);
+    let mut before: Option<(Range<usize>, &str)> = None;
     for (i, w) in text.split_word_bound_indices() {
         let r = i..i + w.len();
         if r.contains(&byte) {
-            let blank = w.trim().is_empty();
+            // A caret at a word's end (the click on its last letter's far half) takes that
+            // word when what follows is no word: a blank, or punctuation as in "foo." or "loom،".
+            let take_before = byte == i
+                && !is_word(w)
+                && before.as_ref().is_some_and(|(_, b)| is_word(b) || (w.trim().is_empty() && !b.trim().is_empty()));
             return match before {
-                Some((b, false)) if blank && byte == i => b,
+                Some((b, _)) if take_before => b,
                 _ => r,
             };
         }
-        before = Some((r, w.trim().is_empty()));
+        before = Some((r, w));
     }
     before.map_or(byte..byte, |(r, _)| r)
 }
@@ -185,8 +191,9 @@ pub fn word_at(text: &str, byte: usize) -> Range<usize> {
 /// The selected text, in reading order: each segment's selected part, joined by
 /// `separator(previous, next)` (loom: a line break between segments, a blank line between
 /// messages). `segments` are the segments' keys and texts in reading order; those outside the
-/// selection are skipped, so all of them may be passed. A segment inside it with nothing
-/// selected (an empty one) still counts, as an empty line.
+/// selection are skipped, so all of them may be passed. A segment in the middle with nothing
+/// selected (an empty one) still counts, as an empty line; the first or last segment with
+/// nothing selected (a press past a line's end, a drag ending at a segment's start) does not.
 pub fn selected_text<K, S>(
     selection: &Selection<K>,
     segments: impl IntoIterator<Item = (K, S)>,
@@ -198,9 +205,13 @@ where
 {
     let mut out = String::new();
     let mut previous: Option<K> = None;
+    let (start, end) = selection.ordered();
     for (seg, text) in segments {
         let text = text.as_ref();
         let Some(range) = selection.range_in(&seg, text) else { continue };
+        if range.is_empty() && (seg == start.seg || seg == end.seg) {
+            continue;
+        }
         if let Some(previous) = previous {
             out.push_str(separator(&previous, &seg));
         }
@@ -464,6 +475,12 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
         self.drag(at, &text)
     }
 
+    /// Ends a drag without a release over the text (the button went up outside the window,
+    /// or the window lost the pointer): the selection stays as it is.
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+    }
+
     /// The press is released at `p` after `click_count` clicks: the drag ends. A single click
     /// that selected nothing, on a link's glyph, returns where the link goes, to follow it.
     ///
@@ -698,6 +715,52 @@ mod tests {
         assert_eq!(&zwnj[word_at(zwnj, 2)], "می‌خواهم");
         assert_eq!(word_at("ab", 5), 0..2, "past the end: the last word");
         assert_eq!(word_at("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_word_end_before_punctuation_takes_the_word() {
+        // The far half of the last letter puts the caret at the word's end, before the
+        // punctuation (loom's report): the word, not the "." or "،".
+        let t = "see foo.";
+        assert_eq!(&t[word_at(t, t.find('.').unwrap())], "foo");
+        let fa = "سلام loom، دنیا";
+        assert_eq!(&fa[word_at(fa, fa.find('،').unwrap())], "loom");
+        // A caret on the punctuation's own far side, before a blank, still takes it.
+        let dot = "foo. bar";
+        assert_eq!(&dot[word_at(dot, 4)], ".");
+        // Between two words with nothing between (a ZWNJ-less join of digits and letters is
+        // one word anyway): the word under the caret.
+        let two = "a,b";
+        assert_eq!(&two[word_at(two, 2)], "b");
+    }
+
+    #[test]
+    fn an_empty_end_adds_no_separator_but_an_empty_middle_is_a_line() {
+        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 != b.0 { "\n\n" } else { "\n" };
+        let segs = [((0, 0), "one"), ((1, 0), ""), ((2, 0), "three")];
+        let at = |seg, byte| Pos { seg, byte };
+        // Pressed past the end of "one", dragged into "three": no leading blank lines.
+        let s = Selection { anchor: at((0, 0), 3), head: at((2, 0), 2) };
+        assert_eq!(selected_text(&s, segs, sep), "\n\nth");
+        let s = Selection { anchor: at((0, 0), usize::MAX), head: at((2, 0), 2) };
+        assert_eq!(selected_text(&s, segs, sep), "\n\nth", "the empty middle is still a line");
+        let only_ends = [((0, 0), "one"), ((1, 0), "two")];
+        let s = Selection { anchor: at((0, 0), 3), head: at((1, 0), 2) };
+        assert_eq!(selected_text(&s, only_ends, sep), "tw", "no separator before it");
+        // A drag ending at byte 0 of a segment: no trailing separator.
+        let s = Selection { anchor: at((0, 0), 1), head: at((1, 0), 0) };
+        assert_eq!(selected_text(&s, only_ends, sep), "ne");
+    }
+
+    #[test]
+    fn end_drag_keeps_the_selection() {
+        let mut sel = TextSelection::<Key>::default();
+        sel.press(pos(0, 0, 0), text_of((0, 0)), 1, false);
+        assert!(sel.drag(pos(0, 0, 3), text_of((0, 0))));
+        sel.end_drag();
+        assert!(!sel.is_dragging());
+        assert_eq!(sel.selection().unwrap().ordered(), (pos(0, 0, 0), pos(0, 0, 3)));
+        assert!(!sel.drag(pos(0, 0, 5), text_of((0, 0))), "no longer dragging");
     }
 
     #[test]
