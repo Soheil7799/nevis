@@ -19,6 +19,7 @@ use gpui::{
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use regex::RegexBuilder;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::Editor;
 use crate::field::{self, Field};
@@ -70,8 +71,6 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
         return Ok(Vec::new());
     }
     let pattern = if options.regex { query.to_owned() } else { regex::escape(query) };
-    // Unicode word boundaries: Persian letters and the zero-width non-joiner are word characters.
-    let pattern = if options.word { format!(r"\b(?:{pattern})\b") } else { pattern };
     let re = RegexBuilder::new(&pattern)
         .case_insensitive(!options.case)
         .multi_line(true)
@@ -80,12 +79,30 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
             regex::Error::Syntax(text) => text.lines().last().unwrap_or("not a regular expression").to_owned(),
             other => other.to_string(),
         })?;
-    Ok(re
-        .find_iter(text)
-        .filter(|m| !m.is_empty())
-        .take(limit)
-        .map(|m| m.range())
-        .collect())
+    // Whole words end on Unicode word bounds (UAX #29, as double-click and Ctrl+arrows), so a
+    // Persian word with a zero-width non-joiner is one word and "don" is not found in "don't".
+    let bounds = options.word.then(|| {
+        let mut at = vec![false; text.len() + 1];
+        for (i, _) in text.split_word_bound_indices() {
+            at[i] = true;
+        }
+        at[text.len()] = true;
+        at
+    });
+    let after = |i: usize| i + text[i..].chars().next().map_or(1, char::len_utf8);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while out.len() < limit && from <= text.len() {
+        let Some(m) = re.find_at(text, from) else { break };
+        if !m.is_empty() && bounds.as_ref().is_none_or(|b| b[m.start()] && b[m.end()]) {
+            out.push(m.range());
+            from = m.end();
+        } else {
+            // Not a whole word (or empty): look again one character on.
+            from = after(m.start());
+        }
+    }
+    Ok(out)
 }
 
 /// The match to go to forward from `from`: the first starting there or later, else the first.
@@ -100,6 +117,23 @@ pub fn next(matches: &[Range<usize>], from: usize) -> Option<usize> {
 pub fn previous(matches: &[Range<usize>], from: usize) -> Option<usize> {
     let before = matches.partition_point(|m| m.end <= from);
     before.checked_sub(1).or(matches.len().checked_sub(1))
+}
+
+/// Where a new query or option starts looking: the caret when it is in `view` (the bytes on
+/// screen), else the top of the view, so a search after scrolling away finds what is in sight.
+/// As gpui-kit, `crates/base/src/input/editor/search.rs:117-132`.
+pub fn anchor(caret: usize, view: Option<Range<usize>>) -> usize {
+    match view {
+        Some(view) if !(view.start..=view.end).contains(&caret) => view.start,
+        _ => caret,
+    }
+}
+
+/// The replace row, and whether the replace field gets the focus, after Ctrl+F (`replace`
+/// false) or Ctrl+H: Ctrl+H in an open bar shows or hides the row and focuses the field to use,
+/// as gpui-kit, `crates/component/src/input/search.rs:262-283`.
+pub fn bar_after(open: bool, replacing: bool, replace: bool) -> (bool, bool) {
+    if open && replace { (!replacing, !replacing) } else { (replace, false) }
 }
 
 /// Replace All as one edit: the range from the first match's start to the last one's end, and
@@ -144,7 +178,7 @@ impl FindState {
         let query = cx.new(|cx| Field::new("Find", "Find", style.clone(), cx));
         let with = cx.new(|cx| Field::new("Replace with", "Replace with", style.clone(), cx));
         let typed = cx.subscribe(&query, |editor, _, _: &field::Changed, cx| {
-            editor.find.select_from = Some(editor.sel.start);
+            editor.find.select_from = Some(anchor(editor.sel.start, editor.view_range()));
             editor.search(cx);
         });
         FindState {
@@ -172,6 +206,15 @@ impl FindState {
 }
 
 impl Editor {
+    /// The bytes of the paragraphs on screen in the last frame; `None` before one.
+    fn view_range(&self) -> Option<Range<usize>> {
+        let top = self.view_bottom - self.view_height;
+        let shown = self.laid_out();
+        let first = shown.iter().find(|s| s.top + s.height > top)?;
+        let last = shown.iter().rev().find(|s| s.top < self.view_bottom)?;
+        Some(first.start..last.start + last.len)
+    }
+
     fn find_key(&self, cx: &App) -> Key {
         (self.version, self.find.query.read(cx).text.clone(), self.find.options)
     }
@@ -257,19 +300,24 @@ impl Editor {
     fn show_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Find works on the source, as in GTK nevis.
         self.set_reading(false, cx);
-        let selected = self.selected_text();
         let query = self.find.query.clone();
-        query.update(cx, |field, cx| {
-            if !selected.is_empty() && !selected.contains('\n') {
-                field.set_text(&selected, cx);
-            } else {
-                let text = field.text.clone();
-                field.set_text(&text, cx);
-            }
-        });
+        // Ctrl+H in an open bar only shows or hides the replace row.
+        if !(self.find.open && replacing) {
+            let selected = self.selected_text();
+            query.update(cx, |field, cx| {
+                if !selected.is_empty() && !selected.contains('\n') {
+                    field.set_text(&selected, cx);
+                } else {
+                    let text = field.text.clone();
+                    field.set_text(&text, cx);
+                }
+            });
+        }
+        let to_replacement;
+        (self.find.replacing, to_replacement) = bar_after(self.find.open, self.find.replacing, replacing);
         self.find.open = true;
-        self.find.replacing = replacing;
-        window.focus(&query.focus_handle(cx), cx);
+        let to = if to_replacement { &self.find.with } else { &query };
+        window.focus(&to.focus_handle(cx), cx);
         self.search(cx);
         cx.notify();
     }
@@ -329,7 +377,7 @@ impl Editor {
     fn toggle(&mut self, option: fn(&mut Options) -> &mut bool, cx: &mut Context<Self>) {
         let on = option(&mut self.find.options);
         *on = !*on;
-        self.find.select_from = Some(self.sel.start);
+        self.find.select_from = Some(anchor(self.sel.start, self.view_range()));
         self.search(cx);
         cx.notify();
     }
@@ -492,6 +540,52 @@ mod tests {
         let at = text.find("کتاب،").unwrap();
         assert_eq!(matches(text, "کتاب", Options { word: true, ..o }, 9).unwrap(), vec![at..at + "کتاب".len()]);
         assert_eq!(found(text, "کتاب‌ها", Options { word: true, ..o }), ["کتاب‌ها"]);
+    }
+
+    #[test]
+    fn whole_words_follow_unicode_word_bounds() {
+        let o = Options { word: true, ..Options::default() };
+        // UAX #29 keeps "don't" one word; a regex `\b` would split it at the apostrophe.
+        assert!(found("don't", "don", o).is_empty());
+        assert_eq!(found("don't do", "do", o), ["do"]);
+        // A later whole word is found after a part-word match is skipped.
+        assert_eq!(found("aaa aa", "aa", o), ["aa"]);
+        // Persian digits and letters, and words around Persian punctuation.
+        assert_eq!(found("۱۲ کتاب؟ کتاب۱۲", "کتاب", o), ["کتاب"]);
+        assert_eq!(found("می‌خواهم خواهم", "خواهم", o), ["خواهم"]);
+        // A whole-word regular expression across two words ("a b" ends inside "bc").
+        assert_eq!(found("a bc d", r"\w+ \w", Options { regex: true, ..o }), ["bc d"]);
+    }
+
+    #[test]
+    fn ignoring_case_leaves_persian_as_it_is() {
+        let text = "يک یک يك یك";
+        let any = found(text, "یک", Options::default());
+        assert_eq!(any, found(text, "یک", Options { case: true, ..Options::default() }));
+        assert_eq!(any, ["یک"]);
+        assert_eq!(found("STRASSE straße", "straße", Options::default()), ["straße"]);
+    }
+
+    #[test]
+    fn a_new_search_starts_at_the_caret_in_view_else_the_view() {
+        assert_eq!(anchor(50, Some(40..90)), 50);
+        assert_eq!(anchor(90, Some(40..90)), 90);
+        assert_eq!(anchor(5, Some(40..90)), 40);
+        assert_eq!(anchor(500, Some(40..90)), 40);
+        // Before the first frame: the caret.
+        assert_eq!(anchor(5, None), 5);
+    }
+
+    #[test]
+    fn ctrl_h_in_an_open_bar_toggles_the_replace_row() {
+        // Closed: Ctrl+F and Ctrl+H open it on the find field.
+        assert_eq!(bar_after(false, false, false), (false, false));
+        assert_eq!(bar_after(false, false, true), (true, false));
+        // Open: Ctrl+H shows the row and focuses it, or hides it again.
+        assert_eq!(bar_after(true, false, true), (true, true));
+        assert_eq!(bar_after(true, true, true), (false, false));
+        // Ctrl+F in an open bar goes back to find only.
+        assert_eq!(bar_after(true, true, false), (false, false));
     }
 
     #[test]
