@@ -21,6 +21,7 @@ pub struct Options {
     continue_lists: bool,
     autosave: bool,
     centered: bool,
+    highlight_current_line: bool,
     spell_check: bool,
     spell_language: Option<String>,
     spell_locales: Vec<String>,
@@ -91,8 +92,9 @@ impl MenuItem {
 }
 
 impl Default for Options {
-    /// As nevis's own defaults: Live Preview, line numbers, lists continued, Markdown opening
-    /// rendered; no autosave, no spell checking (and no dictionaries: the host lists them).
+    /// As nevis's own defaults: Live Preview, line numbers, lists continued, the current line
+    /// highlighted, Markdown opening rendered; no autosave, no spell checking (and no
+    /// dictionaries: the host lists them).
     fn default() -> Self {
         Options {
             live_preview: true,
@@ -101,6 +103,7 @@ impl Default for Options {
             continue_lists: true,
             autosave: false,
             centered: false,
+            highlight_current_line: true,
             spell_check: false,
             spell_language: None,
             spell_locales: Vec::new(),
@@ -170,6 +173,17 @@ impl Options {
     /// Sets `centered`.
     pub fn with_centered(mut self, on: bool) -> Self {
         self.centered = on;
+        self
+    }
+
+    /// The caret's paragraph has a tinted background while nothing is selected (on by
+    /// default, as GTK nevis's `highlight-current-line`).
+    pub fn highlight_current_line(&self) -> bool {
+        self.highlight_current_line
+    }
+    /// Sets `highlight_current_line`.
+    pub fn with_highlight_current_line(mut self, on: bool) -> Self {
+        self.highlight_current_line = on;
         self
     }
 

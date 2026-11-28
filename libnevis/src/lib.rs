@@ -38,6 +38,7 @@ pub mod lines;
 pub mod markdown;
 mod options;
 pub mod rendered;
+pub mod scrollbar;
 pub mod syntax;
 pub mod theme;
 pub mod vault;

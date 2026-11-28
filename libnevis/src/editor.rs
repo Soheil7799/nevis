@@ -56,7 +56,9 @@ mod autoscroll;
 mod pointer_tests;
 mod complete;
 mod find;
+mod kept;
 mod reading;
+mod scroll;
 mod spelling;
 #[cfg(all(test, feature = "vault", feature = "preview"))]
 mod vault_tests;
@@ -190,7 +192,7 @@ struct Shown {
     height: Pixels,
     line_height: Pixels,
     view: View,
-    lines: Lines,
+    lines: Rc<Lines>,
     /// In a block drawn whole: no text shows.
     drawn: bool,
 }
@@ -368,6 +370,11 @@ pub struct Editor {
     /// Wrapped height of each paragraph with its markup hidden, at `heights_width`.
     heights: Vec<Option<Pixels>>,
     heights_width: Pixels,
+    /// The note's height and scroll for its scrollbar, and the bar's handle on them.
+    estimate: scroll::Estimate,
+    bar: scroll::NoteScroll,
+    /// Long paragraphs' rows, kept while their shaping is (`kept.rs`).
+    kept: kept::KeptLines,
     shown: Vec<Shown>,
     /// The text's version `shown` was laid out for: its offsets are stale once they differ.
     shown_version: u64,
@@ -483,6 +490,9 @@ impl Editor {
             view_bottom: px(0.),
             heights: vec![None; lines],
             heights_width: px(0.),
+            estimate: scroll::Estimate::new(lines),
+            bar: scroll::NoteScroll::default(),
+            kept: kept::KeptLines::default(),
             shown: Vec::new(),
             shown_version: 0,
             text_left: px(0.),
@@ -606,6 +616,11 @@ impl Editor {
         self.top_line
     }
 
+    /// How far into the top paragraph the view is scrolled (the timing runs' scroll end).
+    pub(crate) fn top_offset(&self) -> Pixels {
+        self.top_offset
+    }
+
     /// The whole text, as a `String` (`text_now` gives the rope, cheaply).
     pub fn text(&self) -> String {
         self.rope.to_string()
@@ -700,6 +715,7 @@ impl Editor {
         let added = text.bytes().filter(|&b| b == b'\n').count();
         self.heights
             .splice(first..=last, std::iter::repeat_n(None, added + 1));
+        self.estimate.splice(first, last, added);
         self.syntax.edited(first, last, added);
         if self.top_line > last {
             self.top_line = self.top_line - (last - first) + added;
@@ -1263,6 +1279,10 @@ impl Editor {
         let view_height = bounds.size.height - PAD;
         self.view_height = view_height;
         self.top_offset += std::mem::take(&mut self.pending_scroll);
+        // The scrollbar's drag or page, from the note's top as it estimated it.
+        if let Some(y) = self.bar.take_wanted() {
+            (self.top_line, self.top_offset) = self.estimate.anchor_at(y);
+        }
         self.normalize(width, window);
 
         if std::mem::take(&mut self.reveal) {
@@ -1333,12 +1353,7 @@ impl Editor {
                 x += s.width + blocks::PICTURE_GAP;
             }
             let started = std::time::Instant::now();
-            let lines = Lines::new(
-                &shaped.view.text,
-                [&**shaped.line],
-                width,
-                shaped.line_height,
-            );
+            let lines = self.kept.lines(&shaped.view.text, &shaped.line, width, shaped.line_height);
             crate::bench::part(1, started);
             if self.styled.is_some() {
                 backgrounds.extend(chips(&shaped.view, &lines, point(self.text_left, y), &self.theme));
@@ -1381,8 +1396,13 @@ impl Editor {
             }
             ix += 1;
         }
+        self.kept.frame_done();
         self.shown = shown;
         self.shown_version = self.version;
+        let row = px((self.font_size * self.theme.line_height).round());
+        let (scrolled, height) = self.estimate.measure(&self.heights, self.top_line, self.top_offset, row);
+        let viewport = Bounds::new(point(bounds.left(), view_top), size(bounds.size.width, view_height));
+        self.bar.laid_out(viewport, scrolled, height);
         self.check_spelling(cx);
         self.tasks = tasks;
         let behind = self.panels(bounds, width);
@@ -1461,8 +1481,21 @@ impl Editor {
                 let x = if self.caret_rtl() { at.x - px(2.) } else { at.x };
                 fill(Bounds::new(point(x, at.y), size(px(2.), h)), hsla(self.theme.colors.accent))
             });
+        // GTK nevis's current-line highlight (gpui-kit's active line): the caret's paragraph,
+        // all its rows, across the editor, while nothing is selected.
+        let current_line = (self.options.highlight_current_line() && self.sel.is_empty() && !self.reading.on)
+            .then(|| {
+                let line = self.rope.byte_to_line(caret);
+                self.shown.iter().find(|s| s.line == line && !s.drawn && s.height > px(0.))
+            })
+            .flatten()
+            .map(|s| {
+                let at = Bounds::new(point(bounds.left(), s.top), size(bounds.size.width, s.height));
+                fill(at, hsla(self.theme.colors.current_line))
+            });
         Painted {
             lines: paint,
+            current_line,
             behind,
             chips: backgrounds,
             squiggles: self.squiggles(),
@@ -2976,6 +3009,8 @@ impl EntityInputHandler for Editor {
 /// height; the chips behind code and tags; the selection; the caret.
 struct Painted {
     lines: Vec<(WrappedLine, Point<Pixels>, TextAlign, Pixels)>,
+    /// The caret's paragraph's background, under everything.
+    current_line: Option<PaintQuad>,
     /// Panels behind blocks, under everything; marks and drawings over the text.
     behind: Vec<Paint>,
     chips: Vec<PaintQuad>,
@@ -3064,6 +3099,9 @@ impl Element for EditorElement {
             }
         });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if let Some(quad) = painted.current_line.take() {
+                window.paint_quad(quad);
+            }
             for item in &painted.behind {
                 item.paint(window, cx);
             }
@@ -3181,9 +3219,11 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_click))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_drop(cx.listener(Self::drop_files))
+            .relative()
             .child(EditorElement {
                 editor: cx.entity(),
-            });
+            })
+            .child(crate::scrollbar::vertical("note-bar", &self.bar).color(hsla(self.theme.colors.text)));
         let note = self.with_completion(note, window, cx);
         let note = self.with_spelling(note, window, cx);
         self.with_find_bar(note, window, cx)
