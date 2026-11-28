@@ -26,6 +26,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::Editor;
 use crate::input::{self, InputEvent};
 use crate::theme::{Style, hsla};
+use crate::tooltip::{Tooltip, TooltipLayer, WithTooltip};
 
 actions!(
     libnevis,
@@ -219,6 +220,8 @@ pub struct FindState {
     /// Once the search is done, select the first match from here (typing in the field searches
     /// as you type, from the current match or the caret).
     select_from: Option<usize>,
+    /// The window's tooltips, for the buttons (`Editor::set_tooltips`).
+    tooltips: Option<Entity<TooltipLayer>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -247,6 +250,7 @@ impl FindState {
             error: None,
             task: None,
             select_from: None,
+            tooltips: None,
             _subscriptions: vec![typed],
         }
     }
@@ -260,6 +264,13 @@ impl FindState {
 }
 
 impl Editor {
+    /// The window's tooltips (`tooltip::TooltipLayer`), for the find bar's buttons: what each
+    /// does and its keys. None (the default): no tooltips.
+    pub fn set_tooltips(&mut self, tooltips: Option<Entity<TooltipLayer>>, cx: &mut Context<Self>) {
+        self.find.tooltips = tooltips;
+        cx.notify();
+    }
+
     /// The bytes of the paragraphs on screen in the last frame; `None` before one.
     fn view_range(&self) -> Option<Range<usize>> {
         let top = self.view_bottom - self.view_height;
@@ -482,12 +493,14 @@ impl Editor {
         let o = self.find.options;
         let in_replacement = self.find.with.focus_handle(cx).contains_focused(window, cx);
         let count = self.count(cx);
+        let tooltips = &self.find.tooltips;
         let button = |id: &'static str, label: &'static str, name: &'static str, keys: &'static str| {
             div()
                 .id(id)
                 .role(gpui::Role::Button)
                 .aria_label(name)
                 .aria_keyshortcuts(keys)
+                .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip(layer, Tooltip::new(name).keys(keys)))
                 .px_2()
                 .py_1()
                 .rounded_md()

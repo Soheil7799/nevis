@@ -38,6 +38,7 @@ use crate::fonts;
 use crate::help::Help;
 use crate::palette::{self, Picker};
 use crate::theme::{Theme, hsla};
+use libnevis::tooltip::{Tooltip, TooltipLayer, WithTooltip};
 
 actions!(
     tabs,
@@ -178,6 +179,8 @@ pub struct Tabs {
     store_due: Option<Task<()>>,
     /// The palette, the outline or the shortcut sheet, over the tabs.
     command_popup: palette::Host,
+    /// The window's tooltips (the tab bar's and the sidebar's).
+    tooltips: Entity<TooltipLayer>,
     /// Follows the theme and the settings (the text size): every editor gets the new look.
     _restyle: [Subscription; 2],
 }
@@ -194,7 +197,8 @@ fn read(path: &Path) -> Result<(String, Option<Stamp>), String> {
 }
 
 impl Tabs {
-    pub fn new(folder: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let style = crate::theme::style(cx);
         Tabs {
             tabs: Vec::new(),
             active: 0,
@@ -210,6 +214,7 @@ impl Tabs {
             title: String::new(),
             store_due: None,
             command_popup: palette::Host::default(),
+            tooltips: cx.new(|cx| TooltipLayer::new(style, window, cx)),
             _restyle: [
                 cx.observe_global::<crate::theme::Theme>(Self::restyle),
                 cx.observe_global::<crate::prefs::Current>(Self::restyle),
@@ -262,6 +267,7 @@ impl Tabs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        editor.update(cx, |e, cx| e.set_tooltips(Some(self.tooltips.clone()), cx));
         let subscriptions = [
             cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
                 this.editor_event(editor, event, window, cx)
@@ -869,6 +875,7 @@ impl Tabs {
                         .id(("close", id.as_u64()))
                         .role(Role::Button)
                         .aria_label("Close tab")
+                        .with_tooltip(&self.tooltips, Tooltip::new("Close tab").keys("Ctrl+W"))
                         .min_w(px(10.))
                         .px(px(6.))
                         .my(px(4.))
@@ -893,6 +900,7 @@ impl Tabs {
             .id("new-tab")
             .role(Role::Button)
             .aria_label("New tab")
+            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys("Ctrl+T"))
             .flex_none()
             .my(px(2.))
             .ml(px(2.))
@@ -927,7 +935,7 @@ impl Tabs {
                     .children(chips)
                     .child(new_tab),
             )
-            .child(gear(muted, text))
+            .child(gear(&self.tooltips, muted, text))
     }
 }
 
@@ -937,11 +945,12 @@ use crate::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
-fn gear(muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
+fn gear(tooltips: &Entity<TooltipLayer>, muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
     div()
         .id("settings")
         .role(Role::Button)
         .aria_label("Settings")
+        .with_tooltip(tooltips, Tooltip::new("Settings").keys("Ctrl+,"))
         .cursor_pointer()
         .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))
         .flex_none()
@@ -1293,7 +1302,7 @@ pub fn open_window(
     let handle = cx
         .open_window(options, |window, cx| {
             cx.new(|cx| {
-                let mut tabs = Tabs::new(None, cx);
+                let mut tabs = Tabs::new(None, window, cx);
                 if let Some(folder) = folder {
                     tabs.show_folder(folder, window, cx);
                 }
@@ -1471,6 +1480,7 @@ impl Render for Tabs {
             )
             .children(self.popup_view())
             .children(self.command_popup.view())
+            .child(self.tooltips.clone())
     }
 }
 
