@@ -19,10 +19,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod a11y;
 pub mod aids;
 pub mod bench;
 pub mod bidi;
 pub mod blocks;
+pub mod caret;
 pub mod clock;
 #[cfg(feature = "diagrams")]
 pub mod diagrams;

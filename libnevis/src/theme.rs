@@ -6,6 +6,7 @@
 use gpui::{Hsla, Pixels, Rgba, SharedString, px};
 use nevis_core::color::Rgb;
 use nevis_core::palettes::{self, Colors, Palette};
+use crate::caret::CaretBlink;
 
 /// The text font unless the host names one.
 pub const DEFAULT_BODY: &str = "Inter";
@@ -50,6 +51,7 @@ pub struct Style {
     pub(crate) text_size: Pixels,
     pub(crate) line_height: f32,
     pub(crate) radius: Pixels,
+    caret_blink: CaretBlink,
 }
 
 impl Style {
@@ -65,6 +67,7 @@ impl Style {
             text_size: px(16.),
             line_height: 1.6,
             radius: px(12.),
+            caret_blink: CaretBlink::default(),
         }
     }
 
@@ -155,6 +158,17 @@ impl Style {
     pub fn with_radius(mut self, radius: Pixels) -> Style {
         self.radius = radius;
         self
+    }
+
+    /// How the caret blinks (GNOME's default: 600 ms phases, steady after 10 s idle).
+    pub fn with_caret_blink(mut self, blink: CaretBlink) -> Style {
+        self.caret_blink = blink;
+        self
+    }
+
+    /// How the caret blinks.
+    pub fn caret_blink(&self) -> CaretBlink {
+        self.caret_blink
     }
 
     /// The text font's family.

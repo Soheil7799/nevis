@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, AsyncApp, Global, Hsla, SharedString, Task, WindowAppearance, px};
+use gpui::{App, AppContext, AsyncApp, BorrowAppContext, Global, Hsla, SharedString, Task, WindowAppearance, px};
 use nevis_core::color::Rgb;
 use nevis_core::gtkcolors::Named;
 use nevis_core::palettes::{self, Colors, Palette};
@@ -22,6 +22,7 @@ pub const SYSTEM: &str = "system";
 
 pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, hsla};
 use libnevis::Style;
+use libnevis::caret::CaretBlink;
 
 /// The page panel's corners (GTK nevis's `.nevis-island`), which the find bar's top follows.
 pub const PAGE_RADIUS: f32 = 12.;
@@ -34,6 +35,8 @@ pub struct Theme {
     pub colors: Colors,
     pub body: SharedString,
     pub mono: SharedString,
+    /// How the caret blinks: the desktop's setting, read once at start (`init`).
+    pub caret_blink: CaretBlink,
 }
 
 impl Global for Theme {}
@@ -42,6 +45,7 @@ impl Theme {
     /// Whether `other` draws differently (Colors follows from the palette).
     pub fn same_as(&self, other: &Theme) -> bool {
         self.palette == other.palette && self.body == other.body && self.mono == other.mono
+            && self.caret_blink == other.caret_blink
     }
 }
 
@@ -53,6 +57,7 @@ pub fn style(cx: &App) -> Style {
         .with_fonts(theme.body.clone(), theme.mono.clone())
         .with_text_size(px(points as f32 * 4. / 3.))
         .with_radius(px(PAGE_RADIUS))
+        .with_caret_blink(theme.caret_blink)
 }
 
 /// The dimmed text colour of the popups (the tab bar's).
@@ -92,6 +97,7 @@ pub fn resolve(config: &Path, dark: bool) -> Theme {
         palette,
         body: value("text-font").unwrap_or(DEFAULT_BODY).to_owned().into(),
         mono: value("code-font").unwrap_or(DEFAULT_MONO).to_owned().into(),
+        caret_blink: CaretBlink::default(),
     }
 }
 
@@ -159,6 +165,13 @@ pub fn system_dark(cx: &App) -> bool {
 pub fn init(cx: &mut App) {
     let config = config_home();
     cx.set_global(resolve(&config, dark(cx)));
+    // gsettings takes a few milliseconds: off the main thread, the editors restyled after.
+    let read = cx.background_spawn(async { CaretBlink::from_desktop() });
+    cx.spawn(async move |cx| {
+        let blink = read.await;
+        cx.update(|cx| cx.update_global::<Theme, _>(|theme, _| theme.caret_blink = blink));
+    })
+    .detach();
     match watch(config, cx) {
         Ok(watching) => cx.set_global(watching),
         Err(err) => eprintln!("nevis-gpui: themes not followed: {err}"),
@@ -168,7 +181,8 @@ pub fn init(cx: &mut App) {
 /// Reads the theme's files again (Settings wrote them, or another program did): the windows
 /// are repainted if it draws differently.
 pub fn reload(cx: &mut App) {
-    let theme = resolve(&config_home(), system_dark(cx));
+    let mut theme = resolve(&config_home(), system_dark(cx));
+    theme.caret_blink = cx.global::<Theme>().caret_blink;
     if !theme.same_as(cx.global::<Theme>()) {
         cx.set_global(theme);
         cx.refresh_windows();

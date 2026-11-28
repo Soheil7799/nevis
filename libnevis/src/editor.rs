@@ -52,6 +52,7 @@ use nevis_core::tables;
 
 mod attach;
 mod autoscroll;
+mod caret;
 #[cfg(test)]
 mod pointer_tests;
 mod complete;
@@ -379,6 +380,8 @@ pub struct Editor {
     /// The caret on screen as the IME was last told it (kept while scrolled away). `None`
     /// until focused.
     ime_caret: Option<Bounds<Pixels>>,
+    /// The caret's blink and its text runs for screen readers (`editor/caret.rs`).
+    caret: caret::CaretState,
     /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
     drag: (usize, Range<usize>),
     /// The timing run under way, if any (`bench` feature).
@@ -489,6 +492,7 @@ impl Editor {
             selecting: false,
             autoscroll: None,
             ime_caret: None,
+            caret: caret::CaretState::new(cx),
             drag: (1, 0..0),
             // Timing runs: only the `bench` feature's build reads NEVIS_BENCH.
             bench: Bench::from_env(),
@@ -3093,6 +3097,7 @@ impl Element for EditorElement {
                 }
             }
             if focus.is_focused(window)
+                && self.editor.read(cx).caret_shown(cx)
                 && let Some(cursor) = painted.cursor.take()
             {
                 window.paint_quad(cursor);
@@ -3110,10 +3115,12 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_find(cx);
         self.queue_autosave(window, cx);
+        let runs = self.sync_caret(window, cx);
         let note = div()
             .id("editor")
             .role(if self.reading.on { gpui::Role::Document } else { gpui::Role::MultilineTextInput })
             .aria_label(if self.reading.on { "Note, rendered" } else { "Note" })
+            .when_some(runs, |note, runs| note.a11y_synthetic_children(move |b| runs.push(b)))
             .key_context("Text")
             .track_focus(&self.focus)
             .cursor(if self.hand { CursorStyle::PointingHand } else { CursorStyle::IBeam })
