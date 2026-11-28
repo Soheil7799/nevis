@@ -52,6 +52,8 @@ use nevis_core::tables;
 
 mod attach;
 mod autoscroll;
+#[cfg(test)]
+mod pointer_tests;
 mod complete;
 mod find;
 mod reading;
@@ -361,6 +363,8 @@ pub struct Editor {
     /// it selects, and whether it goes down.
     page_caret: Option<(Point<Pixels>, bool, bool)>,
     view_height: Pixels,
+    /// The view's bottom on screen, at the last layout.
+    view_bottom: Pixels,
     /// Wrapped height of each paragraph with its markup hidden, at `heights_width`.
     heights: Vec<Option<Pixels>>,
     heights_width: Pixels,
@@ -372,9 +376,9 @@ pub struct Editor {
     /// A drag held near or past the top or bottom edge: the point it selects to, the scroll
     /// per tick, and the timer scrolling.
     autoscroll: Option<(Point<Pixels>, Pixels, Task<()>)>,
-    /// What the platform's text input was last told: the text's version, the selection and
-    /// the caret on screen (`None`: scrolled away). `None` until focused.
-    ime_told: Option<(u64, Range<usize>, Option<Bounds<Pixels>>)>,
+    /// The caret on screen as the IME was last told it (kept while scrolled away). `None`
+    /// until focused.
+    ime_caret: Option<Bounds<Pixels>>,
     /// What a drag selects by (1 characters, 2 words, 3 paragraphs) and the first click's range.
     drag: (usize, Range<usize>),
     /// The timing run under way, if any (`bench` feature).
@@ -476,6 +480,7 @@ impl Editor {
             reveal: false,
             page_caret: None,
             view_height: px(0.),
+            view_bottom: px(0.),
             heights: vec![None; lines],
             heights_width: px(0.),
             shown: Vec::new(),
@@ -483,7 +488,7 @@ impl Editor {
             text_left: px(0.),
             selecting: false,
             autoscroll: None,
-            ime_told: None,
+            ime_caret: None,
             drag: (1, 0..0),
             // Timing runs: only the `bench` feature's build reads NEVIS_BENCH.
             bench: Bench::from_env(),
@@ -725,7 +730,7 @@ impl Editor {
     }
 
     /// Puts back a selection undo kept, clamped to the text.
-    fn restore(&mut self, s: Selection) {
+    fn restore(&mut self, s: &Selection) {
         let len = self.rope.len_bytes();
         self.sel = s.range.start.min(len)..s.range.end.min(len);
         self.reversed = s.reversed;
@@ -1281,6 +1286,7 @@ impl Editor {
             y -= self.height(ix, width, window);
         }
         let bottom = bounds.bottom();
+        self.view_bottom = bottom;
         let mut shown = Vec::new();
         let mut paint = Vec::new();
         let mut backgrounds = Vec::new();
@@ -2300,7 +2306,7 @@ impl Editor {
         }
         let single = change.range.is_empty() && change.text == "\n";
         let recorded = self.apply(change.range, &change.text, single);
-        self.restore(Selection { range: change.sel, reversed: change.reversed });
+        self.restore(&Selection { range: change.sel, reversed: change.reversed });
         if recorded {
             self.history.set_after(self.selection());
         }
@@ -2366,7 +2372,7 @@ impl Editor {
             return window.play_system_bell();
         };
         self.replace(e.start..e.start + e.new.len(), &e.old);
-        self.restore(e.before);
+        self.restore(&e.before);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2379,7 +2385,7 @@ impl Editor {
             return window.play_system_bell();
         };
         self.replace(e.start..e.start + e.old.len(), &e.new);
-        self.restore(e.after);
+        self.restore(&e.after);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2551,9 +2557,13 @@ impl Editor {
                 let scrolled = this.update(cx, |editor, cx| {
                     let Some((at, delta, _)) = &editor.autoscroll else { return false };
                     let (at, delta) = (*at, *delta);
-                    editor.pending_scroll += delta;
+                    let step = editor.autoscroll_step(delta);
                     // At the point held, in the text as the last frame laid it out.
                     editor.drag_to(at, cx);
+                    if step != px(0.) {
+                        editor.pending_scroll += step;
+                        cx.notify();
+                    }
                     true
                 });
                 if !scrolled.unwrap_or(false) {
@@ -2564,19 +2574,42 @@ impl Editor {
         self.autoscroll = Some((at, delta, task));
     }
 
+    /// How far one autoscroll tick scrolls: `delta`, short of the text's ends, as gpui-kit
+    /// stops at its scroll range. Nothing until the last tick is laid out, which also keeps
+    /// the selection from running ahead of the text drawn.
+    fn autoscroll_step(&self, delta: Pixels) -> Pixels {
+        if self.pending_scroll != px(0.) {
+            return px(0.);
+        }
+        if delta < px(0.) {
+            return if self.top_line == 0 { delta.max(-self.top_offset) } else { delta };
+        }
+        let last = self.rope.len_lines() - 1;
+        match self.laid_out().last() {
+            // The last paragraph's bottom stops at the view's.
+            Some(s) if s.line == last => delta.min((s.top + s.height - self.view_bottom).max(px(0.))),
+            Some(_) => delta,
+            None => px(0.),
+        }
+    }
+
     /// The selection of a drag extended to screen point `at`.
+    /// Redrawn only when it changed, so a drag held still costs no frames.
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let before = (self.sel.clone(), self.reversed);
         let at = self.index_at(at);
         match &self.drag {
-            (1, _) => self.select_to(at, cx),
+            (1, _) => self.place(at, true),
             (unit, first) => {
                 // By whole words or paragraphs, from the first one clicked.
                 let r = self.unit_at(at, *unit);
                 self.reversed = r.start < first.start;
                 self.sel = first.start.min(r.start)..first.end.max(r.end);
                 self.moved();
-                cx.notify();
             }
+        }
+        if (&self.sel, self.reversed) != (&before.0, before.1) {
+            cx.notify();
         }
     }
 
@@ -2594,31 +2627,22 @@ impl Editor {
         self.edit(at..at, &text.replace("\r\n", "\n"), false, window, cx);
     }
 
-    /// Tells the focused platform text input what changed since the last frame, as gpui-kit's
-    /// `ime_anchor` does: the text, the selection, and the caret's place on screen (it moves
-    /// with scrolling too), so the IME's candidate panel follows the caret.
+    /// Tells the IME where the caret is on screen when it moved (typing, scrolling, a moved
+    /// window), as gpui-kit's `ime_anchor` does, so the candidate panel follows the caret.
+    /// Text and selection changes are told where they happen.
     fn tell_ime(&mut self, window: &mut Window) {
         if !self.focus.is_focused(window) {
-            // Focused again, it tells everything again.
-            self.ime_told = None;
+            // Focused again, it tells again.
+            self.ime_caret = None;
             return;
         }
-        let old = self.ime_told.take();
-        let caret = self
-            .caret_point(self.cursor())
-            .map(|(p, h)| Bounds::new(p, size(px(1.), h)))
-            .or(old.as_ref().and_then(|told| told.2));
-        let now = (self.version, self.sel.clone(), caret);
-        if old.as_ref().is_none_or(|told| told.0 != now.0) {
-            window.notify_text_input_changed(&self.focus);
-        }
-        if old.as_ref().is_none_or(|told| told.1 != now.1) {
-            window.notify_text_selection_changed(&self.focus);
-        }
-        if old.as_ref().is_none_or(|told| told.2 != now.2) {
+        let caret = self.caret_point(self.cursor()).map(|(p, h)| Bounds::new(p, size(px(1.), h)));
+        if let Some(caret) = caret
+            && self.ime_caret != Some(caret)
+        {
+            self.ime_caret = Some(caret);
             window.invalidate_character_coordinates();
         }
-        self.ime_told = Some(now);
     }
 
     /// The composition stops as it is (or was cancelled): what it left is one undo step.
@@ -2627,7 +2651,7 @@ impl Editor {
             let now = self.marked.take().map_or(String::new(), |m| {
                 self.rope.byte_slice(m).to_string()
             });
-            self.history.record(start, old, now, sel_before, Intent::Atomic);
+            let _ = self.history.record(start, old, now, sel_before, Intent::Atomic);
         }
         self.marked = None;
     }
@@ -2837,7 +2861,7 @@ impl EntityInputHandler for Editor {
             // The composition committed: one undo step from before it started.
             if let Some((start, old, sel_before)) = self.compose.take() {
                 self.replace(range, text);
-                self.history.record(start, old, text.to_owned(), sel_before, Intent::Atomic);
+                let _ = self.history.record(start, old, text.to_owned(), sel_before, Intent::Atomic);
             }
             self.goal_x = None;
             window.notify_text_input_changed(&self.focus);
@@ -2893,7 +2917,7 @@ impl EntityInputHandler for Editor {
         // Not laid out (scrolled away, or edited since the last frame): the caret as last
         // drawn, as gpui-kit falls back to its last caret.
         let Some((a, h)) = self.caret_point(range.start) else {
-            return self.ime_told.as_ref().and_then(|told| told.2);
+            return self.ime_caret;
         };
         let b = self.caret_point(range.end).map_or(a, |(b, _)| b);
         let right = if a.y == b.y { a.x.max(b.x) } else { a.x };

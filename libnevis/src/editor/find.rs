@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(after, "درود a درود b درود");
 
         let mut history = History::new();
-        history.record(range.start, old, new, Selection::caret(0), Intent::Atomic);
+        let _ = history.record(range.start, old, new, Selection::caret(0), Intent::Atomic);
         let step = history.undo().unwrap();
         after.replace_range(step.start..step.start + step.new.len(), &step.old);
         assert_eq!(after, text);

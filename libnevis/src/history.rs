@@ -13,9 +13,12 @@
 //!
 //! Positions are byte offsets in the buffer; the editor applies what `undo` and `redo` return.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 /// How many steps undo keeps; the oldest go first (gpui-kit `MAX_UNDO_TRANSACTIONS`).
+// shortcut: counts steps, not bytes (1000 pastes of a 1 MB note keep 1 GB); add a byte
+// budget if large notes get pasted over often.
 pub const MAX_STEPS: usize = 1000;
 /// How many keys one step joins before the next starts a new step (gpui-kit
 /// `MAX_CHANGES_PER_TRANSACTION`).
@@ -45,6 +48,7 @@ pub struct Selection {
 
 impl Selection {
     /// A caret at `at`.
+    #[must_use]
     pub fn caret(at: usize) -> Self {
         Selection { range: at..at, reversed: false }
     }
@@ -71,7 +75,7 @@ pub struct Edit {
 #[derive(Default)]
 /// Undo and redo, and whether the text matches its file.
 pub struct History {
-    undo: Vec<Edit>,
+    undo: VecDeque<Edit>,
     redo: Vec<Edit>,
     /// The undo depth the file on disk matches; `None` when no depth does any more.
     saved: Option<usize>,
@@ -131,6 +135,7 @@ impl Edit {
 
 impl History {
     /// A history whose start matches the file on disk.
+    #[must_use]
     pub fn new() -> Self {
         History {
             saved: Some(0),
@@ -141,6 +146,7 @@ impl History {
     /// `old` at `start` became `new`, with `before` selected before it. The selection after
     /// the step is a caret after `new` until [`History::set_after`] says otherwise. Returns
     /// whether a step was recorded: an edit that changes nothing only ends the step.
+    #[must_use = "whether a step was recorded"]
     pub fn record(&mut self, start: usize, old: String, new: String, before: Selection, intent: Intent) -> bool {
         if old == new {
             self.seal();
@@ -154,16 +160,16 @@ impl History {
             && intent != Intent::Atomic
             && self
                 .undo
-                .last_mut()
+                .back_mut()
                 .is_some_and(|last| last.intent == intent && last.join(start, &old, &new));
         if !joined {
             if self.undo.len() >= MAX_STEPS {
-                self.undo.remove(0);
+                self.undo.pop_front();
                 // The saved depth moves down with the steps; at 0 it goes with the step dropped.
                 self.saved = self.saved.and_then(|depth| depth.checked_sub(1));
             }
             let after = Selection::caret(start + new.len());
-            self.undo.push(Edit { start, old, new, before, after, intent, keys: 1 });
+            self.undo.push_back(Edit { start, old, new, before, after, intent, keys: 1 });
         }
         self.sealed = intent == Intent::Atomic;
         true
@@ -171,7 +177,7 @@ impl History {
 
     /// The step just recorded leaves `after` selected, which redo puts back.
     pub fn set_after(&mut self, after: Selection) {
-        if let Some(last) = self.undo.last_mut() {
+        if let Some(last) = self.undo.back_mut() {
             last.after = after;
         }
     }
@@ -184,7 +190,7 @@ impl History {
     /// The step to take back: replace `start..start + new.len()` with `old`, then select
     /// `before`.
     pub fn undo(&mut self) -> Option<Edit> {
-        let edit = self.undo.pop()?;
+        let edit = self.undo.pop_back()?;
         self.redo.push(edit.clone());
         self.sealed = true;
         Some(edit)
@@ -194,7 +200,7 @@ impl History {
     /// `after`.
     pub fn redo(&mut self) -> Option<Edit> {
         let edit = self.redo.pop()?;
-        self.undo.push(edit.clone());
+        self.undo.push_back(edit.clone());
         self.sealed = true;
         Some(edit)
     }
@@ -217,6 +223,8 @@ impl History {
 }
 
 #[cfg(test)]
+// Most tests record steps without asking whether each was recorded.
+#[allow(unused_must_use)]
 mod tests {
     use super::*;
 
