@@ -1,0 +1,106 @@
+//! The caret's keys and the typing aids in a headless window: the goal column off screen,
+//! ↑ ↓ leaving a selection from its edge, Home / End pressed twice, and a bracket pair typed,
+//! stepped over and undone as one step.
+
+use gpui::{Action, AsyncApp, EntityInputHandler, Focusable, WindowHandle};
+
+use super::pointer_tests::with_editor;
+use super::{Backspace, Down, Editor, End, Home, Undo, Up};
+
+/// The editor focused, then `setup` run on it.
+fn set(window: WindowHandle<Editor>, cx: &mut AsyncApp, setup: impl FnOnce(&mut Editor, &mut gpui::Context<Editor>)) {
+    window
+        .update(cx, |e, window, cx| {
+            window.focus(&e.focus_handle(cx), cx);
+            setup(e, cx);
+        })
+        .unwrap();
+}
+
+/// `action` dispatched (it runs once the update ends), then the caret.
+fn press(window: WindowHandle<Editor>, action: impl Action, cx: &mut AsyncApp) -> usize {
+    window.update(cx, |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)).unwrap();
+    window.read_with(cx, |e, _| e.cursor()).unwrap()
+}
+
+/// `key` typed as the platform's input handler gets it.
+fn typed(window: WindowHandle<Editor>, key: &str, cx: &mut AsyncApp) {
+    window.update(cx, |e, window, cx| e.replace_text_in_range(None, key, window, cx)).unwrap();
+}
+
+fn text(window: WindowHandle<Editor>, cx: &mut AsyncApp) -> String {
+    window.read_with(cx, |e, _| e.text()).unwrap()
+}
+
+#[test]
+fn down_off_screen_keeps_the_column_over_a_short_line() {
+    let mut lines = vec!["x".to_owned(); 300];
+    lines[200] = "abcdefghij".into();
+    lines[201] = "ab".into();
+    lines[202] = "abcdefghij".into();
+    with_editor(lines.join("\n"), async move |window, cx| {
+        let starts = window.read_with(cx, |e, _| [200, 201, 202].map(|ix| e.line_start(ix))).unwrap();
+        // Far below what was laid out, at column 6; not drawn since.
+        set(window, cx, |e, _| e.place(starts[0] + 6, false));
+        assert_eq!(press(window, Down, cx), starts[1] + 2, "the short line's end");
+        assert_eq!(press(window, Down, cx), starts[2] + 6, "back at the column");
+        // The IME moving the caret forgets the goal.
+        window
+            .update(cx, |e, window, cx| {
+                e.set_selected_text_range(0..0, window, cx);
+                assert_eq!(e.goal, None);
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn up_and_down_leave_a_selection_from_its_edge() {
+    with_editor("xxxx\nxxxx\nxxxx".to_owned(), async move |window, cx| {
+        // From line 1 column 1 to line 2 column 2, the caret at its end: ↑ goes from its top.
+        set(window, cx, |e, cx| e.select(6, 12, cx));
+        assert_eq!(press(window, Up, cx), 1);
+        set(window, cx, |e, cx| e.select(1, 2, cx));
+        assert_eq!(press(window, Down, cx), 7);
+        window.read_with(cx, |e, _| assert!(e.sel.is_empty())).unwrap();
+    });
+}
+
+#[test]
+fn home_and_end_pressed_again_go_to_the_paragraphs_edge() {
+    // One paragraph wrapped over several rows.
+    with_editor("word ".repeat(80), async move |window, cx| {
+        set(window, cx, |e, _| e.place(202, false));
+        let row_start = press(window, Home, cx);
+        assert!((1..202).contains(&row_start), "the wrapped row's start: {row_start}");
+        assert_eq!(press(window, Home, cx), 0);
+        set(window, cx, |e, _| e.place(202, false));
+        let row_end = press(window, End, cx);
+        assert!((203..399).contains(&row_end), "the wrapped row's end: {row_end}");
+        assert_eq!(press(window, End, cx), 400);
+    });
+}
+
+#[test]
+fn a_bracket_pair_is_typed_stepped_over_and_undone_as_one_step() {
+    with_editor(String::new(), async move |window, cx| {
+        set(window, cx, |_, _| {});
+        for key in ["f", "(", "x", ")"] {
+            typed(window, key, cx);
+        }
+        assert_eq!(text(window, cx), "f(x)");
+        assert_eq!(window.read_with(cx, |e, _| e.cursor()).unwrap(), 4, "the closer was stepped over");
+        press(window, Undo, cx);
+        assert_eq!(text(window, cx), "f()", "the x undone");
+        press(window, Undo, cx);
+        assert_eq!(text(window, cx), "f", "the pair undone in one step");
+        // Backspace in an empty pair takes both halves.
+        typed(window, "[", cx);
+        press(window, Backspace, cx);
+        assert_eq!(text(window, cx), "f");
+        // Off in the options: as typed.
+        set(window, cx, |e, _| e.options = e.options.clone().with_auto_close(false));
+        typed(window, "(", cx);
+        assert_eq!(text(window, cx), "f(");
+    });
+}

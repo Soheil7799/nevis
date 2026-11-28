@@ -4,6 +4,10 @@
 //! Shift+Tab indent and unindent lines, smart Backspace and Ctrl+Backspace in the indent,
 //! Alt+↑ ↓ move lines). Each aid is one `Change`, so one undo step.
 //!
+//! From gpui-kit (`crates/base/src/input`) come the ones GTK nevis lacks: brackets and quotes
+//! typed in pairs (`auto_close`, `pair_backspace`), Enter splitting a bracket pair in code,
+//! Ctrl+Delete stopping at a line break or blanks, and Tab nesting a list item.
+//!
 //! Offsets are bytes in the rope; tab stops are 4 columns wide, a tab counting to the next one.
 
 use std::ops::Range;
@@ -165,9 +169,19 @@ pub fn enter(rope: &Rope, sel: Range<usize>, caret: usize, markdown: bool, conti
     if caret == start {
         return Change::typed(sel, "\n".into());
     }
+    let indent = leading_space(before);
+    // In code, between a bracket pair: the closer on a line of its own, the caret on an indented
+    // line between (gpui-kit `enter`, base/state.rs:2552-2600).
+    let split = !markdown
+        && PAIRS[..3].iter().any(|&(open, close)| before.ends_with(open) && after.starts_with(close));
+    if split {
+        let inner = format!("\n{indent}{}", " ".repeat(TAB));
+        let at = caret + inner.len();
+        return Change { range: caret..caret, text: format!("{inner}\n{indent}"), sel: at..at, reversed: false };
+    }
     // The indent of the line so far, and the spaces after the caret dropped.
     let skipped = leading_space(after).len();
-    Change::typed(caret..caret + skipped, format!("\n{}", leading_space(before)))
+    Change::typed(caret..caret + skipped, format!("\n{indent}"))
 }
 
 /// The lines a selection covers: its first and last, less a last one it only reaches the start of.
@@ -220,15 +234,22 @@ fn rewrite_lines(
     Some(Change { range: start..old_end, text, sel: follow(sel.start)..follow(sel.end), reversed })
 }
 
-/// Tab (`back`: Shift+Tab): the next or previous table cell in Markdown outside code; else
-/// Shift+Tab takes one indent off the lines, and Tab indents the lines of a selection that
-/// holds whole lines or more than one, or puts spaces to the next tab stop.
+/// Tab (`back`: Shift+Tab): the next or previous table cell in Markdown outside code, where Tab
+/// with the caret in a list item nests it; else Shift+Tab takes one indent off the lines, and
+/// Tab indents the lines of a selection that holds whole lines or more than one, or puts
+/// spaces to the next tab stop.
 pub fn tab(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back: bool) -> Option<Change> {
     let caret = if reversed { sel.start } else { sel.end };
     if markdown && !in_code(rope, rope.byte_to_line(caret)) {
         let how = if back { tables::Edit::Previous } else { tables::Edit::Next };
         if let Some(change) = table(rope, caret, how) {
             return Some(change);
+        }
+        // Tab with the caret in a list item nests it a level, as Shift+Tab takes it out one.
+        let ix = rope.byte_to_line(caret);
+        if !back && sel.is_empty() && lists::is_item(&line_text(rope, ix)) {
+            let indent = " ".repeat(TAB);
+            return rewrite_lines(rope, sel, reversed, (ix, ix), |line| (format!("{indent}{line}"), 0, 0, TAB));
         }
     }
     let lines = covered(rope, &sel);
@@ -264,8 +285,12 @@ pub fn tab(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back:
 }
 
 /// Backspace with only spaces before the caret, at a tab stop: back to the stop before
-/// (GtkSourceView's smart Backspace).
-pub fn backspace(rope: &Rope, caret: usize) -> Option<Change> {
+/// (GtkSourceView's smart Backspace); with `pairs` (`Options::auto_close`), in an empty pair,
+/// both its halves (`pair_backspace`).
+pub fn backspace(rope: &Rope, caret: usize, pairs: bool) -> Option<Change> {
+    if pairs && let Some(change) = pair_backspace(rope, caret) {
+        return Some(change);
+    }
     let (start, text) = line(rope, rope.byte_to_line(caret));
     let before = &text[..caret - start];
     let col = columns(before);
@@ -289,6 +314,19 @@ pub fn word_back(rope: &Rope, caret: usize) -> Option<Range<usize>> {
     }
     let before = &text[..caret - start];
     (leading_space(before).len() == before.len()).then_some(start..caret)
+}
+
+/// What Ctrl+Delete takes at the end of a line (only its line break) or before blanks (only
+/// those, to the line's end at most), as gpui-kit on Linux (`next_word_delete_end_at`,
+/// base/state.rs:2488-2512); `None` elsewhere (a word goes).
+pub fn word_forward(rope: &Rope, caret: usize) -> Option<Range<usize>> {
+    let (start, text) = line(rope, rope.byte_to_line(caret));
+    let after = &text[caret - start..];
+    if after.is_empty() {
+        return (caret < rope.len_bytes()).then(|| caret..caret + 1);
+    }
+    let blanks = leading_space(after).len();
+    (blanks > 0).then(|| caret..caret + blanks)
 }
 
 /// Alt+↑ / Alt+↓: the selection's lines (or the caret's) swap with the line above or below,
@@ -317,6 +355,79 @@ pub fn move_lines(rope: &Rope, sel: Range<usize>, down: bool) -> Option<Change> 
     let has_break = !down || rope.line(other).to_string().ends_with('\n');
     let sel = at..after + usize::from(has_break);
     Some(Change { range: start..end, text, sel, reversed: true })
+}
+
+/// Brackets and quotes typed in pairs, and what each opener closes with. The ASCII apostrophe
+/// is left out: in prose it is mostly in a word (don't), not a quote.
+const PAIRS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('«', '»')];
+
+/// Markdown's marks, which only wrap a selection: typed at a caret they often stand alone (a
+/// `*` bullet, a `snake_case` name, a code fence's backticks).
+const MARKS: &[char] = &['*', '_', '~', '`'];
+
+/// The characters before which an opener is typed in pairs, besides blanks and the line's end
+/// (gpui-kit `auto_close_before`, editor/language_config.rs:113, with Persian's `»`, `!`, `?`).
+const PAIR_BEFORE: &str = ")]}>»;:.,=!?";
+
+/// The character before `at`, if any.
+fn char_before(rope: &Rope, at: usize) -> Option<char> {
+    rope.byte_to_char(at).checked_sub(1).map(|i| rope.char(i))
+}
+
+/// Whether the character at `at` is escaped by an odd run of backslashes before it.
+fn escaped(rope: &Rope, at: usize) -> bool {
+    let at = rope.byte_to_char(at);
+    (0..at).rev().take_while(|&i| rope.char(i) == '\\').count() % 2 == 1
+}
+
+/// One character `typed` over `sel`, as gpui-kit's auto-close (`auto_close_target` and
+/// `skip_over_target`, base/state.rs:2239-2345): a selection is wrapped in an opener and its
+/// closer (in Markdown outside code, in `*`, `_`, `~` and backticks too), and stays selected;
+/// at a caret an opener gets its closer after it when a blank, a closer or the line's end
+/// follows, and a closer typed before the same closer steps over it. A quote (`"`) pairs only
+/// after no letter or digit, so it can close a word. `None`: type it as it is.
+pub fn auto_close(rope: &Rope, sel: Range<usize>, typed: &str, markdown: bool) -> Option<Change> {
+    let mut chars = typed.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let pair = PAIRS.iter().find(|&&(open, _)| open == c).map(|&(_, close)| close);
+    let at = sel.start;
+    if !sel.is_empty() {
+        let mark = markdown && MARKS.contains(&c) && !in_code(rope, rope.byte_to_line(at));
+        let close = pair.or(mark.then_some(c))?;
+        let inner = rope.byte_slice(sel.clone()).to_string();
+        let start = at + c.len_utf8();
+        let end = start + inner.len();
+        return Some(Change { range: sel, text: format!("{c}{inner}{close}"), sel: start..end, reversed: false });
+    }
+    if escaped(rope, at) {
+        return None;
+    }
+    let next = rope.get_char(rope.byte_to_char(at));
+    if next == Some(c) && PAIRS.iter().any(|&(_, close)| close == c) {
+        let after = at + c.len_utf8();
+        return Some(Change { range: at..at, text: String::new(), sel: after..after, reversed: false });
+    }
+    let close = pair?;
+    if next.is_some_and(|n| !n.is_whitespace() && !PAIR_BEFORE.contains(n)) {
+        return None;
+    }
+    if c == close && char_before(rope, at).is_some_and(|b| b.is_alphanumeric() || b == '_') {
+        return None;
+    }
+    let inside = at + c.len_utf8();
+    Some(Change { range: at..at, text: format!("{c}{close}"), sel: inside..inside, reversed: false })
+}
+
+/// Backspace between an opener and its closer: both go (gpui-kit `backspace`,
+/// base/state.rs:2360-2390).
+pub fn pair_backspace(rope: &Rope, caret: usize) -> Option<Change> {
+    let open = char_before(rope, caret)?;
+    let &(_, close) = PAIRS.iter().find(|&&(o, _)| o == open)?;
+    let start = caret - open.len_utf8();
+    (rope.get_char(rope.byte_to_char(caret)) == Some(close) && !escaped(rope, start))
+        .then(|| Change::typed(start..caret + close.len_utf8(), String::new()))
 }
 
 /// Ctrl+K: the selected words become a link's text with the caret where its address goes; a
@@ -401,6 +512,17 @@ mod tests {
     }
 
     #[test]
+    fn enter_splits_a_bracket_pair_in_code_only() {
+        assert_eq!(enter_in("  f(^)", false, true), "  f(\n      ^\n  )");
+        assert_eq!(enter_in("[^]", false, true), "[\n    ^\n]");
+        assert_eq!(enter_in("```\nx = [^]\n```", true, true), "```\nx = [\n    ^\n]\n```");
+        // In prose: the indent only.
+        assert_eq!(enter_in("see (^)", true, true), "see (\n^)");
+        // A quote pair is not split.
+        assert_eq!(enter_in("s = \"^\"", false, true), "s = \"\n^\"");
+    }
+
+    #[test]
     fn code_blocks_and_front_matter_are_found() {
         let rope = Rope::from_str("---\ntitle: x\n---\ntext\n~~~~\ncode\n~~~\nstill\n~~~~\nout");
         let code: Vec<bool> = (0..rope.len_lines()).map(|ix| in_code(&rope, ix)).collect();
@@ -467,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn tab_nests_a_list_item_in_markdown() {
+        let nest = |text: &str, markdown: bool| {
+            let (rope, sel) = at(text);
+            after(&rope, tab(&rope, sel, false, markdown, false).unwrap())
+        };
+        assert_eq!(nest("- a\n- b^", true), "- a\n    - b^");
+        assert_eq!(nest("1. one\n2. ^", true), "1. one\n    2. ^");
+        assert_eq!(nest("  - [ ] t^ask", true), "      - [ ] t^ask");
+        // Not in a code file, a code block or a quote, and not for plain text: spaces.
+        assert_eq!(nest("- b^", false), "- b ^");
+        assert_eq!(nest("```\n- b^\n```", true), "```\n- b ^\n```");
+        assert_eq!(nest("> - b^", true), "> - b   ^");
+        assert_eq!(nest("text^", true), "text    ^");
+    }
+
+    #[test]
     fn shift_tab_takes_one_indent_off() {
         assert_eq!(tab_at("      a^", true), "  a^");
         assert_eq!(tab_at("\t\ta^", true), "\ta^");
@@ -479,7 +617,7 @@ mod tests {
     fn backspace_in_the_indent_goes_back_a_stop() {
         let back = |text: &str| {
             let (rope, sel) = at(text);
-            backspace(&rope, sel.end).map(|change| after(&rope, change))
+            backspace(&rope, sel.end, true).map(|change| after(&rope, change))
         };
         assert_eq!(back("        ^x").as_deref(), Some("    ^x"));
         assert_eq!(back("    ^").as_deref(), Some("^"));
@@ -497,6 +635,76 @@ mod tests {
         assert_eq!(word_back(&rope, 5), Some(3..5));
         assert_eq!(word_back(&rope, 9), None);
         assert_eq!(word_back(&rope, 0), None);
+    }
+
+    #[test]
+    fn ctrl_delete_at_a_line_end_or_before_blanks() {
+        let rope = Rope::from_str("ab  cd\nef");
+        assert_eq!(word_forward(&rope, 2), Some(2..4));
+        assert_eq!(word_forward(&rope, 6), Some(6..7));
+        assert_eq!(word_forward(&rope, 0), None);
+        assert_eq!(word_forward(&rope, rope.len_bytes()), None);
+    }
+
+    fn typed(text: &str, key: &str, markdown: bool) -> String {
+        let (rope, sel) = at(text);
+        auto_close(&rope, sel, key, markdown).map_or_else(|| "as typed".to_owned(), |change| after(&rope, change))
+    }
+
+    #[test]
+    fn brackets_and_quotes_close_before_blanks_and_closers() {
+        assert_eq!(typed("f^", "(", false), "f(^)");
+        assert_eq!(typed("a ^ b", "[", true), "a [^] b");
+        assert_eq!(typed("(^)", "{", true), "({^})");
+        assert_eq!(typed("گفت ^", "«", true), "گفت «^»");
+        assert_eq!(typed("say ^.", "\"", true), "say \"^\".");
+        // Before a word, after a backslash, or more than one character: as typed.
+        assert_eq!(typed("^word", "(", true), "as typed");
+        assert_eq!(typed("\\^", "(", true), "as typed");
+        assert_eq!(typed("^", "()", true), "as typed");
+        // A quote right after a letter closes it; apostrophes and Markdown marks never pair.
+        assert_eq!(typed("word^", "\"", true), "as typed");
+        assert_eq!(typed("سلام^", "\"", true), "as typed");
+        assert_eq!(typed("don^", "'", true), "as typed");
+        assert_eq!(typed("^", "*", true), "as typed");
+        assert_eq!(typed("^", "`", true), "as typed");
+    }
+
+    #[test]
+    fn a_closer_typed_before_the_same_closer_steps_over_it() {
+        assert_eq!(typed("f(x^)", ")", false), "f(x)^");
+        assert_eq!(typed("\"hi^\"", "\"", true), "\"hi\"^");
+        assert_eq!(typed("«سلام^»", "»", true), "«سلام»^");
+        assert_eq!(typed("x^]", ")", true), "as typed");
+    }
+
+    #[test]
+    fn a_selection_is_wrapped_and_stays_selected() {
+        assert_eq!(typed("a {word} b", "(", false), "a ({word}) b");
+        assert_eq!(typed("{word}", "\"", false), "\"{word}\"");
+        // `*` twice: bold.
+        let once = typed("{word}", "*", true);
+        assert_eq!(once, "*{word}*");
+        assert_eq!(typed(&once, "*", true), "**{word}**");
+        assert_eq!(typed("{x}", "`", true), "`{x}`");
+        // Markdown marks only in Markdown prose; other keys replace the selection.
+        assert_eq!(typed("{x}", "*", false), "as typed");
+        assert_eq!(typed("```\n{x}\n```", "_", true), "as typed");
+        assert_eq!(typed("{x}", "a", true), "as typed");
+    }
+
+    #[test]
+    fn backspace_in_an_empty_pair_takes_both_halves() {
+        let back = |text: &str, pairs: bool| {
+            let (rope, sel) = at(text);
+            backspace(&rope, sel.end, pairs).map(|change| after(&rope, change))
+        };
+        assert_eq!(back("f(^)", true).as_deref(), Some("f^"));
+        assert_eq!(back("«^»", true).as_deref(), Some("^"));
+        assert_eq!(back("\"^\"", true).as_deref(), Some("^"));
+        assert_eq!(back("f(^)", false), None);
+        assert_eq!(back("(^]", true), None);
+        assert_eq!(back("\\(^)", true), None);
     }
 
     #[test]

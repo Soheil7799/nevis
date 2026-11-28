@@ -14,7 +14,7 @@ use super::Editor;
 use crate::{Options, Style};
 
 /// Opens `text` in an 800×600 headless window, drawn once, and runs `test` on it.
-fn with_editor(text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
+pub(super) fn with_editor(text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
     gpui_platform::headless().run(move |cx| {
         let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(600.)) };
@@ -31,7 +31,7 @@ fn with_editor(text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut A
     });
 }
 
-fn draw(window: WindowHandle<Editor>, cx: &mut AsyncApp) {
+pub(super) fn draw(window: WindowHandle<Editor>, cx: &mut AsyncApp) {
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
 }
 
