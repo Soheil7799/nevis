@@ -246,9 +246,10 @@ pub fn bind_default_keys(cx: &mut App, context: &str) -> Result<(), KeysError> {
     Ok(())
 }
 
-/// `bindings` as people type them ("Ctrl+W", alternatives apart by spaces as
-/// `aria-keyshortcuts` wants them, the strongest first), for a tooltip or a menu; `fallback`
-/// when there are none, as before the first frame with them bound has been drawn.
+/// `bindings` as people type them ("Ctrl+W"; a chord's keystrokes apart by commas,
+/// "Ctrl+K, Ctrl+W"; alternatives apart by spaces, the strongest first), for a tooltip or a
+/// menu; `fallback` when there are none, as before the first frame with them bound has been
+/// drawn. [`shortcut_aria`] gives the same keys for `aria-keyshortcuts`.
 ///
 /// `bindings` as `Window::bindings_for_action_in` or `bindings_for_action_in_context` give
 /// them, the strongest last: the keys shown follow what the host bound, not what libnevis
@@ -257,22 +258,34 @@ pub fn shortcut_text(bindings: &[KeyBinding], fallback: &str) -> SharedString {
     if bindings.is_empty() {
         return SharedString::new(fallback);
     }
-    let typed = |binding: &KeyBinding| -> String {
-        let strokes = binding.keystrokes().iter().map(|stroke| {
-            let m = stroke.modifiers();
-            let mut out = String::new();
-            for (on, name) in [(m.control, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+"), (m.platform, "Super+")] {
-                if on {
-                    out += name;
-                }
-            }
-            let mut key = stroke.key().chars();
-            out.extend(key.next().into_iter().flat_map(char::to_uppercase));
-            out + key.as_str()
-        });
-        strokes.collect::<Vec<_>>().join(" ")
-    };
     bindings.iter().rev().map(typed).collect::<Vec<_>>().join(" ").into()
+}
+
+/// As [`shortcut_text`], for `aria-keyshortcuts`: alternatives apart by spaces, chords left
+/// out (the attribute has no way to write one), empty when only chords are bound.
+pub fn shortcut_aria(bindings: &[KeyBinding], fallback: &str) -> SharedString {
+    if bindings.is_empty() {
+        return SharedString::new(fallback);
+    }
+    let single = bindings.iter().rev().filter(|binding| binding.keystrokes().len() == 1);
+    single.map(typed).collect::<Vec<_>>().join(" ").into()
+}
+
+/// One binding as typed: "Ctrl+Shift+W", a chord "Ctrl+K, Ctrl+W".
+fn typed(binding: &KeyBinding) -> String {
+    let strokes = binding.keystrokes().iter().map(|stroke| {
+        let m = stroke.modifiers();
+        let mut out = String::new();
+        for (on, name) in [(m.control, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+"), (m.platform, "Super+")] {
+            if on {
+                out += name;
+            }
+        }
+        let mut key = stroke.key().chars();
+        out.extend(key.next().into_iter().flat_map(char::to_uppercase));
+        out + key.as_str()
+    });
+    strokes.collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -288,6 +301,18 @@ mod tests {
         ];
         assert_eq!(shortcut_text(&bound, "x"), "Ctrl+, Ctrl+Shift+W F3");
         assert_eq!(shortcut_text(&[], "Ctrl+W"), "Ctrl+W");
+    }
+
+    #[test]
+    fn a_chord_reads_apart_from_the_alternatives_and_stays_out_of_aria() {
+        let bound = [
+            KeyBinding::new("f3", crate::input::InputCopy, None),
+            KeyBinding::new("ctrl-k ctrl-w", crate::input::InputCopy, None),
+        ];
+        assert_eq!(shortcut_text(&bound, "x"), "Ctrl+K, Ctrl+W F3");
+        assert_eq!(shortcut_aria(&bound, "x"), "F3");
+        assert_eq!(shortcut_aria(&bound[1..], "x"), "");
+        assert_eq!(shortcut_aria(&[], "Ctrl+W"), "Ctrl+W");
     }
 
     #[test]

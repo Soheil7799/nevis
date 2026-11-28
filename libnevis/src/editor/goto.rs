@@ -78,6 +78,8 @@ pub struct GoTo {
     /// it opened, for Escape.
     before: Option<Before>,
     pub(super) invalid: bool,
+    /// The input's emptying on opening is yet to be heard.
+    opening: bool,
     _typed: Subscription,
     _left: Subscription,
 }
@@ -103,7 +105,7 @@ impl GoTo {
                 editor.leave_go_to(cx);
             }
         });
-        GoTo { input, before: None, invalid: false, _typed: typed, _left: left }
+        GoTo { input, before: None, invalid: false, opening: false, _typed: typed, _left: left }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -132,7 +134,9 @@ impl Editor {
         // Lines are the source's, as Find's matches.
         self.set_reading(false, cx);
         let placeholder = placeholder(self.caret_place().0, self.rope.len_lines());
-        // Emptied before `before` is set: the `Changed` this may emit restores nothing.
+        // The `Changed` this emits (when text was left from the last opening) arrives after this
+        // update, `before` set by then: `opening` has `follow_go_to` skip it.
+        self.go_to.opening = !input.read(cx).text().is_empty();
         input.update(cx, |input, cx| {
             input.set_text("", cx);
             input.set_placeholder(placeholder, cx);
@@ -156,6 +160,10 @@ impl Editor {
 
     /// The caret to what is typed, or back where it was while the field is empty.
     fn follow_go_to(&mut self, cx: &mut Context<Self>) {
+        // The opening's own emptying: restoring would undo what was set since.
+        if std::mem::take(&mut self.go_to.opening) {
+            return;
+        }
         let target = self.go_to_target(cx);
         match target {
             Ok(Some((line, column))) => self.go_to_centred(line, column, cx),
@@ -224,7 +232,8 @@ impl Editor {
         self.go_to.input.update(cx, |input, cx| input.set_style(style, cx));
     }
 
-    /// The note with the go-to-line bar above it, when open, and the key that opens it.
+    /// The note with the go-to-line bar above it, when open (`with_find_bar` hears the key
+    /// that opens it).
     pub(super) fn with_go_to_bar(&self, note: impl IntoElement, cx: &mut Context<Self>) -> gpui::Div {
         let go = &self.go_to;
         let bar = go.is_open().then(|| {
@@ -258,7 +267,6 @@ impl Editor {
             .size_full()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|e, _: &GoToLine, w, cx| e.show_go_to(w, cx)))
             .children(bar)
             .child(div().flex_1().min_h_0().child(note))
     }

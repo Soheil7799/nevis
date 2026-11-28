@@ -28,7 +28,7 @@ libnevis::bind_default_keys(cx, "Editor")?;      // optional
   Each editor must carry the same context: `Options::default().with_key_context(context)`
   (`keys::DEFAULT_CONTEXT`, `"Editor"`, unless set). It returns `KeysError::InvalidContext`
   for a context that is not one identifier.
-- Inside the editor's context are `Text`, `FindBar` (with `Replacement`), `SpellMenu`,
+- Inside the editor's context are `Text`, `FindBar` (with `Replacement`), `GoToBar`, `SpellMenu`,
   `Complete` and `Input`. A host binding its own keys targets them as `"<context> > Text"`.
   `Input` (any `input::Input`, the find bar's or the host's own) is bound under `"Input"`
   alone, so it works outside the editor too.

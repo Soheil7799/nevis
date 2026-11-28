@@ -282,3 +282,24 @@ fn keyboard_focus_shows_the_tooltip_and_a_click_does_not() {
     let seen: Vec<Option<&str>> = seen.iter().map(|s| s.as_deref()).collect();
     assert_eq!(seen, [Some("Gamma"), None, None]);
 }
+
+#[test]
+fn an_element_removed_while_its_tooltip_waits_shows_none() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let log = seen.clone();
+    with_probe(async move |window, cx| {
+        point_at(window, 140., 115., cx);
+        wait(window, 50, cx).await;
+        window
+            .update(cx, |probe, _, cx| {
+                probe.show_a = false;
+                cx.notify();
+            })
+            .unwrap();
+        draw(window, cx);
+        // The show delay runs out with "a" gone.
+        wait(window, 250, cx).await;
+        *log.borrow_mut() = Some(shown(window, cx));
+    });
+    assert_eq!(*seen.borrow(), Some(None));
+}

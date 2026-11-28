@@ -317,3 +317,49 @@ fn leaving_go_to_line_closes_it_where_the_caret_is() {
         assert_eq!(window.read_with(cx, |e, _| e.cursor()).unwrap(), there);
     });
 }
+
+#[test]
+fn ctrl_i_in_the_find_field_opens_go_to_line() {
+    with_editor(numbered(), async move |window, cx| {
+        cx.update(|cx| crate::bind_default_keys(cx, crate::keys::DEFAULT_CONTEXT).unwrap());
+        window
+            .update(cx, |e, window, cx| {
+                window.focus(&e.focus_handle(cx), cx);
+                window.dispatch_action(Box::new(super::find::Find), cx);
+            })
+            .unwrap();
+        draw(window, cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-i").unwrap(), cx);
+        })
+        .unwrap();
+        window
+            .update(cx, |e, w, cx| {
+                assert!(e.go_to.is_open(), "open");
+                assert!(e.go_to.input.focus_handle(cx).is_focused(w), "and focused");
+            })
+            .unwrap();
+    });
+}
+
+/// Opened again (text left from the last time): emptying the input restores nothing, so a
+/// caret placed in the same update stays.
+#[test]
+fn reopening_go_to_line_undoes_nothing_set_while_opening() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "150", cx);
+        window.update(cx, |_, w, cx| w.dispatch_action(Box::new(super::goto::ConfirmGoToLine), cx)).unwrap();
+        draw(window, cx);
+        window
+            .update(cx, |e, window, cx| {
+                e.show_go_to(window, cx);
+                e.place(e.line_start(10), false);
+            })
+            .unwrap();
+        draw(window, cx);
+        window.read_with(cx, |e, _| assert_eq!(e.cursor(), e.line_start(10))).unwrap();
+        // The next typing is followed again.
+        window.update(cx, |e, _, cx| e.go_to.input.update(cx, |f, cx| f.set_text("20", cx))).unwrap();
+        window.read_with(cx, |e, _| assert_eq!(e.cursor(), e.line_start(19))).unwrap();
+    });
+}

@@ -754,7 +754,8 @@ impl Tabs {
         let mut context = gpui::KeyContext::default();
         context.add("Tabs");
         let keys = |action: &dyn gpui::Action, fallback: &str| {
-            libnevis::keys::shortcut_text(&window.bindings_for_action_in_context(action, context.clone()), fallback)
+            let bound = window.bindings_for_action_in_context(action, context.clone());
+            (libnevis::keys::shortcut_text(&bound, fallback), libnevis::keys::shortcut_aria(&bound, fallback))
         };
         let (close_keys, new_keys) = (keys(&CloseTab, "Ctrl+W"), keys(&NewTab, "Ctrl+T"));
         let settings_keys = keys(&crate::prefs::OpenSettings, "Ctrl+,");
@@ -883,7 +884,12 @@ impl Tabs {
                         .id(("close", id.as_u64()))
                         .role(Role::Button)
                         .aria_label("Close tab")
-                        .with_tooltip(&self.tooltips, Tooltip::new("Close tab").keys(close_keys.clone()))
+                        // Ctrl+W closes the front tab only, so only its button names it.
+                        .with_tooltip(&self.tooltips, match front {
+                            true => Tooltip::new("Close tab").keys(close_keys.0.clone()),
+                            false => Tooltip::new("Close tab"),
+                        })
+                        .when(front, |d| d.aria_keyshortcuts(close_keys.1.clone()))
                         .min_w(px(10.))
                         .px(px(6.))
                         .my(px(4.))
@@ -908,7 +914,9 @@ impl Tabs {
             .id("new-tab")
             .role(Role::Button)
             .aria_label("New tab")
-            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys(new_keys))
+            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys(new_keys.0))
+            // After the tooltip's, which reads its text: chords left out.
+            .aria_keyshortcuts(new_keys.1)
             .flex_none()
             .my(px(2.))
             .ml(px(2.))
@@ -953,12 +961,13 @@ use crate::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
-fn gear(tooltips: &Entity<TooltipLayer>, keys: gpui::SharedString, muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
+fn gear(tooltips: &Entity<TooltipLayer>, (keys, aria): (gpui::SharedString, gpui::SharedString), muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
     div()
         .id("settings")
         .role(Role::Button)
         .aria_label("Settings")
         .with_tooltip(tooltips, Tooltip::new("Settings").keys(keys))
+        .aria_keyshortcuts(aria)
         .cursor_pointer()
         .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))
         .flex_none()

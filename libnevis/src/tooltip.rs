@@ -282,6 +282,9 @@ impl TooltipLayer {
 
 impl Render for TooltipLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Each frame starts unseen: the bounds of a frame the current element was last drawn in
+        // would place a tooltip that shows later at an element gone since.
+        self.seen.take();
         let layer = div().absolute().top_0().left_0();
         let (Some(_), Some((text, keys))) = (self.machine.shown(), self.tip.clone()) else {
             return layer;

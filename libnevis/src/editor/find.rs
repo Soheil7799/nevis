@@ -472,7 +472,7 @@ impl Editor {
         }
     }
 
-    /// The note with its find bar, and the keys for both.
+    /// The note with its find bar, and the keys for both and for Go to Line.
     pub(super) fn with_find_bar(&self, note: impl IntoElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let bar = if self.find.open { Some(self.find_bar(window, cx)) } else { None };
         div()
@@ -484,6 +484,8 @@ impl Editor {
             .on_action(cx.listener(|e, _: &Replace, w, cx| e.show_find(true, w, cx)))
             .on_action(cx.listener(|e, _: &FindNext, w, cx| e.go(true, w, cx)))
             .on_action(cx.listener(|e, _: &FindPrevious, w, cx| e.go(false, w, cx)))
+            // Here, around the find bar too: Ctrl+I works from its fields.
+            .on_action(cx.listener(|e, _: &super::goto::GoToLine, w, cx| e.show_go_to(w, cx)))
             .children(bar)
             .child(div().flex_1().min_h_0().child(note))
     }
@@ -496,20 +498,25 @@ impl Editor {
         let tooltips = &self.find.tooltips;
         // The keys bound where the field would get them, as hard-coded until a frame has drawn.
         let (query, with) = (self.find.query.focus_handle(cx), self.find.with.focus_handle(cx));
+        let keymap = cx.key_bindings();
         let shortcut = |action: &dyn gpui::Action, field: &gpui::FocusHandle, fallback: &str| {
-            Some(crate::keys::shortcut_text(&window.bindings_for_action_in(action, field), fallback))
+            let mut bound = window.bindings_for_action_in(action, field);
+            bound.extend(handed_on(&keymap.borrow(), action, &bound));
+            let keys = |text: fn(&[gpui::KeyBinding], &str) -> SharedString| text(&bound, fallback);
+            Some((keys(crate::keys::shortcut_text), keys(crate::keys::shortcut_aria)))
         };
-        let button = |id: &'static str, label: &'static str, name: &'static str, keys: Option<SharedString>| {
+        let button = |id: &'static str, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>| {
             let tooltip = match &keys {
-                Some(keys) => Tooltip::new(name).keys(keys.clone()),
+                Some((text, _)) => Tooltip::new(name).keys(text.clone()),
                 None => Tooltip::new(name),
             };
             div()
                 .id(id)
                 .role(gpui::Role::Button)
                 .aria_label(name)
-                .when_some(keys, |b, keys| b.aria_keyshortcuts(keys))
                 .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip(layer, tooltip))
+                // After the tooltip's, which reads its text: chords left out.
+                .when_some(keys, |b, (_, aria)| b.aria_keyshortcuts(aria))
                 .px_2()
                 .py_1()
                 .rounded_md()
@@ -518,7 +525,7 @@ impl Editor {
                 .hover(|s| s.bg(hsla(c.surface)))
                 .child(label)
         };
-        let toggle = |id: &'static str, label: &'static str, name: &'static str, keys: Option<SharedString>, on: bool| {
+        let toggle = |id: &'static str, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>, on: bool| {
             button(id, label, name, keys)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .when(on, |b| b.bg(hsla(c.selection)))
@@ -578,6 +585,19 @@ impl Editor {
             .child(find_row)
             .children(replace_row)
     }
+}
+
+/// The keymap's Enter and Shift+Enter for `action` not in `bound`: a one-line `Input` binds
+/// them itself, which hides the bar's from `bindings_for_action_in`, but hands them on.
+// shortcut: takes the binding in any context, not only the bar's; check the predicate against
+// the bar's context stack if a host ever binds Enter to these actions elsewhere.
+fn handed_on(keymap: &gpui::Keymap, action: &dyn gpui::Action, bound: &[gpui::KeyBinding]) -> Vec<gpui::KeyBinding> {
+    let enter = |binding: &&gpui::KeyBinding| match binding.keystrokes() {
+        [stroke] => stroke.key() == "enter" && (!stroke.modifiers().modified() || *stroke.modifiers() == gpui::Modifiers::shift()),
+        _ => false,
+    };
+    let fresh = |binding: &&gpui::KeyBinding| !bound.iter().any(|b| b.keystrokes() == binding.keystrokes());
+    keymap.bindings_for_action(action).filter(enter).filter(fresh).cloned().collect()
 }
 
 #[cfg(test)]
@@ -708,6 +728,23 @@ mod tests {
         after.replace_range(step.start..step.start + step.new.len(), &step.old);
         assert_eq!(after, text);
         assert!(history.undo().is_none());
+    }
+
+    #[test]
+    fn the_enter_keys_the_field_hands_on_are_named() {
+        let keymap = gpui::Keymap::new(vec![
+            gpui::KeyBinding::new("f3", FindNext, None),
+            gpui::KeyBinding::new("enter", FindNext, Some("FindBar")),
+            gpui::KeyBinding::new("ctrl-enter", FindNext, None),
+            gpui::KeyBinding::new("shift-enter", FindPrevious, Some("FindBar")),
+        ]);
+        let f3 = [gpui::KeyBinding::new("f3", FindNext, None)];
+        let typed = |found: Vec<gpui::KeyBinding>| crate::keys::shortcut_text(&found, "");
+        assert_eq!(typed(handed_on(&keymap, &FindNext, &f3)), "Enter");
+        assert_eq!(typed(handed_on(&keymap, &FindPrevious, &[])), "Shift+Enter");
+        // Not twice when the field's own bindings list it.
+        let both = [f3[0].clone(), gpui::KeyBinding::new("enter", FindNext, None)];
+        assert!(handed_on(&keymap, &FindNext, &both).is_empty());
     }
 
     #[test]

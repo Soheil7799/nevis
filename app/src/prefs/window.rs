@@ -140,7 +140,10 @@ impl SettingsWindow {
         match what {
             Picking::Color => {
                 let now = self.appearance.text_color.unwrap_or(cx.global::<Theme>().palette.foreground);
-                self.hex.update(cx, |f, cx| f.set_text(&now.to_hex(), cx));
+                self.hex.update(cx, |f, cx| {
+                    f.set_text(&now.to_hex(), cx);
+                    f.select_all(cx);
+                });
                 window.focus(&self.hex.focus_handle(cx), cx);
             }
             Picking::Font(code) => {
