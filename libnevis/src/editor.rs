@@ -44,7 +44,7 @@ use crate::markdown::{self, Styling, View};
 use crate::syntax::Highlights;
 use crate::theme::{self, hsla};
 use crate::Options;
-use crate::{aids, bidi, fonts, gutter, words};
+use crate::{aids, bidi, fonts, gutter, motion, words};
 use nevis_core::color::Rgb;
 use nevis_core::links;
 use nevis_core::style::{self, Block, Kind, Mark};
@@ -54,6 +54,8 @@ mod attach;
 mod autoscroll;
 #[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod motion_tests;
 mod complete;
 mod find;
 mod reading;
@@ -72,7 +74,8 @@ actions!(
         Delete,
         /// Deletes from the caret to the start of the word before it.
         DeleteWordBack,
-        /// Deletes from the caret to the end of the word after it.
+        /// Deletes from the caret to the end of the word after it, or only the line break or
+        /// the blanks there.
         DeleteWordForward,
         /// One character left on screen.
         Left,
@@ -132,7 +135,8 @@ actions!(
         Enter,
         /// A line break only: no list continued, no indent.
         Newline,
-        /// The next table cell, or spaces to the next tab stop, or the selected lines indented.
+        /// The next table cell, a list item nested, spaces to the next tab stop, or the selected
+        /// lines indented.
         Tab,
         /// The previous table cell, or one indent off the lines.
         Outdent,
@@ -349,8 +353,8 @@ pub struct Editor {
     /// before it, so the committed text is one undo step.
     compose: Option<(usize, String, Selection)>,
     history: History,
-    /// The x that ↑ ↓ and Page Up/Down keep, until another move.
-    goal_x: Option<Pixels>,
+    /// Where ↑ ↓ and Page Up/Down aim, until another move or an edit.
+    goal: Option<motion::Goal>,
     keep_goal: bool,
     /// The paragraph at the top of the view and how far it is scrolled up past the top.
     top_line: usize,
@@ -472,7 +476,7 @@ impl Editor {
             marked: None,
             compose: None,
             history: History::new(),
-            goal_x: None,
+            goal: None,
             keep_goal: false,
             top_line: 0,
             top_offset: px(0.),
@@ -596,8 +600,7 @@ impl Editor {
     pub fn select(&mut self, anchor: usize, caret: usize, cx: &mut Context<Self>) {
         self.sel = self.snap(anchor.min(caret))..self.snap(anchor.max(caret));
         self.reversed = caret < anchor;
-        self.history.seal();
-        self.reveal = true;
+        self.moved();
         cx.notify();
     }
 
@@ -711,6 +714,7 @@ impl Editor {
         self.sel = at..at;
         self.reversed = false;
         self.marked = None;
+        self.goal = None;
         self.reveal = true;
     }
 
@@ -748,7 +752,7 @@ impl Editor {
     fn moved(&mut self) {
         self.history.seal();
         if !std::mem::take(&mut self.keep_goal) {
-            self.goal_x = None;
+            self.goal = None;
         }
         self.reveal = true;
     }
@@ -809,23 +813,39 @@ impl Editor {
         }
     }
 
-    /// The offset one visual row up (`-1`) or down (`1`) from the caret, at the goal x.
-    fn vertical(&mut self, dir: i32) -> usize {
-        let caret = self.cursor();
+    /// The offset one visual row up (`-1`) or down (`1`) from the caret, at the goal. Without
+    /// `select`, a selection is left from its top or bottom edge with a new goal (gpui-kit
+    /// `move_vertical`); off screen, the goal's column is kept (gpui-kit `vertical_target`).
+    fn vertical(&mut self, dir: i32, select: bool) -> usize {
+        let from = match (select || self.sel.is_empty(), dir < 0) {
+            (true, _) => self.cursor(),
+            (false, true) => self.sel.start,
+            (false, false) => self.sel.end,
+        };
+        if !select && !self.sel.is_empty() {
+            self.goal = None;
+        }
         self.keep_goal = true;
-        let Some((at, line_height)) = self.caret_point(caret) else {
-            // The caret is scrolled out of view: move by paragraph.
-            let ix = self.rope.byte_to_line(caret);
+        let Some((at, line_height)) = self.caret_point(from) else {
+            let column = motion::column(&self.rope, from);
+            let column = self.goal.get_or_insert(motion::Goal { x: None, column }).column;
+            let ix = self.rope.byte_to_line(from);
             let target = (ix as i64 + dir as i64).clamp(0, self.rope.len_lines() as i64 - 1);
-            return self.line_start(target as usize);
+            return motion::at_column(&self.rope, target as usize, column);
         };
         let y = if dir < 0 {
             at.y - px(1.)
         } else {
             at.y + line_height + px(1.)
         };
-        let x = *self.goal_x.get_or_insert(at.x);
-        self.index_at(point(x, y)).unwrap_or(self.cursor())
+        let x = self.goal_x(from, at.x);
+        self.index_at(point(x, y)).unwrap_or(from)
+    }
+
+    /// The goal's x, taken from the caret at `from` (drawn at `x`) when no move set it.
+    fn goal_x(&mut self, from: usize, x: Pixels) -> Pixels {
+        let column = motion::column(&self.rope, from);
+        *self.goal.get_or_insert(motion::Goal { x: None, column }).x.get_or_insert(x)
     }
 
     /// The caret's top-left corner on screen and its row's height, when it is laid out.
@@ -2151,7 +2171,7 @@ impl Editor {
         if self.read_scroll(-1., cx) {
             return;
         }
-        let to = self.vertical(-1);
+        let to = self.vertical(-1, false);
         self.move_to(to, cx);
     }
 
@@ -2159,17 +2179,17 @@ impl Editor {
         if self.read_scroll(1., cx) {
             return;
         }
-        let to = self.vertical(1);
+        let to = self.vertical(1, false);
         self.move_to(to, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.vertical(-1);
+        let to = self.vertical(-1, true);
         self.move_or_select(to, true, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.vertical(1);
+        let to = self.vertical(1, true);
         self.move_or_select(to, true, cx);
     }
 
@@ -2221,7 +2241,8 @@ impl Editor {
     }
 
     /// Home / End: the start or end of the caret's wrapped row (on a wrapped row, the end is
-    /// before the space it wraps at).
+    /// before the space it wraps at); pressed again there, of its paragraph (gpui-kit
+    /// `start_of_line_at`, `end_of_line_at`).
     fn row_edge(&mut self, end: bool, select: bool, cx: &mut Context<Self>) {
         let caret = self.cursor();
         let ix = self.rope.byte_to_line(caret);
@@ -2237,10 +2258,13 @@ impl Editor {
                 };
                 s.start + s.view.to_source(if end { b } else { a }).min(s.len)
             }
-            None => {
-                let (a, b) = self.line_bounds(caret);
-                if end { b } else { a }
-            }
+            None => caret,
+        };
+        let to = if to == caret {
+            let (a, b) = self.line_bounds(caret);
+            if end { b } else { a }
+        } else {
+            to
         };
         self.move_or_select(to, select, cx);
     }
@@ -2260,7 +2284,7 @@ impl Editor {
         }
         match self.caret_point(self.cursor()) {
             Some((at, h)) => {
-                let x = *self.goal_x.get_or_insert(at.x);
+                let x = self.goal_x(self.cursor(), at.x);
                 self.page_caret = Some((point(x, at.y + h / 2.), select, down));
             }
             None => self.reveal = true,
@@ -2273,6 +2297,7 @@ impl Editor {
         self.sel = 0..self.rope.len_bytes();
         self.reversed = false;
         self.history.seal();
+        self.goal = None;
         self.own_primary(cx);
         cx.notify();
     }
@@ -2280,7 +2305,7 @@ impl Editor {
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.sel.is_empty() {
             let at = self.cursor();
-            if let Some(change) = aids::backspace(&self.rope, at) {
+            if let Some(change) = aids::backspace(&self.rope, at, self.options.auto_close()) {
                 return self.aid(change, window, cx);
             }
             let prev = self.prev_boundary(at);
@@ -2312,9 +2337,9 @@ impl Editor {
         let range = if self.sel.is_empty() {
             let at = self.cursor();
             let to = self.word_from(at, forward);
-            // Backward from a line's start or its indent: only the line break or the indent.
-            let indent = (!forward).then(|| aids::word_back(&self.rope, at)).flatten();
-            indent.unwrap_or(at.min(to)..at.max(to))
+            // From a line's edge, its indent or blanks: only the line break or those spaces.
+            let edge = if forward { aids::word_forward(&self.rope, at) } else { aids::word_back(&self.rope, at) };
+            edge.unwrap_or(at.min(to)..at.max(to))
         } else {
             self.sel.clone()
         };
@@ -2335,9 +2360,17 @@ impl Editor {
         if recorded {
             self.history.set_after(self.selection());
         }
-        self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
+    }
+
+    /// An aid of a key typed: one undo step, or a caret move when it changes no text (a closer
+    /// typed over).
+    fn type_aid(&mut self, change: aids::Change, window: &mut Window, cx: &mut Context<Self>) {
+        if change.range.is_empty() && change.text.is_empty() {
+            return self.move_to(change.sel.start, cx);
+        }
+        self.aid(change, window, cx);
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -2479,7 +2512,6 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> bool {
         let recorded = self.apply(range, text, single);
-        self.goal_x = None;
         window.notify_text_input_changed(&self.focus);
         cx.notify();
         recorded
@@ -2863,8 +2895,8 @@ impl EntityInputHandler for Editor {
     ) {
         self.sel = self.range_from_utf16(&range_utf16);
         self.reversed = false;
-        // A caret the IME moved ends the undo step, as a caret moved by a key does.
-        self.history.seal();
+        // A caret the IME moved ends the undo step and forgets the goal, as a key's move does.
+        self.moved();
         cx.notify();
     }
 
@@ -2898,12 +2930,18 @@ impl EntityInputHandler for Editor {
                 self.replace(range, text);
                 let _ = self.history.record(start, old, text.to_owned(), sel_before, Intent::Atomic);
             }
-            self.goal_x = None;
             window.notify_text_input_changed(&self.focus);
             cx.notify();
             return;
         }
         self.end_composition();
+        if range == self.sel
+            && !self.reading.on
+            && self.options.auto_close()
+            && let Some(change) = aids::auto_close(&self.rope, range.clone(), text, self.markdown)
+        {
+            return self.type_aid(change, window, cx);
+        }
         // A key typed (one character) may join the typing before it.
         let single = text.chars().count() == 1;
         self.edit(range, text, single, window, cx);

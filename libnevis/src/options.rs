@@ -19,6 +19,7 @@ pub struct Options {
     open_rendered: bool,
     line_numbers: bool,
     continue_lists: bool,
+    auto_close: bool,
     autosave: bool,
     centered: bool,
     spell_check: bool,
@@ -91,14 +92,15 @@ impl MenuItem {
 }
 
 impl Default for Options {
-    /// As nevis's own defaults: Live Preview, line numbers, lists continued, Markdown opening
-    /// rendered; no autosave, no spell checking (and no dictionaries: the host lists them).
+    /// As nevis's own defaults: Live Preview, line numbers, lists continued, brackets paired,
+    /// Markdown opening rendered; no autosave, no spell checking (and no dictionaries: the host lists them).
     fn default() -> Self {
         Options {
             live_preview: true,
             open_rendered: true,
             line_numbers: true,
             continue_lists: true,
+            auto_close: true,
             autosave: false,
             centered: false,
             spell_check: false,
@@ -150,6 +152,17 @@ impl Options {
     /// Sets `continue_lists`.
     pub fn with_continue_lists(mut self, on: bool) -> Self {
         self.continue_lists = on;
+        self
+    }
+
+    /// Brackets and quotes are typed in pairs, a selection is wrapped in them (in Markdown in
+    /// `*`, `_`, `~` and backticks too), and Backspace in an empty pair takes both halves.
+    pub fn auto_close(&self) -> bool {
+        self.auto_close
+    }
+    /// Sets `auto_close`.
+    pub fn with_auto_close(mut self, on: bool) -> Self {
+        self.auto_close = on;
         self
     }
 

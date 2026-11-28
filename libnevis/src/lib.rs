@@ -36,6 +36,7 @@ pub mod history;
 pub mod keys;
 pub mod lines;
 pub mod markdown;
+mod motion;
 mod options;
 pub mod rendered;
 pub mod syntax;

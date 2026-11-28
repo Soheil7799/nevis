@@ -28,6 +28,11 @@ pub fn on_enter(before: &str, after: &str) -> Option<Enter> {
     Some(Enter::Replace(line))
 }
 
+/// Whether `line` is a list item outside a quote, which Tab nests a level deeper.
+pub fn is_item(line: &str) -> bool {
+    Start::read(line).is_some_and(|start| start.quote.is_empty() && start.item.is_some())
+}
+
 /// `indent` one level less: a tab or up to four spaces fewer.
 fn outdent(indent: &str) -> &str {
     match indent.strip_prefix('\t') {
@@ -113,6 +118,16 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_items_are_told_from_quotes_and_text() {
+        for item in ["- a", "  * ", "3. three", "- [ ] task"] {
+            assert!(is_item(item), "{item}");
+        }
+        for other in ["-a", "> - quoted", "text", ""] {
+            assert!(!is_item(other), "{other}");
+        }
+    }
 
     fn continues(before: &str) -> Option<Enter> {
         on_enter(before, "")
