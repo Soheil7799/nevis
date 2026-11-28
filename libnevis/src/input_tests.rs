@@ -1,0 +1,300 @@
+//! The input in a headless GPUI window (no display server), with the default keys bound:
+//! Enter and Shift+Enter, keeping or clearing on submit, growing then scrolling, the edge
+//! events, a pasted picture, the placeholder, undo and a Persian line's caret.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, Image, ImageFormat, IntoElement,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, PlatformInput, Render, ScrollDelta, ScrollEvent, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+};
+
+use super::{Input, InputEvent};
+
+/// The window's root: the input, 300 px wide, and every event it sent.
+struct Host {
+    input: Entity<Input>,
+    events: Rc<RefCell<Vec<InputEvent>>>,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(300.)).child(self.input.clone())
+    }
+}
+
+/// Opens `build`'s input focused in a headless window, drawn once, and runs `test` on it.
+fn with_input(
+    build: impl FnOnce(Input) -> Input + 'static,
+    test: impl AsyncFnOnce(WindowHandle<Host>, &mut AsyncApp) + 'static,
+) {
+    gpui_platform::headless().run(move |cx| {
+        crate::bind_default_keys(cx, "Editor").unwrap();
+        let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(400.), px(400.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let window = cx
+            .open_window(options, |window, cx| {
+                let input = cx.new(|cx| build(Input::new(cx)));
+                let events: Rc<RefCell<Vec<InputEvent>>> = Rc::default();
+                let heard = events.clone();
+                cx.subscribe(&input, move |_, e: &InputEvent, _| heard.borrow_mut().push(e.clone())).detach();
+                input.update(cx, |i, cx| i.focus(window, cx));
+                cx.new(|_| Host { input, events })
+            })
+            .unwrap();
+        cx.spawn(async move |cx| {
+            draw(window, cx);
+            test(window, cx).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+fn draw(window: WindowHandle<Host>, cx: &mut AsyncApp) {
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+}
+
+fn keys(window: WindowHandle<Host>, strokes: &'static str, cx: &mut AsyncApp) {
+    cx.update_window(window.into(), |_, window, cx| {
+        for stroke in strokes.split_whitespace() {
+            window.dispatch_keystroke(Keystroke::parse(stroke).unwrap(), cx);
+        }
+    })
+    .unwrap();
+}
+
+/// Types `text` as the platform's input does, one character at a time.
+fn type_in(window: WindowHandle<Host>, text: &str, cx: &mut AsyncApp) {
+    window
+        .update(cx, |host, window, cx| {
+            host.input.update(cx, |i, cx| {
+                for c in text.chars() {
+                    i.replace_text_in_range(None, &c.to_string(), window, cx);
+                }
+            })
+        })
+        .unwrap();
+}
+
+fn read<R>(window: WindowHandle<Host>, cx: &mut AsyncApp, f: impl FnOnce(&Input) -> R) -> R {
+    window.read_with(cx, |host, cx| f(host.input.read(cx))).unwrap()
+}
+
+fn update<R>(window: WindowHandle<Host>, cx: &mut AsyncApp, f: impl FnOnce(&mut Input, &mut Context<Input>) -> R) -> R {
+    window.update(cx, |host, _, cx| host.input.update(cx, f)).unwrap()
+}
+
+/// The events sent so far, taken.
+fn events(window: WindowHandle<Host>, cx: &mut AsyncApp) -> Vec<InputEvent> {
+    window.read_with(cx, |host, _| host.events.take()).unwrap()
+}
+
+fn submits(events: &[InputEvent]) -> Vec<String> {
+    events.iter().filter_map(|e| if let InputEvent::Submit(t) = e { Some(t.clone()) } else { None }).collect()
+}
+
+fn line_height(window: WindowHandle<Host>, cx: &mut AsyncApp) -> gpui::Pixels {
+    cx.update_window(window.into(), |_, window, _| window.line_height()).unwrap()
+}
+
+#[test]
+fn enter_submits_and_clears_shift_enter_adds_a_line() {
+    with_input(|i| i.auto_grow(1, 8).submit_on_enter(true).keep_on_submit(false), async |window, cx| {
+        type_in(window, "hi", cx);
+        keys(window, "shift-enter", cx);
+        type_in(window, "yo", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "hi\nyo");
+        events(window, cx);
+        keys(window, "enter", cx);
+        let sent = events(window, cx);
+        assert_eq!(submits(&sent), ["hi\nyo"]);
+        assert!(sent.contains(&InputEvent::Changed), "emptied: {sent:?}");
+        assert_eq!(read(window, cx, |i| (i.text().to_owned(), i.selection())), (String::new(), 0..0));
+        // A blank text is not sent.
+        type_in(window, "  ", cx);
+        keys(window, "enter", cx);
+        assert!(submits(&events(window, cx)).is_empty());
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "  ");
+    });
+}
+
+#[test]
+fn a_field_keeps_its_text_and_hands_shift_enter_on() {
+    with_input(|i| i, async |window, cx| {
+        type_in(window, "query", cx);
+        keys(window, "enter enter", cx);
+        assert_eq!(submits(&events(window, cx)), ["query", "query"]);
+        keys(window, "shift-enter", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "query", "one line: no line break");
+        // A line break pasted into one line is a space.
+        update(window, cx, |i, cx| i.replace_range(5..5, "\r\nmore", cx));
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "query more");
+    });
+}
+
+#[test]
+fn a_multi_line_input_without_submit_on_enter_takes_enter_as_a_line() {
+    with_input(|i| i.multi_line(true), async |window, cx| {
+        type_in(window, "a", cx);
+        keys(window, "enter", cx);
+        type_in(window, "b", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "a\nb");
+        assert!(submits(&events(window, cx)).is_empty());
+    });
+}
+
+#[test]
+fn it_grows_to_its_rows_then_scrolls_to_the_caret() {
+    with_input(|i| i.auto_grow(1, 3), async |window, cx| {
+        let lh = line_height(window, cx);
+        let height = |cx: &mut AsyncApp| read(window, cx, |i| i.scroll.0.borrow().viewport.size.height);
+        assert_eq!(height(cx), lh, "empty: one row");
+        update(window, cx, |i, cx| i.set_text("one\ntwo", cx));
+        draw(window, cx);
+        assert_eq!(height(cx), lh * 2.);
+        let ten = (1..=10).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        update(window, cx, |i, cx| i.set_text(&ten, cx));
+        draw(window, cx);
+        assert_eq!(height(cx), lh * 3., "at most three rows");
+        let (scrolled, extent) = read(window, cx, |i| {
+            let s = i.scroll.0.borrow();
+            (s.scrolled, s.extent)
+        });
+        assert_eq!(extent, lh * 7.);
+        assert_eq!(scrolled, extent, "the caret at the end is in view");
+        // The wheel scrolls it back up, and the caret stays where it is.
+        let viewport = read(window, cx, |i| i.scroll.0.borrow().viewport);
+        let wheel = ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), lh * 2.)),
+            modifiers: Modifiers::none(),
+            touch_phase: Default::default(),
+            source: Default::default(),
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+        })
+        .unwrap();
+        draw(window, cx);
+        assert_eq!(read(window, cx, |i| i.scroll.0.borrow().scrolled), lh * 5.);
+        assert_eq!(read(window, cx, |i| i.cursor()), ten.len());
+    });
+}
+
+#[test]
+fn up_on_the_first_row_and_down_on_the_last_go_to_the_owner() {
+    with_input(|i| i.auto_grow(1, 8), async |window, cx| {
+        update(window, cx, |i, cx| {
+            i.set_text("one\ntwo", cx);
+            i.select(1..1, cx);
+        });
+        draw(window, cx);
+        events(window, cx);
+        keys(window, "up", cx);
+        assert_eq!(events(window, cx), [InputEvent::UpAtTop]);
+        assert_eq!(read(window, cx, |i| i.cursor()), 1, "the caret stays");
+        keys(window, "down", cx);
+        assert!(events(window, cx).is_empty());
+        assert_eq!(read(window, cx, |i| i.cursor()), 5, "down a row, in its column");
+        draw(window, cx);
+        keys(window, "down", cx);
+        assert_eq!(events(window, cx), [InputEvent::DownAtBottom]);
+    });
+}
+
+#[test]
+fn a_pasted_picture_goes_to_the_owner_and_text_is_pasted() {
+    with_input(|i| i, async |window, cx| {
+        let picture = Image::from_bytes(ImageFormat::Png, vec![0x89, b'P', b'N', b'G']);
+        let took = update(window, cx, |i, cx| i.paste_item(Some(&ClipboardItem::new_image(&picture)), cx));
+        assert!(took);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "");
+        assert_eq!(events(window, cx), [InputEvent::PastePictures(vec![picture])]);
+        let took = update(window, cx, |i, cx| i.paste_item(Some(&ClipboardItem::new_string("سلام".into())), cx));
+        assert!(took);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "سلام");
+        assert!(!update(window, cx, |i, cx| i.paste_item(None, cx)), "nothing to paste: handed on");
+    });
+}
+
+#[test]
+fn the_placeholder_shows_but_clicks_land_in_the_text() {
+    with_input(|i| i.placeholder("Write a message, a long one that wraps onto two rows").auto_grow(1, 4), async |window, cx| {
+        let lh = line_height(window, cx);
+        let viewport = read(window, cx, |i| i.scroll.0.borrow().viewport);
+        assert_eq!(viewport.size.height, lh * 2., "as tall as the placeholder");
+        let (laid, rows) = read(window, cx, |i| {
+            let laid = i.laid.as_ref().unwrap();
+            (laid.text.clone(), laid.lines.row_count())
+        });
+        assert_eq!((laid.as_str(), rows), ("", 1), "laid out as the empty text it is");
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: viewport.center(),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        })
+        .unwrap();
+        assert_eq!(read(window, cx, |i| i.cursor()), 0);
+        keys(window, "down", cx);
+        assert_eq!(events(window, cx), [InputEvent::DownAtBottom]);
+    });
+}
+
+#[test]
+fn undo_takes_back_a_word_at_a_time_and_redo_brings_it_back() {
+    with_input(|i| i, async |window, cx| {
+        type_in(window, "hello world", cx);
+        keys(window, "ctrl-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "hello ");
+        keys(window, "ctrl-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "");
+        keys(window, "ctrl-shift-z ctrl-y", cx);
+        assert_eq!(read(window, cx, |i| (i.text().to_owned(), i.cursor())), ("hello world".to_owned(), 11));
+        // Ctrl+Backspace takes the word, as one step.
+        keys(window, "ctrl-backspace", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "hello ");
+        keys(window, "ctrl-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "hello world");
+        // A new text has a history of its own.
+        update(window, cx, |i, cx| i.set_text("other", cx));
+        keys(window, "ctrl-z", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "other");
+    });
+}
+
+#[test]
+fn a_persian_line_puts_its_caret_and_arrows_right_to_left() {
+    with_input(|i| i.auto_grow(1, 8), async |window, cx| {
+        let text = "سلام دنیا\nhello";
+        update(window, cx, |i, cx| {
+            i.set_text(text, cx);
+            i.select(0..0, cx);
+        });
+        draw(window, cx);
+        let (start, end, english) = read(window, cx, |i| {
+            let lines = &i.laid.as_ref().unwrap().lines;
+            (lines.caret(0), lines.caret("سلام دنیا".len()), lines.caret(text.len() - 5))
+        });
+        assert!(start.x > end.x, "the Persian line starts on the right: {start:?} {end:?}");
+        assert!(start.x > px(250.), "{start:?}");
+        assert_eq!(english.x, px(0.), "the English line starts on the left");
+        // ← in a right-to-left line goes forward, to the next letter.
+        keys(window, "left", cx);
+        assert_eq!(read(window, cx, |i| i.cursor()), "س".len());
+        // Ctrl+← too, a word at a time.
+        keys(window, "ctrl-left", cx);
+        assert_eq!(read(window, cx, |i| i.cursor()), "سلام".len());
+        // A click near the right edge lands at the line's start.
+        let origin = read(window, cx, |i| i.laid.as_ref().unwrap().origin);
+        let at = update(window, cx, |i, _| i.index_at(origin + point(px(299.), px(2.))));
+        assert_eq!(at, Some(0));
+    });
+}

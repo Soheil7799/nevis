@@ -31,6 +31,14 @@ The first version: nevis's GPUI editor as a library.
 - No globals, no environment reads (outside `bench`), no settings files: checked by
   `tests/host.rs`.
 - `examples/embed.rs`: the smallest host.
+- `input::Input`, a text input for any host (it replaces `field::Field`): one line or
+  several (`multi_line`, `auto_grow(min_rows, max_rows)`), `submit_on_enter`,
+  `keep_on_submit`, `bare`, `label`, `placeholder`, `style`; `set_text`, `text`, `select`,
+  `select_all`, `selection`, `cursor`, `collapse_selection`, `replace_range`, `submit`,
+  `focus`, `is_focused`, `set_style`, `set_placeholder`. `InputEvent` (`#[non_exhaustive]`):
+  `Changed`, `Submit`, `UpAtTop`, `DownAtBottom`, `PastePictures`. Its actions are
+  `libnevis::Input…` under the `Input` key context (`keys::Scope::Input`, was `Field`).
+  `examples/chat.rs`: a chat box on it.
 
 Known: the editor's inner modules (`blocks`, `lines`, `markdown`, …) are still public from
 the extraction; they are not part of the stable API and may become private.

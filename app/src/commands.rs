@@ -197,7 +197,7 @@ const NAMES: &[(&str, &str, Section)] = &[
 /// Keys that only work inside one widget, as its own (the text field's are the editor's
 /// again; the popups' and prompts' say so in them): by namespace, or by name.
 const INTERNAL: &[&str] = &[
-    "libnevis::Field",
+    "libnevis::Input",
     "finder::",
     "prompt::",
     "help::",

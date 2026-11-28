@@ -8,7 +8,7 @@
 //! - `Text`: the note's text, where typing and the caret's keys work;
 //! - `FindBar`, with `Replacement` while the replace field has the focus;
 //! - `SpellMenu` and `Complete`, on `Text` while the note's menu or the completion shows;
-//! - `Field`: a one-line text field (the find bar's, or one the host shows itself).
+//! - `Input`: a text input (`input::Input`: the find bar's fields, or one the host shows itself).
 //!
 //! The defaults leave every key loom uses unbound (`HOST_KEYS`): Ctrl+N, Ctrl+J, Ctrl+P,
 //! Ctrl+B, Ctrl+E, Ctrl+, , Ctrl+/ , Ctrl+` and Alt+1 to Alt+4.
@@ -28,8 +28,8 @@ pub enum Scope {
     /// Inside the editor: under the host's context, and in the part of it the predicate names
     /// (`""` for anywhere in the editor, else for example `"Text"` or `"FindBar"`).
     Editor(&'static str),
-    /// In any one-line text field (`field::Field`), inside the editor or not.
-    Field,
+    /// In any text input (`input::Input`), inside the editor or not.
+    Input,
 }
 
 /// One default key: its keystrokes (GPUI's syntax), the action's name and where it works.
@@ -55,25 +55,50 @@ const fn key(keys: &'static str, action: &'static str, scope: Scope) -> DefaultK
 const ANYWHERE: Scope = Scope::Editor("");
 const TEXT: Scope = Scope::Editor("Text");
 const BAR: Scope = Scope::Editor("FindBar");
-const FIELD: Scope = Scope::Field;
+const INPUT: Scope = Scope::Input;
 
 /// Every key `bind_default_keys` binds, in the order bound: of two keys that match in the
 /// same place, the later wins (the open menu's and the completion's over the caret's moves).
 pub const DEFAULT_KEYS: &[DefaultKey] = &[
-    key("backspace", "libnevis::FieldBackspace", FIELD),
-    key("delete", "libnevis::FieldDelete", FIELD),
-    key("left", "libnevis::FieldLeft", FIELD),
-    key("right", "libnevis::FieldRight", FIELD),
-    key("shift-left", "libnevis::FieldSelectLeft", FIELD),
-    key("shift-right", "libnevis::FieldSelectRight", FIELD),
-    key("home", "libnevis::FieldHome", FIELD),
-    key("end", "libnevis::FieldEnd", FIELD),
-    key("shift-home", "libnevis::FieldSelectHome", FIELD),
-    key("shift-end", "libnevis::FieldSelectEnd", FIELD),
-    key("ctrl-a", "libnevis::FieldSelectAll", FIELD),
-    key("ctrl-c", "libnevis::FieldCopy", FIELD),
-    key("ctrl-x", "libnevis::FieldCut", FIELD),
-    key("ctrl-v", "libnevis::FieldPaste", FIELD),
+    // In any text input. Enter, and the keys it has no use for where it is, go on to the
+    // contexts around it (the find bar's Enter, a list's ↑ ↓).
+    key("backspace", "libnevis::InputBackspace", INPUT),
+    key("shift-backspace", "libnevis::InputBackspace", INPUT),
+    key("delete", "libnevis::InputDelete", INPUT),
+    key("ctrl-backspace", "libnevis::InputDeleteWordBack", INPUT),
+    key("ctrl-delete", "libnevis::InputDeleteWordForward", INPUT),
+    key("left", "libnevis::InputLeft", INPUT),
+    key("right", "libnevis::InputRight", INPUT),
+    key("shift-left", "libnevis::InputSelectLeft", INPUT),
+    key("shift-right", "libnevis::InputSelectRight", INPUT),
+    key("ctrl-left", "libnevis::InputWordLeft", INPUT),
+    key("ctrl-right", "libnevis::InputWordRight", INPUT),
+    key("ctrl-shift-left", "libnevis::InputSelectWordLeft", INPUT),
+    key("ctrl-shift-right", "libnevis::InputSelectWordRight", INPUT),
+    key("up", "libnevis::InputUp", INPUT),
+    key("down", "libnevis::InputDown", INPUT),
+    key("shift-up", "libnevis::InputSelectUp", INPUT),
+    key("shift-down", "libnevis::InputSelectDown", INPUT),
+    key("home", "libnevis::InputHome", INPUT),
+    key("end", "libnevis::InputEnd", INPUT),
+    key("shift-home", "libnevis::InputSelectHome", INPUT),
+    key("shift-end", "libnevis::InputSelectEnd", INPUT),
+    key("ctrl-home", "libnevis::InputTextStart", INPUT),
+    key("ctrl-end", "libnevis::InputTextEnd", INPUT),
+    key("ctrl-shift-home", "libnevis::InputSelectTextStart", INPUT),
+    key("ctrl-shift-end", "libnevis::InputSelectTextEnd", INPUT),
+    key("ctrl-a", "libnevis::InputSelectAll", INPUT),
+    key("ctrl-c", "libnevis::InputCopy", INPUT),
+    key("ctrl-insert", "libnevis::InputCopy", INPUT),
+    key("ctrl-x", "libnevis::InputCut", INPUT),
+    key("shift-delete", "libnevis::InputCut", INPUT),
+    key("ctrl-v", "libnevis::InputPaste", INPUT),
+    key("shift-insert", "libnevis::InputPaste", INPUT),
+    key("ctrl-z", "libnevis::InputUndo", INPUT),
+    key("ctrl-shift-z", "libnevis::InputRedo", INPUT),
+    key("ctrl-y", "libnevis::InputRedo", INPUT),
+    key("enter", "libnevis::InputEnter", INPUT),
+    key("shift-enter", "libnevis::InputNewline", INPUT),
     // Find: in the note or its bar.
     key("ctrl-f", "libnevis::Find", ANYWHERE),
     key("ctrl-h", "libnevis::Replace", ANYWHERE),
@@ -186,7 +211,7 @@ fn predicate(context: &str, scope: Scope) -> String {
     match scope {
         Scope::Editor("") => context.to_owned(),
         Scope::Editor(part) => format!("{context} > ({part})"),
-        Scope::Field => "Field".to_owned(),
+        Scope::Input => "Input".to_owned(),
     }
 }
 

@@ -101,7 +101,6 @@ impl Lines {
         }
     }
 
-    #[allow(dead_code)] // nevis: kept for the full editor (ticket 04)
     /// All the rows.
     pub fn row_count(&self) -> usize {
         self.paras.iter().map(|p| p.rows.len()).sum()
@@ -191,16 +190,21 @@ impl Lines {
 
     /// The boundary on the row above (`-1`) or below (`1`) nearest to the caret's x; past the
     /// first or last row, the text's start or end.
-    #[allow(dead_code)] // nevis: kept for the full editor (ticket 04)
+    #[cfg(test)]
     pub fn vertical(&self, index: usize, dir: i32, text_len: usize) -> usize {
-        let c = self.caret(index);
-        let y = c.y + self.line_height * (0.5 + dir as f32);
+        self.vertical_x(index, dir, self.caret(index).x, text_len)
+    }
+
+    /// The boundary on the row above (`-1`) or below (`1`) from `index`, nearest to `x` (the
+    /// goal column kept across short rows); past the first or last row, the text's start or end.
+    pub fn vertical_x(&self, index: usize, dir: i32, x: Pixels, text_len: usize) -> usize {
+        let y = self.caret(index).y + self.line_height * (0.5 + dir as f32);
         if y < px(0.) {
             0
         } else if y >= self.line_height * self.row_count() as f32 {
             text_len
         } else {
-            self.index_at(point(c.x, y))
+            self.index_at(point(x, y))
         }
     }
 

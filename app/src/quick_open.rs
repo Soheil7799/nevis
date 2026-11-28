@@ -12,7 +12,7 @@ use gpui::{
 use nevis_core::vault::{self, Note};
 use nevis_core::{fuzzy::rank, listing};
 
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::finder::{self, Choose, ChooseInNewTab, Dismiss, Down, Up};
 
 /// Most files listed with nothing typed.
@@ -98,7 +98,7 @@ fn note_name(path: &str) -> &str {
 }
 
 pub struct QuickOpen {
-    field: Entity<Field>,
+    field: Entity<Input>,
     root: PathBuf,
     vault: PathBuf,
     /// Files under the root, relative to it.
@@ -117,8 +117,12 @@ impl EventEmitter<Event> for QuickOpen {}
 impl QuickOpen {
     /// The switcher on the files under `root`, its field focused.
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Field::new("Go to file", "Go to file", crate::theme::style(cx), cx));
-        let typed = cx.subscribe(&field, |this, _, _: &field::Changed, cx| this.refresh(cx));
+        let field = cx.new(|cx| Input::new(cx).label("Go to file").placeholder("Go to file").style(crate::theme::style(cx)));
+        let typed = cx.subscribe(&field, |this, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                this.refresh(cx);
+            }
+        });
         window.focus(&field.focus_handle(cx), cx);
         let vault = vault::root_of(&root, Some(&root));
         let (dir, vault_root) = (root.clone(), vault.clone());
@@ -157,7 +161,7 @@ impl QuickOpen {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let query = self.field.read(cx).text.clone();
+        let query = self.field.read(cx).text().to_owned();
         self.shown = found(&query, &self.paths, &self.notes);
         self.selected = 0;
         self.scroll.scroll_to_item(0);

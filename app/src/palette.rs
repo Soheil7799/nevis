@@ -15,7 +15,7 @@ use nevis_core::fuzzy;
 
 use crate::commands::{self, Command};
 use crate::editor::Editor;
-use crate::field::{self, Field};
+use crate::input::{Input, InputEvent};
 use crate::finder::{self, Choose, ChooseInNewTab, Dismiss, Down, Up};
 use crate::theme::{Theme, hsla};
 
@@ -38,7 +38,7 @@ pub struct Picker {
     /// What a screen reader calls the popup, and its list.
     title: &'static str,
     name: SharedString,
-    field: Entity<Field>,
+    field: Entity<Input>,
     items: Vec<Item>,
     /// Which items show, in order, and which of those is selected.
     shown: Vec<usize>,
@@ -62,8 +62,12 @@ impl Picker {
         pick: Pick,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| Field::new(name, placeholder, crate::theme::style(cx), cx));
-        let typed = cx.subscribe(&field, |picker, _, _: &field::Changed, cx| picker.refilter(None, cx));
+        let field = cx.new(|cx| Input::new(cx).label(name.to_owned()).placeholder(placeholder.to_owned()).style(crate::theme::style(cx)));
+        let typed = cx.subscribe(&field, |picker, _, event: &InputEvent, cx| {
+            if *event == InputEvent::Changed {
+                picker.refilter(None, cx);
+            }
+        });
         let mut picker = Picker {
             title,
             name: SharedString::from(name.to_owned()),
@@ -143,7 +147,7 @@ impl Picker {
     /// Lists the items matching what is typed; selects `wanted` if it shows, else the first.
     fn refilter(&mut self, wanted: Option<usize>, cx: &mut Context<Self>) {
         let labels: Vec<String> = self.items.iter().map(|item| item.label.to_string()).collect();
-        self.shown = fuzzy::rank(&self.field.read(cx).text, &labels);
+        self.shown = fuzzy::rank(self.field.read(cx).text(), &labels);
         self.selected = wanted.and_then(|w| self.shown.iter().position(|&i| i == w)).unwrap_or(0);
         self.scroll.scroll_to_item(self.selected, ScrollStrategy::Center);
         cx.notify();

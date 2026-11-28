@@ -28,7 +28,7 @@ mod theme;
 mod vault;
 
 // The editor and its parts are libnevis's; named here, so `crate::editor` and the like still work.
-use libnevis::{bidi, clock, editor, field, file, fonts};
+use libnevis::{bidi, clock, editor, file, fonts, input};
 
 use gpui::{App, KeyBinding, actions};
 
