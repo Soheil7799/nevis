@@ -402,11 +402,15 @@ esac
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The stop signals' handler and pipe are the process's: one test holds them at a time.
+    static SIGNAL_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// With nevis catching the stop signals (`service::catch_stop_signals`), the monitor
     /// still stops on SIGTERM, as systemd stops it (it used to keep them blocked, outlive nevis
     /// and hold a stop up for 10 s); nevis gets its own SIGTERM as a byte on the pipe.
     #[test]
     fn the_monitor_and_nevis_both_take_sigterm() {
+        let _one_at_a_time = SIGNAL_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use std::io::Read;
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::ExitStatusExt;
@@ -435,6 +439,34 @@ esac
         unsafe { libc::raise(libc::SIGTERM) };
         let mut byte = [0u8];
         signals.read_exact(&mut byte).unwrap();
+        crate::service::release_stop_signals();
+    }
+
+    /// Started with the stop signals blocked (as a program nevis 0.5.0 started was), nevis
+    /// unblocks them, so they still reach it, and its children get none blocked.
+    #[test]
+    fn stop_signals_blocked_at_start_are_unblocked() {
+        let _one_at_a_time = SIGNAL_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let blocked = || {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let mask = status.lines().find_map(|l| l.strip_prefix("SigBlk:")).unwrap().trim().to_owned();
+            u64::from_str_radix(&mask, 16).unwrap() & (1 << (libc::SIGTERM - 1)) != 0
+        };
+        std::thread::spawn(move || {
+            // SAFETY: blocks SIGTERM in this test's own thread only.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+            assert!(blocked());
+            let _signals = crate::service::catch_stop_signals().unwrap();
+            assert!(!blocked(), "SIGTERM still blocked after catch_stop_signals");
+            crate::service::release_stop_signals();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -35,14 +35,18 @@ enum Asked {
 
 /// The pipe a stop signal writes a byte to (`on_stop_signal`); -1 before `catch_stop_signals`.
 static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
+/// nevis's pid: a child between fork and exec still has the handler and must not write.
+static STOP_PID: AtomicI32 = AtomicI32::new(-1);
+/// The signals that stop nevis, keeping every tab.
+const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
 extern "C" fn on_stop_signal(_: libc::c_int) {
-    // SAFETY: only write and errno, which are async-signal-safe. A full pipe drops the byte:
-    // nevis is stopping already.
+    // SAFETY: only getpid, write and errno, which are async-signal-safe. A full pipe drops the
+    // byte: nevis is stopping already.
     unsafe {
         let errno = *libc::__errno_location();
         let fd = STOP_PIPE.load(Ordering::Relaxed);
-        if fd >= 0 {
+        if fd >= 0 && libc::getpid() == STOP_PID.load(Ordering::Relaxed) {
             libc::write(fd, [1u8].as_ptr().cast(), 1);
         }
         *libc::__errno_location() = errno;
@@ -50,31 +54,60 @@ extern "C" fn on_stop_signal(_: libc::c_int) {
 }
 
 /// Catches SIGTERM, SIGINT and SIGHUP from now on: each is a byte on the pipe this returns,
-/// read by `listen`'s thread, so nevis stops on its own loop. None is blocked, so a program
-/// nevis starts (gsettings, xdg-open and what it opens) gets them as usual: exec puts a caught
-/// signal back to its default. Call first in `main`.
+/// read by `listen`'s thread, so nevis stops on its own loop. None is blocked (even when nevis
+/// was started with them blocked), so a program nevis starts (gsettings, xdg-open and what it
+/// opens) gets them as usual: exec puts a caught signal back to its default. Call first in
+/// `main`, before any thread starts. On an error nothing is left changed.
 pub fn catch_stop_signals() -> std::io::Result<std::fs::File> {
     let mut fds = [0; 2];
-    // SAFETY: plain calls on fds this function made; a zeroed sigaction is a valid start.
+    // SAFETY: plain calls on fds this function made and on zeroed sigaction/sigset_t values,
+    // which are valid starts.
     unsafe {
         if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let undo = |err: std::io::Error, installed: &[libc::c_int]| {
+            for &signal in installed {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            STOP_PIPE.store(-1, Ordering::Relaxed);
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+            Err(err)
+        };
         // Only the handler's end never blocks; the reading thread waits on the other.
         if libc::fcntl(fds[1], libc::F_SETFL, libc::O_NONBLOCK) != 0 {
-            return Err(std::io::Error::last_os_error());
+            return undo(std::io::Error::last_os_error(), &[]);
         }
+        STOP_PID.store(libc::getpid(), Ordering::Relaxed);
         STOP_PIPE.store(fds[1], Ordering::Relaxed);
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for (n, &signal) in STOP_SIGNALS.iter().enumerate() {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
             action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
-                return Err(std::io::Error::last_os_error());
+                return undo(std::io::Error::last_os_error(), &STOP_SIGNALS[..n]);
             }
+            libc::sigaddset(&mut set, signal);
+        }
+        let failed = libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        if failed != 0 {
+            return undo(std::io::Error::from_raw_os_error(failed), &STOP_SIGNALS);
         }
         Ok(std::fs::File::from_raw_fd(fds[0]))
+    }
+}
+
+/// Puts the stop signals back to their defaults, for a test that caught them.
+#[cfg(test)]
+pub fn release_stop_signals() {
+    STOP_PIPE.store(-1, Ordering::Relaxed);
+    for signal in STOP_SIGNALS {
+        // SAFETY: restores the default disposition.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
 }
 
