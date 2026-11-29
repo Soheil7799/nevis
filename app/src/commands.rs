@@ -127,7 +127,6 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("libnevis::ToggleWholeWords", "Whole words", FindBar),
     ("libnevis::ToggleRegex", "Regular expression", FindBar),
     ("libnevis::ToggleInSelection", "In selection", FindBar),
-    ("libnevis::SwitchField", "Find field ⇄ replace field", FindBar),
     ("libnevis::NextControl", "Next field or button", FindBar),
     ("libnevis::PreviousControl", "Previous field or button", FindBar),
     ("libnevis::CloseFind", "Close the find bar", FindBar),
@@ -170,8 +169,10 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("sidebar::Collapse", "Close the folder, or go up", Sidebar),
     ("sidebar::Activate", "Open the file, or open or close the folder", Sidebar),
     ("sidebar::RowMenu", "The row's menu: new note, rename, trash, show in the file manager", Sidebar),
-    ("tabs::NextControl", "Next button or part of the window", Moving),
-    ("tabs::PreviousControl", "Previous button or part of the window", Moving),
+    ("tabs::NextControl", "Next button", Moving),
+    ("tabs::PreviousControl", "Previous button", Moving),
+    ("tabs::NextRegion", "Next part of the window", Moving),
+    ("tabs::PreviousRegion", "Previous part of the window", Moving),
     ("libnevis::Left", "Left", Moving),
     ("libnevis::Right", "Right", Moving),
     ("libnevis::Up", "Up", Moving),
@@ -214,6 +215,8 @@ const INTERNAL: &[&str] = &[
     "libnevis::Complete",
     "libnevis::ConfirmGoToLine",
     "libnevis::CloseGoToLine",
+    // A key taken away (a focused button's Enter, which presses it): no command.
+    "zed::NoAction",
 ];
 
 /// A command as the palette lists it.
@@ -319,6 +322,20 @@ mod tests {
             .filter(|name| !NAMES.iter().any(|(n, _, _)| n == name))
             .collect();
         assert!(missing.is_empty(), "no name for {missing:?}");
+    }
+
+    /// libnevis's default keys: each command has a name in the sheet (or is a widget's own),
+    /// and a key taken away (`zed::NoAction`) is left out of it.
+    #[test]
+    fn the_sheet_names_libnevis_commands_and_skips_keys_taken_away() {
+        let internal = |name: &str| INTERNAL.iter().any(|ns| name.starts_with(ns));
+        for key in libnevis::keys::DEFAULT_KEYS {
+            if key.is_command() {
+                assert!(internal(key.action) || NAMES.iter().any(|(n, _, _)| *n == key.action), "no name for {}", key.action);
+            } else {
+                assert!(internal(key.action), "{} would show in the sheet", key.action);
+            }
+        }
     }
 
     #[test]

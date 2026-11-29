@@ -234,7 +234,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 "right" => MouseButton::Right,
                 _ => MouseButton::Left,
             };
-            let count = numbers.get(2).map_or(1, |&n| n as usize);
+            let count = click_count(numbers.get(2));
             events.extend(click(at(0), button, count, numbers.get(3)));
         }
         "move" if numbers.len() >= 2 => {
@@ -252,7 +252,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             }));
         }
         "drag" if numbers.len() >= 4 => {
-            let count = numbers.get(5).map_or(1, |&n| n as usize);
+            let count = click_count(numbers.get(5));
             let [down, up] = click(at(0), MouseButton::Left, count, None);
             events.push(down);
             for step in 1..=10 {
@@ -310,4 +310,22 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             Ok(())
         })
         .map_err(|e| e.to_string())?
+}
+
+/// A script's click count: single, double or triple (1 when left out); a negative or huge
+/// number would otherwise wrap into a count no click has.
+fn click_count(n: Option<&f32>) -> usize {
+    n.map_or(1, |&n| n as usize).clamp(1, 3)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_click_count_is_one_to_three() {
+        assert_eq!(super::click_count(None), 1);
+        assert_eq!(super::click_count(Some(&2.)), 2);
+        assert_eq!(super::click_count(Some(&0.)), 1);
+        assert_eq!(super::click_count(Some(&-4.)), 1);
+        assert_eq!(super::click_count(Some(&9.)), 3);
+    }
 }

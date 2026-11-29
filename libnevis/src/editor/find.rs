@@ -58,8 +58,6 @@ actions!(
         ToggleRegex,
         /// Limits the search to the selection, or to the whole note again.
         ToggleInSelection,
-        /// Between the find field and the replace field.
-        SwitchField,
         /// To the find bar's next field or button (Tab), round again after the last.
         NextControl,
         /// To the find bar's previous field or button (Shift+Tab).
@@ -609,14 +607,11 @@ impl Editor {
         self.toggle(|o| &mut o.in_selection, cx);
     }
 
-    fn switch_field(&mut self, _: &SwitchField, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.find.query.focus_handle(cx);
-        let to = if self.find.replacing && query.is_focused(window) {
-            self.find.with.focus_handle(cx)
-        } else {
-            query
-        };
-        window.focus(&to, cx);
+    /// The find bar's fields, then its buttons, in Tab's order; none while the bar is closed.
+    /// A host moving the focus between the parts of its window (F6) takes them as one part,
+    /// entered at the first (the find field).
+    pub fn find_bar_controls(&self, cx: &App) -> Vec<FocusHandle> {
+        if self.find.open { self.bar_controls(cx) } else { Vec::new() }
     }
 
     /// The fields, then the buttons shown, in Tab's order.
@@ -706,24 +701,17 @@ impl Editor {
                 None => Tooltip::new(name),
             }
             .focus(focus);
-            div()
-                .id(BUTTONS[ix])
+            // Enter and Space press it (`keys.rs` takes the bar's Enter away in "Button"), and a
+            // click leaves the focus in the field.
+            crate::theme::focus_button(div().id(BUTTONS[ix]), focus, accent.opacity(0.7))
                 .role(gpui::Role::Button)
                 .aria_label(name)
-                // Enter and Space press it (`keys.rs` takes the bar's Enter away here).
-                .key_context("Button")
-                .track_focus(focus)
-                // A click leaves the focus in the field.
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip_label(layer, tooltip))
                 // After the tooltip's, which reads its text: chords left out.
                 .when_some(keys, |b, (_, aria)| b.aria_keyshortcuts(aria))
                 // The focus ring's border inside the padding it replaces.
                 .px(px(6.))
                 .py(px(2.))
-                .border_2()
-                .border_color(gpui::transparent_black())
-                .focus_visible(move |s| s.border_color(accent))
                 .rounded_md()
                 .text_color(hsla(c.text))
                 .cursor_pointer()
@@ -784,7 +772,6 @@ impl Editor {
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_everywhere))
-            .on_action(cx.listener(Self::switch_field))
             .on_action(cx.listener(|e, _: &NextControl, w, cx| e.step_control(true, w, cx)))
             .on_action(cx.listener(|e, _: &PreviousControl, w, cx| e.step_control(false, w, cx)))
             .on_action(cx.listener(|e, _: &ToggleCase, _, cx| e.toggle(|o| &mut o.case, cx)))
@@ -812,6 +799,56 @@ fn handed_on(keymap: &gpui::Keymap, action: &dyn gpui::Action, bound: &[gpui::Ke
     let fresh = |binding: &&gpui::KeyBinding| !bound.iter().any(|b| b.keystrokes() == binding.keystrokes());
     let here = |binding: &&gpui::KeyBinding| binding.predicate().is_none_or(|p| p.eval(contexts));
     keymap.bindings_for_action(action).filter(enter).filter(fresh).filter(here).cloned().collect()
+}
+
+/// A click on a find-bar button presses it and leaves the focus in the find field, where
+/// typing goes on (the button's mouse down prevents the focus moving).
+#[cfg(test)]
+#[test]
+fn a_click_on_a_bar_button_leaves_the_focus_in_the_field() {
+    use super::pointer_tests::{draw, with_editor};
+    use gpui::{Keystroke, Modifiers, MouseDownEvent, MouseUpEvent, PlatformInput};
+    with_editor("one two three\n".to_owned(), async |window, cx| {
+        window
+            .update(cx, |e, w, cx| {
+                w.focus(&e.focus, cx);
+                e.show_find(false, w, cx);
+                e.find.query.update(cx, |f, cx| f.set_text("zzq", cx));
+                e.find.options.case = true;
+            })
+            .unwrap();
+        draw(window, cx);
+        // Match case is on: its button is the bar's one small square in the selection colour.
+        let selection = window.read_with(cx, |e, _| hsla(e.theme.colors.selection)).unwrap();
+        let toggle = cx
+            .update_window(window.into(), |_, w, _| {
+                let scale = w.scale_factor();
+                w.rendered_scene()
+                    .quads
+                    .iter()
+                    .filter(|q| q.background.as_solid() == Some(selection) && q.bounds.size.height.0 < 40. * scale)
+                    .map(|q| q.bounds.center())
+                    .map(|c| gpui::point(px(c.x.0 / scale), px(c.y.0 / scale)))
+                    .next_back()
+            })
+            .unwrap()
+            .expect("the Match case button drawn");
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: toggle, modifiers: Modifiers::none(), click_count: 1, first_mouse: false }),
+            PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: toggle, modifiers: Modifiers::none(), click_count: 1 }),
+        ] {
+            cx.update_window(window.into(), |_, w, cx| { w.dispatch_event(event, cx); }).unwrap();
+        }
+        draw(window, cx);
+        cx.update_window(window.into(), |_, w, cx| { w.dispatch_keystroke(Keystroke::parse("x").unwrap(), cx); }).unwrap();
+        window
+            .update(cx, |e, w, cx| {
+                assert!(!e.find.options.case, "the click pressed Match case");
+                assert!(e.find.query.focus_handle(cx).is_focused(w), "the find field keeps the focus");
+                assert_eq!(e.find.query.read(cx).text(), "zzqx", "typing goes on in the field");
+            })
+            .unwrap();
+    });
 }
 
 #[cfg(test)]

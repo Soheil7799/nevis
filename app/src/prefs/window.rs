@@ -245,7 +245,7 @@ impl SettingsWindow {
     fn side(&self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = PAGES.iter().enumerate().map(|(ix, name)| {
             let selected = ix == self.page;
-            ring(
+            theme::focus_ring(
                 div()
                     .id(("page", ix))
                     .role(Role::Tab)
@@ -262,7 +262,7 @@ impl SettingsWindow {
                     .when(!selected, |d| d.hover(|d| d.bg(ui.text.opacity(0.05))))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_page(ix, window, cx)))
                     .child(*name),
-                ui,
+                ui.accent.opacity(0.7),
             )
         });
         let version = format!("nevis {}", env!("CARGO_PKG_VERSION"));
@@ -289,7 +289,7 @@ impl SettingsWindow {
             )
             .child(div().id("settings-pages").role(Role::TabList).aria_label("Pages").flex().flex_col().children(rows))
             .child(div().flex_1())
-            .child(ring(
+            .child(theme::focus_ring(
                 div()
                     .id("settings-version")
                     .role(Role::Button)
@@ -306,7 +306,7 @@ impl SettingsWindow {
                     .hover(|d| d.bg(ui.text.opacity(0.05)).text_color(ui.text))
                     .on_click(cx.listener(|this, _, window, cx| this.show_page(3, window, cx)))
                     .child(version),
-                ui,
+                ui.accent.opacity(0.7),
             ))
     }
 
@@ -443,7 +443,7 @@ impl SettingsWindow {
                 ),
             );
         let id = palette.id.clone();
-        ring(
+        theme::focus_ring(
             div()
                 .id(("theme", ix))
                 .role(Role::RadioButton)
@@ -470,7 +470,7 @@ impl SettingsWindow {
                         .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(palette.name.clone()),
                 ),
-            ui,
+            ui.accent.opacity(0.7),
         )
         .when(on, |d| d.border_color(ui.accent))
         .into_any_element()
@@ -656,7 +656,7 @@ impl SettingsWindow {
                 let grid = div().id("swatches").role(Role::Group).aria_label("The theme's colours").flex().flex_wrap().gap(px(8.)).p(px(6.)).children(
                     swatches.into_iter().enumerate().map(|(ix, (name, color))| {
                         let this = cx.entity().downgrade();
-                        ring(
+                        theme::focus_ring(
                             div()
                                 .id(("swatch", ix))
                                 .role(Role::Button)
@@ -669,7 +669,7 @@ impl SettingsWindow {
                                 .on_click(move |_, window, cx| {
                                     this.update(cx, |this, cx| this.use_color(Some(color), window, cx)).ok();
                                 }),
-                            ui,
+                            ui.accent.opacity(0.7),
                         )
                     }),
                 );
@@ -761,11 +761,6 @@ impl Ui {
     }
 }
 
-/// A keyboard-focus ring: a 2 px border, transparent until focus comes by keys (loom's).
-fn ring<E: InteractiveElement + Styled>(el: E, ui: &Ui) -> E {
-    crate::theme::focus_ring(el, ui.accent.opacity(0.7))
-}
-
 /// A section's title, over its card.
 fn section(title: &'static str, ui: &Ui) -> AnyElement {
     div()
@@ -835,7 +830,7 @@ fn card(rows: Vec<Row>, ui: &Ui) -> AnyElement {
 
 /// An on/off switch.
 fn switch(id: &'static str, label: &'static str, on: bool, ui: &Ui, set: impl Fn(bool, &mut App) + 'static) -> Stateful<gpui::Div> {
-    ring(
+    theme::focus_ring(
         div()
             .id(id)
             .role(Role::Switch)
@@ -860,7 +855,7 @@ fn switch(id: &'static str, label: &'static str, on: bool, ui: &Ui, set: impl Fn
                     .child(div().size(px(if on { 16. } else { 14. })).mx(px(1.)).rounded_full().bg(if on { ui.on_accent } else { ui.text })),
             )
             .on_click(move |_, _, cx| set(!on, cx)),
-        ui,
+        ui.accent.opacity(0.7),
     )
 }
 
@@ -878,7 +873,7 @@ fn segments(id: &'static str, label: &'static str, options: &[(&'static str, boo
         .bg(ui.text.opacity(0.06))
         .children(options.iter().enumerate().map(|(ix, &(name, chosen))| {
             let set = set.clone();
-            ring(
+            theme::focus_ring(
                 div()
                     .id((id, ix))
                     .role(Role::RadioButton)
@@ -894,7 +889,7 @@ fn segments(id: &'static str, label: &'static str, options: &[(&'static str, boo
                     .when(!chosen, |d| d.text_color(ui.muted).hover(|d| d.text_color(ui.text)))
                     .on_click(move |_: &ClickEvent, window, cx| set(ix, window, cx))
                     .child(name),
-                ui,
+                ui.accent.opacity(0.7),
             )
         }))
         .into_any_element()
@@ -902,7 +897,7 @@ fn segments(id: &'static str, label: &'static str, options: &[(&'static str, boo
 
 /// A small button (`spoken`: what a screen reader calls it).
 fn button(id: &'static str, label: &'static str, spoken: impl Into<SharedString>, ui: &Ui, click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<gpui::Div> {
-    ring(
+    theme::focus_ring(
         div()
             .id(id)
             .role(Role::Button)
@@ -921,14 +916,14 @@ fn button(id: &'static str, label: &'static str, spoken: impl Into<SharedString>
             .hover(|d| d.bg(ui.text.opacity(0.12)))
             .on_click(move |_, window, cx| click(window, cx))
             .child(label),
-        ui,
+        ui.accent.opacity(0.7),
     )
 }
 
 /// A web link, in the muted colour, the accent on hover; opens in the browser.
 fn link(id: &'static str, label: &'static str, url: &'static str, ui: &Ui) -> Stateful<gpui::Div> {
     let accent = ui.accent;
-    ring(
+    theme::focus_ring(
         div()
             .id(id)
             .role(Role::Link)
@@ -939,7 +934,7 @@ fn link(id: &'static str, label: &'static str, url: &'static str, ui: &Ui) -> St
             .hover(move |d| d.text_color(accent))
             .on_click(move |_, _, cx| cx.open_url(url))
             .child(label),
-        ui,
+        ui.accent.opacity(0.7),
     )
 }
 
@@ -968,7 +963,7 @@ impl Render for SettingsWindow {
             _ => self.about_page(&ui),
         };
         let title = (self.page < 3).then(|| page_title(PAGES[self.page]));
-        let close = ring(
+        let close = theme::focus_ring(
             div()
                 .id("settings-close")
                 .role(Role::Button)
@@ -988,7 +983,7 @@ impl Render for SettingsWindow {
                 .hover(|d| d.bg(ui.text.opacity(0.08)).text_color(ui.text))
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .child("×"),
-            &ui,
+            ui.accent.opacity(0.7),
         );
         let picker = self.picking.map(|what| self.picker(what, &ui, cx));
         div()

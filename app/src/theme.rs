@@ -24,24 +24,8 @@ use notify::Watcher;
 /// The palette that follows the GTK theme.
 pub const SYSTEM: &str = "system";
 
-pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, hsla};
+pub use libnevis::theme::{DEFAULT_BODY, DEFAULT_MONO, focus_button, focus_ring, hsla};
 
-/// A keyboard-focus ring: a 2 px border, transparent until focus comes by keys (loom's).
-pub fn focus_ring<E: gpui::InteractiveElement + gpui::Styled>(el: E, ring: Hsla) -> E {
-    use gpui::Styled as _;
-    el.border_2().border_color(gpui::transparent_black()).focus_visible(move |d| d.border_color(ring))
-}
-
-/// An icon button the keyboard reaches (Tab, F6) by `focus`, with a focus ring; Enter and Space
-/// press it (`tabs::bind_keys`), and a click leaves the focus where it was.
-pub fn focus_button(el: gpui::Stateful<gpui::Div>, focus: &gpui::FocusHandle, ring: Hsla) -> gpui::Stateful<gpui::Div> {
-    use gpui::InteractiveElement;
-    let el = el
-        .key_context("Button")
-        .track_focus(focus)
-        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default());
-    focus_ring(el, ring)
-}
 use libnevis::Style;
 use libnevis::caret::CaretBlink;
 

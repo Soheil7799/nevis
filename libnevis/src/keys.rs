@@ -45,6 +45,15 @@ pub struct DefaultKey {
     pub scope: Scope,
 }
 
+impl DefaultKey {
+    /// Whether the key runs a command. False for `"zed::NoAction"`, a key taken away from a
+    /// part of the editor (Enter on a focused find-bar button, which presses it): a host
+    /// building a shortcut sheet or a command palette from `DEFAULT_KEYS` skips those.
+    pub fn is_command(&self) -> bool {
+        self.action != "zed::NoAction"
+    }
+}
+
 /// Keys the default table never binds: a host (loom) uses them for its own commands.
 pub const HOST_KEYS: &[&str] = &[
     "ctrl-n", "ctrl-j", "ctrl-p", "ctrl-b", "ctrl-e", "ctrl-,", "ctrl-/", "ctrl-`", "alt-1", "alt-2", "alt-3", "alt-4",
@@ -322,6 +331,13 @@ mod tests {
         assert_eq!(shortcut_aria(&bound, "x"), "F3");
         assert_eq!(shortcut_aria(&bound[1..], "x"), "");
         assert_eq!(shortcut_aria(&[], "Ctrl+W"), "Ctrl+W");
+    }
+
+    #[test]
+    fn a_key_taken_away_is_no_command() {
+        let taken: Vec<&DefaultKey> = DEFAULT_KEYS.iter().filter(|k| !k.is_command()).collect();
+        assert!(!taken.is_empty() && taken.iter().all(|k| k.action == "zed::NoAction"));
+        assert!(DEFAULT_KEYS.iter().filter(|k| k.is_command()).all(|k| k.action.starts_with("libnevis::")));
     }
 
     #[test]

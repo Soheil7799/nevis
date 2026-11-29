@@ -222,6 +222,25 @@ pub fn muted(c: &Colors) -> Hsla {
     )
 }
 
+/// A keyboard-focus ring: a 2 px border, transparent until the focus comes by keys. Hosts pass
+/// the accent at 0.7 opacity, as the find bar's buttons have it.
+pub fn focus_ring<E: gpui::InteractiveElement + gpui::Styled>(el: E, ring: Hsla) -> E {
+    use gpui::Styled as _;
+    el.border_2().border_color(gpui::transparent_black()).focus_visible(move |d| d.border_color(ring))
+}
+
+/// A button the keyboard reaches by `focus` (Tab, F6), with `focus_ring`'s ring, in the key
+/// context "Button" (where the default keys leave Enter to press it); a click leaves the focus
+/// where it was, so typing goes on in a field.
+pub fn focus_button(el: gpui::Stateful<gpui::Div>, focus: &gpui::FocusHandle, ring: Hsla) -> gpui::Stateful<gpui::Div> {
+    use gpui::InteractiveElement as _;
+    let el = el
+        .key_context("Button")
+        .track_focus(focus)
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default());
+    focus_ring(el, ring)
+}
+
 /// nevis's colour as GPUI's.
 pub fn hsla(c: Rgb) -> Hsla {
     Rgba {

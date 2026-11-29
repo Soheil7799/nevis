@@ -55,11 +55,16 @@ actions!(
         CloseTab,
         /// Opens the file of the tab closed last.
         ReopenTab,
-        /// The keyboard focus to the window's next control (Tab in the tab bar and the sidebar,
-        /// F6 anywhere: from the note, whose Tab indents).
+        /// The keyboard focus to the next control of the tab bar or the sidebar (Tab), round
+        /// again after its last.
         NextControl,
-        /// The keyboard focus to the window's previous control (Shift+Tab, Shift+F6).
+        /// The keyboard focus to the previous control of the tab bar or the sidebar (Shift+Tab).
         PreviousControl,
+        /// The keyboard focus to the window's next part (F6, from anywhere: the note's Tab
+        /// indents): the sidebar, the tab bar, the find bar, the note, at each one's first control.
+        NextRegion,
+        /// The keyboard focus to the window's previous part (Shift+F6).
+        PreviousRegion,
         NextTab,
         PrevTab,
         MoveTabLeft,
@@ -131,8 +136,8 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-8", Tab8, context),
         KeyBinding::new("alt-9", Tab9, context),
         // As GNOME's F6 between a window's parts: Tab is the note's own, and Ctrl+Tab switches tabs.
-        KeyBinding::new("f6", NextControl, context),
-        KeyBinding::new("shift-f6", PreviousControl, context),
+        KeyBinding::new("f6", NextRegion, context),
+        KeyBinding::new("shift-f6", PreviousRegion, context),
         KeyBinding::new("tab", NextControl, Some("TabBar")),
         KeyBinding::new("shift-tab", PreviousControl, Some("TabBar")),
         KeyBinding::new("tab", NextControl, Some("Sidebar")),
@@ -482,6 +487,19 @@ impl Tabs {
         }
     }
 
+    /// A tab's × pressed. From the keyboard on a background tab, the focus stays in the tab
+    /// bar, on the × that takes its place (the new-tab + after the last), so the next can be
+    /// closed too; closing the front tab, or by the pointer, puts the note in front as before.
+    fn close_by_button(&mut self, id: EntityId, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else { return };
+        let background = ix != self.active;
+        self.close(id, window, cx);
+        if keyboard && background && self.index_of(id).is_none() && self.bar_shown() && !window.has_active_prompt() {
+            let next = self.tabs.get(ix).map_or(&self.new_tab_focus, |tab| &tab.close_focus);
+            window.focus(next, cx);
+        }
+    }
+
     /// The tab with `id` goes (its draft with it); the window goes with its last tab.
     fn remove(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
@@ -528,6 +546,61 @@ impl Tabs {
         if count > 1 {
             let ix = (self.active as isize + by).rem_euclid(count) as usize;
             self.select(ix, window, cx);
+        }
+    }
+
+    /// A single tab needs no tab bar, unless the settings say otherwise.
+    fn bar_shown(&self) -> bool {
+        self.tabs.len() > 1 || settings::get().tab_bar_always
+    }
+
+    /// The window's parts in F6's order, those shown: the sidebar, the tab bar, the find bar
+    /// and the note; each as its first control and whether the focus is in it.
+    fn regions(&self, window: &Window, cx: &App) -> Vec<(FocusHandle, bool)> {
+        let mut regions = Vec::new();
+        if let Some(sidebar) = self.sidebar_view() {
+            let focus = sidebar.focus_handle(cx);
+            let inside = focus.contains_focused(window, cx);
+            regions.push((focus, inside));
+        }
+        if self.bar_shown() {
+            let mut stops: Vec<&FocusHandle> = self.tabs.iter().map(|tab| &tab.close_focus).collect();
+            stops.extend([&self.new_tab_focus, &self.settings_focus]);
+            regions.push((stops[0].clone(), stops.iter().any(|stop| stop.is_focused(window))));
+        }
+        if let Some(editor) = self.current() {
+            let find = editor.read(cx).find_bar_controls(cx);
+            if let Some(first) = find.first() {
+                regions.push((first.clone(), find.iter().any(|c| c.contains_focused(window, cx))));
+            }
+            let note = editor.focus_handle(cx);
+            let inside = note.contains_focused(window, cx);
+            regions.push((note, inside));
+        }
+        regions
+    }
+
+    /// F6 and Shift+F6, as GTK's: the focus to the next (or previous) part's first control.
+    fn step_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let regions = self.regions(window, cx);
+        let inside: Vec<bool> = regions.iter().map(|r| r.1).collect();
+        if let Some(to) = region_after(&inside, forward) {
+            window.focus(&regions[to].0, cx);
+        }
+    }
+
+    /// Tab and Shift+Tab in the tab bar or the sidebar: its next (or previous) control, round
+    /// again inside it; F6 leaves it.
+    fn step_control(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.regions(window, cx).iter().position(|r| r.1) else {
+            return if forward { window.focus_next(cx) } else { window.focus_prev(cx) };
+        };
+        // Round the window's tab order until back in this part: at most once round.
+        for _ in 0..1000 {
+            if forward { window.focus_next(cx) } else { window.focus_prev(cx) }
+            if self.regions(window, cx).get(at).is_some_and(|r| r.1) {
+                return;
+            }
         }
     }
 
@@ -834,6 +907,7 @@ impl Tabs {
                     strikethrough: None,
                 })
                 .collect();
+            let plain_name = name.clone();
             let name = StyledText::new(name).with_runs(runs);
             div()
                 .id(("tab", id.as_u64()))
@@ -916,6 +990,8 @@ impl Tabs {
                             true => Tooltip::new("Close tab").keys(close_keys.0.clone()),
                             false => Tooltip::new("Close tab"),
                         }.focus(&tab.close_focus))
+                        // After the tooltip's: which tab it closes, for assistive technology.
+                        .aria_label(close_label(&plain_name))
                         .when(front, |d| d.aria_keyshortcuts(close_keys.1.clone()))
                         .min_w(px(10.))
                         // The focus ring's 2 px inside the room it had.
@@ -935,9 +1011,9 @@ impl Tabs {
                         // A background tab's ×, unseen until hovered, shows while focused (this
                         // replaces `focus_button`'s ring, so the ring again).
                         .focus_visible(move |s| s.text_color(text).border_color(ring))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
-                        )
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.close_by_button(id, event.is_keyboard(), window, cx)
+                        }))
                         .child(if dot { "●" } else { "×" }),
                 )
         });
@@ -983,6 +1059,26 @@ impl Tabs {
             )
             .child(gear(&self.tooltips, &self.settings_focus, settings_keys, (muted, text, ring)))
     }
+}
+
+/// What a tab's close button says to assistive technology: "Close notes.md".
+fn close_label(name: &str) -> String {
+    format!("Close {name}")
+}
+
+/// F6's next part (`forward`) or previous one, round again, from the one the focus is in
+/// (`inside`, one flag per part); from none, the first (or the last). None without parts.
+fn region_after(inside: &[bool], forward: bool) -> Option<usize> {
+    let count = inside.len();
+    if count == 0 {
+        return None;
+    }
+    Some(match inside.iter().position(|&i| i) {
+        Some(at) if forward => (at + 1) % count,
+        Some(at) => (at + count - 1) % count,
+        None if forward => 0,
+        None => count - 1,
+    })
 }
 
 /// The page panel's margin in the frame and its corners (GTK nevis's `.nevis-island`).
@@ -1418,8 +1514,7 @@ impl Render for Tabs {
             self.title = title;
         }
         crate::devhooks::drawing(self.current(), cx);
-        // A single tab needs no tab bar, unless the settings say otherwise.
-        let bar = self.tabs.len() > 1 || settings::get().tab_bar_always;
+        let bar = self.bar_shown();
         let colors = &cx.global::<Theme>().colors;
         let page_color = hsla(colors.background);
         div()
@@ -1450,8 +1545,10 @@ impl Render for Tabs {
                 }
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, w, cx| this.reopen(w, cx)))
-            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &NextControl, w, cx| this.step_control(true, w, cx)))
+            .on_action(cx.listener(|this, _: &PreviousControl, w, cx| this.step_control(false, w, cx)))
+            .on_action(cx.listener(|this, _: &NextRegion, w, cx| this.step_region(true, w, cx)))
+            .on_action(cx.listener(|this, _: &PreviousRegion, w, cx| this.step_region(false, w, cx)))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step(-1, w, cx)))
             .on_action(cx.listener(|this, _: &MoveTabLeft, w, cx| this.move_current(-1, w, cx)))
@@ -1566,12 +1663,187 @@ mod tests {
         assert_eq!(bound("shift-tab", &["Tabs", "Sidebar"]), Some("tabs::PreviousControl"));
         // The note keeps Tab (it indents); F6 leaves it.
         assert_eq!(bound("tab", &["Tabs", "Editor", "Text"]), Some("libnevis::Tab"));
-        assert_eq!(bound("f6", &["Tabs", "Editor", "Text"]), Some("tabs::NextControl"));
-        assert_eq!(bound("shift-f6", &["Tabs", "Editor", "Text"]), Some("tabs::PreviousControl"));
+        assert_eq!(bound("f6", &["Tabs", "Editor", "Text"]), Some("tabs::NextRegion"));
+        assert_eq!(bound("shift-f6", &["Tabs", "Editor", "Text"]), Some("tabs::PreviousRegion"));
+        assert_eq!(bound("f6", &["Tabs", "TabBar", "Button"]), Some("tabs::NextRegion"));
         // A focused button takes Enter and Space itself, as a click, not the sidebar's Activate.
         assert_eq!(bound("enter", &["Tabs", "Sidebar"]), Some("sidebar::Activate"));
         assert_eq!(bound("enter", &["Tabs", "Sidebar", "Button"]), None);
         assert_eq!(bound("space", &["Tabs", "TabBar", "Button"]), None);
+    }
+
+    #[test]
+    fn f6_goes_round_the_parts_from_the_one_with_the_focus() {
+        assert_eq!(region_after(&[false, true, false], true), Some(2));
+        assert_eq!(region_after(&[false, false, true], true), Some(0));
+        assert_eq!(region_after(&[true, false, false], false), Some(2));
+        assert_eq!(region_after(&[false, false], true), Some(0));
+        assert_eq!(region_after(&[false, false], false), Some(1));
+        assert_eq!(region_after(&[], true), None);
+    }
+
+    #[test]
+    fn a_close_button_names_its_tab() {
+        assert_eq!(close_label("notes.md"), "Close notes.md");
+        assert_eq!(close_label("یادداشت.md, unsaved"), "Close یادداشت.md, unsaved");
+    }
+
+    /// A headless window of `count` empty tabs (no session kept), drawn once.
+    fn with_tabs(count: usize, test: impl AsyncFnOnce(gpui::WindowHandle<Tabs>, &mut gpui::AsyncApp) + 'static) {
+        session::disable();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let to_end = ran.clone();
+        gpui_platform::headless().run(move |cx| {
+            libnevis::fonts::load(cx);
+            cx.set_global(crate::theme::resolve(Path::new("/nonexistent"), false));
+            cx.set_global(crate::prefs::Current(settings::get()));
+            libnevis::bind_default_keys(cx, libnevis::keys::DEFAULT_CONTEXT).unwrap();
+            bind_keys(cx);
+            let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(900.), px(700.)));
+            let options = gpui::WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
+            let window = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| {
+                        let mut tabs = Tabs::new(None, window, cx);
+                        for _ in 0..count {
+                            tabs.new_tab(window, cx);
+                        }
+                        tabs
+                    })
+                })
+                .unwrap();
+            cx.spawn(async move |cx| {
+                draw(window, cx);
+                test(window, cx).await;
+                to_end.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(ran.get(), "the headless app quit before the test ran to its end");
+    }
+
+    fn draw(window: gpui::WindowHandle<Tabs>, cx: &mut gpui::AsyncApp) {
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    }
+
+    fn keys(window: gpui::WindowHandle<Tabs>, strokes: &'static str, cx: &mut gpui::AsyncApp) {
+        for stroke in strokes.split_whitespace() {
+            let stroke = gpui::Keystroke::parse(stroke).unwrap();
+            cx.update_window(window.into(), move |_, window, cx| window.dispatch_keystroke(stroke, cx))
+            .unwrap();
+            draw(window, cx);
+        }
+    }
+
+    /// Enter pressed and released, as GPUI's keyboard click on a focused button needs.
+    fn press_enter(window: gpui::WindowHandle<Tabs>, cx: &mut gpui::AsyncApp) {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        for event in [
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false }),
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: keystroke.clone() }),
+        ] {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        }
+        draw(window, cx);
+    }
+
+    /// F6 goes tab bar, find bar, note, round again, landing on each part's first control;
+    /// Shift+F6 back; from a find-bar button too. Tab in the tab bar stays in it.
+    #[test]
+    fn f6_moves_between_the_parts_of_the_window() {
+        with_tabs(2, async |window, cx| {
+            window
+                .update(cx, |tabs, w, cx| {
+                    let editor = tabs.current().unwrap().clone();
+                    w.focus(&editor.focus_handle(cx), cx);
+                })
+                .unwrap();
+            draw(window, cx);
+            keys(window, "ctrl-f", cx);
+            let at = |cx: &mut gpui::AsyncApp| {
+                window
+                    .update(cx, |tabs, w, cx| {
+                        let editor = tabs.current().unwrap().read(cx);
+                        let find = editor.find_bar_controls(cx);
+                        if tabs.tabs[0].close_focus.is_focused(w) {
+                            "first close"
+                        } else if tabs.tabs.iter().any(|t| t.close_focus.is_focused(w)) || tabs.new_tab_focus.is_focused(w) || tabs.settings_focus.is_focused(w) {
+                            "tab bar"
+                        } else if find[0].is_focused(w) {
+                            "find field"
+                        } else if find.iter().any(|c| c.is_focused(w)) {
+                            "find button"
+                        } else if editor.focus_handle(cx).is_focused(w) {
+                            "note"
+                        } else {
+                            "elsewhere"
+                        }
+                    })
+                    .unwrap()
+            };
+            assert_eq!(at(cx), "find field");
+            keys(window, "f6", cx);
+            assert_eq!(at(cx), "note");
+            keys(window, "f6", cx);
+            assert_eq!(at(cx), "first close");
+            keys(window, "tab", cx);
+            assert_eq!(at(cx), "tab bar");
+            // Round the bar's ×, ×, + and gear, and back to the first ×: never out of it.
+            keys(window, "tab tab tab", cx);
+            assert_eq!(at(cx), "first close");
+            keys(window, "shift-tab", cx);
+            assert_eq!(at(cx), "tab bar");
+            keys(window, "f6", cx);
+            assert_eq!(at(cx), "find field");
+            keys(window, "tab", cx);
+            assert_eq!(at(cx), "find button");
+            keys(window, "f6", cx);
+            assert_eq!(at(cx), "note");
+            keys(window, "shift-f6 shift-f6", cx);
+            assert_eq!(at(cx), "first close");
+        });
+    }
+
+    /// Enter on a background tab's × closes it and leaves the focus on the × now in its place
+    /// (or on the + after the last); on the front tab's ×, the note in front gets the focus.
+    #[test]
+    fn enter_on_a_background_close_button_keeps_the_focus_in_the_bar() {
+        with_tabs(4, async |window, cx| {
+            let focus_close = |ix: usize, cx: &mut gpui::AsyncApp| {
+                window.update(cx, |tabs, w, cx| w.focus(&tabs.tabs[ix].close_focus, cx)).unwrap();
+                draw(window, cx);
+            };
+            // The fourth tab is in front.
+            focus_close(1, cx);
+            press_enter(window, cx);
+            window
+                .update(cx, |tabs, w, _| {
+                    assert_eq!((tabs.tabs.len(), tabs.active), (3, 2));
+                    assert!(tabs.tabs[1].close_focus.is_focused(w), "on the next ×");
+                })
+                .unwrap();
+            window.update(cx, |tabs, w, cx| tabs.select(0, w, cx)).unwrap();
+            focus_close(2, cx);
+            press_enter(window, cx);
+            window
+                .update(cx, |tabs, w, _| {
+                    assert_eq!(tabs.tabs.len(), 2);
+                    assert!(tabs.new_tab_focus.is_focused(w), "the last tab closed: on the +");
+                })
+                .unwrap();
+            focus_close(0, cx);
+            press_enter(window, cx);
+            window
+                .update(cx, |tabs, w, cx| {
+                    assert_eq!(tabs.tabs.len(), 1);
+                    assert!(tabs.current().unwrap().focus_handle(cx).is_focused(w), "the front tab closed: the note");
+                })
+                .unwrap();
+        });
     }
 
     /// The draft name, and what was written and removed, after each step.
