@@ -2,7 +2,7 @@
 
 libnevis follows semantic versioning from 0.1.0. Each API change gets an entry here.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-29)
 
 The first version: nevis's GPUI editor as a library.
 
