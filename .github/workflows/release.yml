@@ -1,7 +1,7 @@
 # A GitHub release for each version tag. To make one:
 #   ./release.sh 0.4.0                # sets the version, commits it and tags v0.4.0
 #   git push origin main v0.4.0       # then this builds the release and publishes it
-# The release gets nevis-gpui-<version>-x86_64-linux.tar.gz (nevis on GPUI: both programs,
+# The release gets nevis-<version>-x86_64-linux.tar.gz (nevis on GPUI: both programs,
 # built on Ubuntu 24.04 so they run there and on newer systems, with install.sh, the desktop
 # entry, the user service and the licences; app/package.sh) and its SHA-256 sum.
 name: Release
@@ -43,7 +43,7 @@ jobs:
           # package.sh's flags, so its build below reuses this one.
           echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." >> "$GITHUB_ENV"
           RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
-            cargo test --release --locked -p nevis-editor
+            cargo test --release --locked -p nevis
 
       - name: Build and package
         run: LOCAL=1 JOBS=4 app/package.sh
@@ -52,4 +52,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/nevis-gpui-*-x86_64-linux.tar.gz* --title "nevis ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/nevis-*-x86_64-linux.tar.gz* --title "nevis ${GITHUB_REF_NAME#v}" --generate-notes

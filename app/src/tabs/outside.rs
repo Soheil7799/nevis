@@ -73,7 +73,7 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) {
         Ok(()) => activate(front, cx),
         // The window in front can't take them (it went meanwhile): a new one does.
         Err(err) => {
-            eprintln!("nevis-gpui: the window in front didn't open them: {err}");
+            eprintln!("nevis: the window in front didn't open them: {err}");
             report(window(None, again.0, again.1, cx));
         }
     }
@@ -97,7 +97,7 @@ fn first(paths: Vec<PathBuf>, cx: &mut App) {
     };
     let folder = given.or_else(|| restored.as_ref().and_then(|w| w.folder.clone()));
     if let Err(err) = window(restored, folder, files, cx) {
-        eprintln!("nevis-gpui: no window: {err}");
+        eprintln!("nevis: no window: {err}");
         if !crate::service::is_service(cx) {
             cx.quit();
         }
@@ -135,7 +135,7 @@ fn window(
 
 fn report(opened: Result<WindowHandle<Tabs>, String>) {
     if let Err(err) = opened {
-        eprintln!("nevis-gpui: no window: {err}");
+        eprintln!("nevis: no window: {err}");
     }
 }
 

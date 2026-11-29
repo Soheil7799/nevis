@@ -1,5 +1,5 @@
 [Unit]
-Description=nevis text editor, kept running so files open instantly
+Description=nevis, kept running so files open instantly
 PartOf=graphical-session.target
 After=graphical-session.target
 # The compositor restarting takes nevis down with it; give it time to come back.
@@ -7,9 +7,10 @@ StartLimitIntervalSec=60
 StartLimitBurst=10
 
 [Service]
-Type=dbus
-BusName=dev.shirvani.Nevis
-ExecStart=@BINDIR@/nevis-app --gapplication-service
+# No D-Bus name: nevis finds it by its socket, $XDG_RUNTIME_DIR/nevis/dev.shirvani.Nevis.sock.
+Type=exec
+ExecStart=@BINDIR@/nevis-app --service
+# SIGTERM (stop, restart, logging out) keeps every tab and its unsaved text first.
 Restart=on-failure
 RestartSec=3
 

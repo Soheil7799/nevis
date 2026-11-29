@@ -214,7 +214,7 @@ impl SettingsWindow {
                 let typed = if typed.starts_with('#') { typed } else { format!("#{typed}") };
                 match Rgb::hex(&typed) {
                     Some(color) => self.use_color(Some(color), window, cx),
-                    None => eprintln!("nevis-gpui: not a colour: {typed}"),
+                    None => eprintln!("nevis: not a colour: {typed}"),
                 }
             }
             Some(Picking::Font(code)) => {
@@ -323,7 +323,7 @@ impl SettingsWindow {
         let folder = button("themes-folder", "Open folder", "Open the themes folder", ui, |_, cx| {
             match look::themes_folder(&theme::config_home()) {
                 Ok(dir) => cx.open_with_system(&dir),
-                Err(err) => eprintln!("nevis-gpui: themes folder: {err}"),
+                Err(err) => eprintln!("nevis: themes folder: {err}"),
             }
         });
         let tiles = look::of_mode(&self.palettes, dark)

@@ -445,7 +445,7 @@ impl Tabs {
             (Some(path), None) => match read(path) {
                 Ok(read) => read,
                 Err(err) => {
-                    eprintln!("nevis-gpui: not restored: {err}");
+                    eprintln!("nevis: not restored: {err}");
                     return false;
                 }
             },
@@ -528,7 +528,7 @@ impl Tabs {
                     .unwrap_or_default();
                 // Every tab was answered for; only the windows set aside are at stake.
                 if let Err(err) = session::store(&Session { windows: dormant }) {
-                    eprintln!("nevis-gpui: session not kept: {err}");
+                    eprintln!("nevis: session not kept: {err}");
                 }
             }
             window.remove_window();
@@ -684,7 +684,7 @@ impl Tabs {
     }
 
     fn alert(&mut self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("nevis-gpui: {message}: {detail}");
+        eprintln!("nevis: {message}: {detail}");
         drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
     }
 
@@ -1139,7 +1139,7 @@ fn gear(
                     for path in [teeth, ring] {
                         match path.build() {
                             Ok(path) => window.paint_path(path, muted),
-                            Err(err) => eprintln!("nevis-gpui: gear: {err}"),
+                            Err(err) => eprintln!("nevis: gear: {err}"),
                         }
                     }
                 },
@@ -1313,7 +1313,7 @@ impl Global for StoreFailing {}
 fn report_store(result: io::Result<()>, cx: &mut App) {
     let was = std::mem::replace(&mut cx.default_global::<StoreFailing>().0, result.is_err());
     if let Err(err) = result {
-        eprintln!("nevis-gpui: session not kept: {err}");
+        eprintln!("nevis: session not kept: {err}");
         if !was {
             let detail = format!("{err}. Save your notes: until then they may not come back after nevis quits.");
             alert_anywhere("Unsaved changes can't be kept for next time", &detail, cx);
@@ -1332,7 +1332,7 @@ fn alert_anywhere(message: &str, detail: &str, cx: &mut App) {
         })
     });
     if !matches!(shown, Some(Ok(()))) {
-        eprintln!("nevis-gpui: no window for: {message}");
+        eprintln!("nevis: no window for: {message}");
     }
 }
 
@@ -1353,7 +1353,7 @@ pub fn store(cx: &mut App) -> io::Result<()> {
 /// stay) instead of quitting.
 fn ask_before_quitting(err: Option<String>, cx: &mut App) {
     if let Some(err) = &err {
-        eprintln!("nevis-gpui: session not kept: {err}");
+        eprintln!("nevis: session not kept: {err}");
     }
     let handles: Vec<gpui::WindowHandle<Tabs>> =
         cx.windows().into_iter().filter_map(|w| w.downcast::<Tabs>()).collect();
@@ -1397,7 +1397,7 @@ fn ask_before_quitting(err: Option<String>, cx: &mut App) {
         .detach();
     });
     if shown.is_err() {
-        eprintln!("nevis-gpui: no window to ask in; nevis stays open");
+        eprintln!("nevis: no window to ask in; nevis stays open");
     }
 }
 
@@ -1508,7 +1508,7 @@ impl Render for Tabs {
         if title != self.title {
             if std::env::var_os("NEVIS_CONTROL").is_some() {
                 // For flow scripts, which can't see the title bar.
-                eprintln!("nevis-gpui: title: {title}");
+                eprintln!("nevis: title: {title}");
             }
             window.set_window_title(&title);
             self.title = title;
@@ -1566,7 +1566,7 @@ impl Render for Tabs {
             .on_action(cx.listener(|_, _: &NewWindow, _, cx| {
                 cx.defer(|cx| {
                     if let Err(err) = open_window(None, |_, _, _| {}, cx) {
-                        eprintln!("nevis-gpui: no window: {err}");
+                        eprintln!("nevis: no window: {err}");
                     }
                 });
             }))

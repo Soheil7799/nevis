@@ -156,7 +156,7 @@ impl Tabs {
                 Err(err) => editor.alert("No file dialog", &err, window, cx),
             });
             if let Err(err) = done {
-                eprintln!("nevis-gpui: no editor for the new name: {err}");
+                eprintln!("nevis: no editor for the new name: {err}");
             }
         })
         .detach();

@@ -1,7 +1,7 @@
-//! `nevis-gpui-launch [file… | folder]`: hands the paths to the running nevis-gpui over its
+//! `nevis [file… | folder]`: hands the paths to the running nevis-app over its
 //! socket (`instance.rs`) without loading GPUI, so opening a file costs a few milliseconds;
-//! with none running (or for options and timing runs) it becomes the full app, `nevis-gpui`.
-//! GTK nevis's `nevis` launcher does the same over D-Bus for the GTK app.
+//! with none running (or for options and timing runs) it becomes the full app, `nevis-app`.
+//! (GTK nevis, up to 0.3.0, had a `nevis` launcher doing the same over D-Bus.)
 
 // The app's side (claim, serve) goes unused here.
 #[allow(dead_code)]
@@ -19,17 +19,17 @@ fn main() {
             Ok(()) => return,
             Err(instance::HandOverError::NotRunning) => {}
             Err(instance::HandOverError::Failed(why)) => {
-                eprintln!("nevis-gpui-launch: the running nevis didn't take it: {why}");
+                eprintln!("nevis: the running nevis didn't take it: {why}");
                 std::process::exit(1);
             }
         }
     }
     let app = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("nevis-gpui")))
+        .and_then(|exe| exe.parent().map(|dir| dir.join("nevis-app")))
         .filter(|path| path.exists())
-        .unwrap_or_else(|| "nevis-gpui".into());
+        .unwrap_or_else(|| "nevis-app".into());
     let error = Command::new(app).args(&args).exec();
-    eprintln!("nevis-gpui-launch: could not start nevis-gpui: {error}");
+    eprintln!("nevis: could not start nevis-app: {error}");
     std::process::exit(1);
 }

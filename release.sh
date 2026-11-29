@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gets a release ready: `./release.sh 0.4.0` sets that version (app/Cargo.toml, Cargo.lock),
 # commits it and tags v0.4.0. Pushing the tag (`git push origin main v0.4.0`) has GitHub build
-# and publish nevis-gpui's release
+# and publish nevis's release
 # (.github/workflows/release.yml).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -20,7 +20,7 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
     exit 1
 fi
 
-# The GTK app (Cargo.toml, packaging/arch) is no longer released: it stays at its last version.
+# Only the app (app/Cargo.toml) has a version: the GTK app, up to 0.3.0, is gone from here.
 sed -i "0,/^version = .*/s//version = \"$version\"/" app/Cargo.toml
 cargo update --workspace --offline --quiet # Cargo.lock follows
 if [[ -n $(git status --porcelain) ]]; then

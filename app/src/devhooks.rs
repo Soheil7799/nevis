@@ -25,7 +25,7 @@
 //! - Test runs keep away from the real settings and themes with `XDG_CONFIG_HOME=<dir>`.
 //!
 //! Pictures need headless gamescope (`app/bench/shot.sh`, or `gamescope --backend headless
-//! --expose-wayland -- nevis-gpui note.md`): GPUI can't render a window offscreen on Linux, and
+//! --expose-wayland -- nevis-app note.md`): GPUI can't render a window offscreen on Linux, and
 //! a compositor may draw no frames for a window on a hidden workspace.
 //! shortcut: gamescope only; implement GPUI's `render_to_image` for Linux to snap anywhere.
 
@@ -62,7 +62,7 @@ pub fn drawing(editor: Option<&Entity<Editor>>, cx: &mut App) {
         cx.spawn(async move |cx: &mut AsyncApp| {
             cx.background_executor().timer(wait).await;
             if let Err(err) = cx.background_spawn(async move { snap(&path) }).await {
-                eprintln!("nevis-gpui: NEVIS_SNAPSHOT: {err}");
+                eprintln!("nevis: NEVIS_SNAPSHOT: {err}");
             }
             cx.update(|cx| cx.quit());
         })
@@ -87,7 +87,7 @@ pub fn drawing(editor: Option<&Entity<Editor>>, cx: &mut App) {
             if let Some(args) = args
                 && let Err(err) = input(command, &args, cx)
             {
-                eprintln!("nevis-gpui: NEVIS_{}: {err}", command.to_uppercase());
+                eprintln!("nevis: NEVIS_{}: {err}", command.to_uppercase());
             }
         }
     });
@@ -150,7 +150,7 @@ pub fn start(cx: &mut App) {
                     continue;
                 };
                 if let Err(err) = std::fs::remove_file(&path) {
-                    eprintln!("nevis-gpui: NEVIS_CONTROL: {err}");
+                    eprintln!("nevis: NEVIS_CONTROL: {err}");
                 }
                 for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
                     let result = match line.split_once(':').unwrap_or((line, "")) {
@@ -168,7 +168,7 @@ pub fn start(cx: &mut App) {
                         _ => Err("not a command (quit, snap:<file.png>)".to_owned()),
                     };
                     if let Err(err) = result {
-                        eprintln!("nevis-gpui: NEVIS_CONTROL: {line}: {err}");
+                        eprintln!("nevis: NEVIS_CONTROL: {line}: {err}");
                     }
                 }
             }

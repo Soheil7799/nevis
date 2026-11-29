@@ -104,7 +104,7 @@ impl Picker {
                     }
                     None => window.dispatch_action(action, cx),
                 },
-                Err(err) => eprintln!("nevis-gpui: no command {name}: {err}"),
+                Err(err) => eprintln!("nevis: no command {name}: {err}"),
             }
         });
         Self::new(("Command palette", "Commands", "Run a command", "No commands"), 520., items, None, pick, cx)

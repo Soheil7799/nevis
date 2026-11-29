@@ -1,5 +1,5 @@
 [package]
-name = "nevis-editor"
+name = "nevis"
 version = "0.4.0"
 edition = "2024"
 description = "nevis, a fast text and Markdown editor, on GPUI"
@@ -8,12 +8,13 @@ license = "MIT"
 publish = false
 
 [[bin]]
-name = "nevis-gpui"
+name = "nevis-app"
 path = "src/main.rs"
 
-# Hands files to the running nevis-gpui without loading GPUI (std and libc only).
+# Hands files to the running nevis-app without loading GPUI (std and libc only): the command
+# people type.
 [[bin]]
-name = "nevis-gpui-launch"
+name = "nevis"
 path = "src/launch.rs"
 
 [features]

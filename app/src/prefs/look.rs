@@ -120,7 +120,7 @@ fn to_text(a: &Appearance) -> String {
 /// Written beside and renamed over: the theme watcher never reads half a file.
 fn write_atomically(path: &Path, text: &str) {
     if let Err(err) = nevis_core::disk::write(path, text) {
-        eprintln!("nevis-gpui: {}: {err}", path.display());
+        eprintln!("nevis: {}: {err}", path.display());
     }
 }
 
@@ -218,7 +218,7 @@ mod tests {
     fn config() -> PathBuf {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nevis-gpui-look-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nevis-look-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }

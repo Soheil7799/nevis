@@ -1,6 +1,6 @@
-//! One nevis-gpui per app id, kept ready: later launches' paths come in over the socket
+//! One nevis per app id, kept ready: later launches' paths come in over the socket
 //! (`instance.rs`) and open here (`tabs::outside`); `--service` (the systemd user unit,
-//! `data/nevis-gpui.service.in`) keeps running with no window open, as GTK nevis's
+//! `data/nevis.service.in`) keeps running with no window open, as GTK nevis's
 //! `--gapplication-service`; SIGTERM, SIGINT and SIGHUP (`systemctl --user restart`, logging
 //! out, Ctrl+C, the terminal closing) keep every tab first, as Ctrl+Q does, so a restart
 //! brings them back.
@@ -58,7 +58,7 @@ pub fn claim(paths: &[PathBuf], service: bool) -> Option<UnixListener> {
     let listener = claim_socket(paths, service, locked);
     if !locked {
         eprintln!(
-            "nevis-gpui: another nevis-gpui keeps the session ({}): this one keeps none, and asks about unsaved changes when it quits",
+            "nevis: another nevis keeps the session ({}): this one keeps none, and asks about unsaved changes when it quits",
             nevis_core::positions::state_dir().display()
         );
         session::disable();
@@ -72,7 +72,7 @@ fn take_session_lock() -> bool {
         Ok(Some(file)) => SESSION_LOCK.set(file).is_ok(),
         Ok(None) => false,
         Err(err) => {
-            eprintln!("nevis-gpui: {}: {err}", path.display());
+            eprintln!("nevis: {}: {err}", path.display());
             false
         }
     }
@@ -87,14 +87,14 @@ fn claim_socket(paths: &[PathBuf], service: bool, locked: bool) -> Option<UnixLi
         // The socket isn't this one's to replace: the process with the lock may be about to
         // listen there. It is handed the paths if it answers; else this one runs alone.
         if service {
-            eprintln!("nevis-gpui: already running (the session is locked)");
+            eprintln!("nevis: already running (the session is locked)");
             std::process::exit(0)
         }
         return match instance::hand_over(&socket, paths) {
             Ok(()) => std::process::exit(0),
             Err(HandOverError::NotRunning) => None,
             Err(HandOverError::Failed(why)) => {
-                eprintln!("nevis-gpui: the running nevis didn't take it: {why}");
+                eprintln!("nevis: the running nevis didn't take it: {why}");
                 std::process::exit(1)
             }
         };
@@ -103,7 +103,7 @@ fn claim_socket(paths: &[PathBuf], service: bool, locked: bool) -> Option<UnixLi
         Ok(Claim::Mine(listener)) => Some(listener),
         // The service started while nevis runs: that one serves.
         Ok(Claim::Running) if service => {
-            eprintln!("nevis-gpui: already running ({})", socket.display());
+            eprintln!("nevis: already running ({})", socket.display());
             std::process::exit(0)
         }
         Ok(Claim::Running) => match instance::hand_over(&socket, paths) {
@@ -111,12 +111,12 @@ fn claim_socket(paths: &[PathBuf], service: bool, locked: bool) -> Option<UnixLi
             // It quit in between: this one runs, alone.
             Err(HandOverError::NotRunning) => None,
             Err(HandOverError::Failed(why)) => {
-                eprintln!("nevis-gpui: the running nevis didn't take it: {why}");
+                eprintln!("nevis: the running nevis didn't take it: {why}");
                 std::process::exit(1)
             }
         },
         Err(err) => {
-            eprintln!("nevis-gpui: running alone ({}): {err}", socket.display());
+            eprintln!("nevis: running alone ({}): {err}", socket.display());
             None
         }
     }
@@ -153,7 +153,7 @@ pub fn listen(listener: Option<UnixListener>, signals: libc::sigset_t, service: 
                 return;
             }
         }
-        eprintln!("nevis-gpui: no longer waiting for stop signals");
+        eprintln!("nevis: no longer waiting for stop signals");
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(asked) = rx.next().await {

@@ -79,7 +79,7 @@ pub fn options(cx: &App) -> Options {
 
 /// The note's right-click menu, as GTK nevis's text menu and its extra items have it: the
 /// editor's commands with the window's own among them.
-/// shortcut: Export, Print and the reading views join once nevis-gpui has them (#11, #19).
+/// shortcut: Export, Print and the reading views join once nevis has them (#11, #19).
 fn menu_items() -> Vec<MenuItem> {
     let mut items = MenuItem::defaults();
     // Before Save, in its group.
@@ -104,7 +104,7 @@ fn keep(options: &Options, cx: &mut App) {
         && saved_language().as_deref() != Some(language)
         && let Err(err) = save_language(language)
     {
-        eprintln!("nevis-gpui: spell language not kept: {err}");
+        eprintln!("nevis: spell language not kept: {err}");
     }
     change(|s| {
         s.line_numbers = options.line_numbers();
@@ -237,7 +237,7 @@ pub fn open(page: Option<usize>, cx: &mut App) {
     };
     match cx.open_window(options, |window, cx| cx.new(|cx| SettingsWindow::new(page, window, cx))) {
         Ok(handle) => cx.default_global::<Open>().window = Some(handle),
-        Err(err) => eprintln!("nevis-gpui: no Settings window: {err}"),
+        Err(err) => eprintln!("nevis: no Settings window: {err}"),
     }
 }
 
@@ -246,7 +246,7 @@ pub fn close(cx: &mut App) {
     let Some(handle) = cx.try_global::<Open>().and_then(|o| o.window) else { return };
     cx.global_mut::<Open>().window = None;
     if let Err(err) = handle.update(cx, |_, window, _| window.remove_window()) {
-        eprintln!("nevis-gpui: Settings: {err}");
+        eprintln!("nevis: Settings: {err}");
     }
 }
 
@@ -260,7 +260,7 @@ pub fn themes_changed(cx: &mut App) {
     if let Some(handle) = window(cx)
         && let Err(err) = handle.update(cx, |settings, _, cx| settings.reread(cx))
     {
-        eprintln!("nevis-gpui: Settings: {err}");
+        eprintln!("nevis: Settings: {err}");
     }
 }
 

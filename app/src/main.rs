@@ -1,12 +1,12 @@
-//! nevis-gpui: nevis on GPUI, under way. A window of notes in tabs, in nevis's theme and fonts,
+//! nevis-app: nevis, a window of notes in tabs, in nevis's theme and fonts,
 //! kept from one run to the next (`tabs.rs`).
 //!
-//! `nevis-gpui [file… | folder]`: the files in tabs and the folder in the sidebar, joining the
+//! `nevis-app [file… | folder]`: the files in tabs and the folder in the sidebar, joining the
 //! last session (Settings: files from outside in a window, alone); with none, the last
 //! session, else an empty note. One runs per app id: a second launch hands its paths to it
-//! (`service.rs`; `nevis-gpui-launch` does so without loading GPUI), and `--service` keeps it
+//! (`service.rs`; `nevis` does so without loading GPUI), and `--service` keeps it
 //! ready with no window. The window's
-//! Wayland app id is `NEVIS_APP_ID` (default `dev.shirvani.NevisGpui`). Dev hooks:
+//! Wayland app id is `NEVIS_APP_ID` (default `dev.shirvani.Nevis`). Dev hooks:
 //! `devhooks.rs`; timing runs: libnevis's `src/bench.rs`.
 
 mod ask;
@@ -38,6 +38,9 @@ actions!(nevis, [Quit]);
 
 fn main() {
     let signals = service::hold_stop_signals();
+    // shortcut: the session and drafts stay in ~/.local/state/nevis-gpui, the folder nevis
+    // 0.4.0 (nevis-gpui) kept them in, so open tabs survive the rename; ~/.local/state/nevis
+    // holds GTK nevis's. Merge the two, keeping both apps' drafts, if one folder is wanted.
     nevis_core::positions::set_state_name("nevis-gpui");
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let service = args.iter().any(|arg| arg == "--service");
@@ -53,7 +56,7 @@ fn main() {
         libnevis::init(cx);
         // Each editor keeps `Options`' default key context, the one bound here.
         if let Err(err) = libnevis::bind_default_keys(cx, libnevis::keys::DEFAULT_CONTEXT) {
-            eprintln!("nevis-gpui: the editor's keys: {err}");
+            eprintln!("nevis: the editor's keys: {err}");
         }
         tabs::bind_keys(cx);
         commands::bind_keys(cx);

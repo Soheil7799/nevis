@@ -161,7 +161,7 @@ impl Sidebar {
         if let Some(watcher) = self.watcher.as_mut() {
             for folder in folders.iter().filter(|f| !self.listed.contains_key(*f)) {
                 if let Err(err) = watcher.watch(folder, notify::RecursiveMode::NonRecursive) {
-                    eprintln!("nevis-gpui: {} not followed: {err}", folder.display());
+                    eprintln!("nevis: {} not followed: {err}", folder.display());
                 }
             }
         }
@@ -189,7 +189,7 @@ impl Sidebar {
         });
         match watcher {
             Ok(watcher) => self.watcher = Some(watcher),
-            Err(err) => return eprintln!("nevis-gpui: the sidebar won't follow the disk: {err}"),
+            Err(err) => return eprintln!("nevis: the sidebar won't follow the disk: {err}"),
         }
         self._changes = Some(cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
@@ -431,7 +431,7 @@ fn page_or_folder(origin: Point<Pixels>, is_dir: bool, open: bool, note: bool, c
 fn paint(path: PathBuilder, color: Hsla, window: &mut Window) {
     match path.build() {
         Ok(path) => window.paint_path(path, color),
-        Err(err) => eprintln!("nevis-gpui: sidebar icon: {err}"),
+        Err(err) => eprintln!("nevis: sidebar icon: {err}"),
     }
 }
 

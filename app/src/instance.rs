@@ -1,4 +1,4 @@
-//! One nevis-gpui per app id. The first one listens on a socket in the user's runtime folder
+//! one nevis per app id. The first one listens on a socket in the user's runtime folder
 //! (`$XDG_RUNTIME_DIR/nevis/<app id>.sock`, the folder 0700, so only the user's processes
 //! reach it); a later launch hands it the paths it was given and exits. Used by the app
 //! (`main.rs`) and by the launcher (`launch.rs`), which loads nothing else: std and libc only.
@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 
 /// The app id when `NEVIS_APP_ID` doesn't say (`NEVIS_APP_ID=dev.shirvani.Nevis<Suffix>`: an
 /// instance of its own, for tests).
-pub const DEFAULT_APP_ID: &str = "dev.shirvani.NevisGpui";
+pub const DEFAULT_APP_ID: &str = "dev.shirvani.Nevis";
 
 pub fn app_id() -> String {
     std::env::var("NEVIS_APP_ID").unwrap_or_else(|_| DEFAULT_APP_ID.to_owned())
 }
 
-/// Timing runs and pictures run alone, beside any running nevis-gpui (and keep no session).
+/// Timing runs and pictures run alone, beside any running nevis (and keep no session).
 pub fn own_process() -> bool {
     ["NEVIS_BENCH", "NEVIS_SNAPSHOT"].iter().any(|var| std::env::var_os(var).is_some())
 }

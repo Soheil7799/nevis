@@ -173,7 +173,7 @@ pub fn init(cx: &mut App) {
     follow_caret_blink(cx);
     match watch(config, cx) {
         Ok(watching) => cx.set_global(watching),
-        Err(err) => eprintln!("nevis-gpui: themes not followed: {err}"),
+        Err(err) => eprintln!("nevis: themes not followed: {err}"),
     }
 }
 
@@ -187,7 +187,7 @@ fn follow_caret_blink(cx: &mut App) {
         // The receiver is gone only when the app quits.
         .spawn(move || follow_blink(OsStr::new("gsettings"), |blink| tx.unbounded_send(blink).is_ok()));
     if let Err(err) = spawned {
-        eprintln!("nevis-gpui: the caret blink is not followed: {err}");
+        eprintln!("nevis: the caret blink is not followed: {err}");
         return;
     }
     cx.spawn(async move |cx| {
@@ -214,7 +214,7 @@ fn follow_blink(program: &OsStr, mut send: impl FnMut(CaretBlink) -> bool) {
     let mut monitor = match monitor {
         Ok(monitor) => monitor,
         Err(err) => {
-            eprintln!("nevis-gpui: caret blink changes are not followed: gsettings monitor: {err}");
+            eprintln!("nevis: caret blink changes are not followed: gsettings monitor: {err}");
             return;
         }
     };
@@ -236,7 +236,7 @@ fn follow_blink(program: &OsStr, mut send: impl FnMut(CaretBlink) -> bool) {
             }
         }
         if !stopped {
-            eprintln!("nevis-gpui: gsettings monitor stopped: caret blink changes are no longer followed");
+            eprintln!("nevis: gsettings monitor stopped: caret blink changes are no longer followed");
         }
     }
     monitor.kill().ok();
@@ -344,7 +344,7 @@ mod tests {
     fn config(files: &[(&str, &str)]) -> PathBuf {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nevis-gpui-theme-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nevis-theme-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (path, text) in files {
             let path = dir.join(path);
