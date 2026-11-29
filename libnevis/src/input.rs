@@ -617,8 +617,14 @@ impl Input {
 
     /// The byte under `p` on screen; `None` until the text is laid out as it is now.
     fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
+        self.hit_at(p).map(|(at, _)| at)
+    }
+
+    /// The byte under `p` on screen and the glyph there, if `p` is on one.
+    fn hit_at(&self, p: Point<Pixels>) -> Option<(usize, Option<usize>)> {
         let laid = self.laid_out()?;
-        Some(laid.lines.index_at(p - laid.origin).min(self.text.len()))
+        let hit = laid.lines.index_and_side_at(p - laid.origin);
+        Some((hit.index.min(self.text.len()), hit.glyph))
     }
 
     fn step(&mut self, left: bool, select: bool, cx: &mut Context<Self>) {
@@ -842,13 +848,15 @@ impl Input {
         true
     }
 
-    /// What a double (`Word`) or triple (`Line`) click at `at` selects.
-    fn unit_at(&self, unit: Unit, at: usize) -> Range<usize> {
+    /// What a double (`Word`) or triple (`Line`) click at `at`, on the glyph at `glyph`,
+    /// selects.
+    fn unit_at(&self, unit: Unit, at: usize, glyph: Option<usize>) -> Range<usize> {
         let (start, end) = line_bounds(&self.text, at);
         match unit {
             Unit::Char => at..at,
             Unit::Word => {
-                let r = words::around(&self.text[start..end], at - start);
+                let glyph = glyph.filter(|g| (start..end).contains(g)).map(|g| g - start);
+                let r = words::around_hit(&self.text[start..end], at - start, glyph);
                 start + r.start..start + r.end
             }
             Unit::Line => start..end,
@@ -858,7 +866,7 @@ impl Input {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Laid out for another text (edited since the last frame): wait for the next one.
-        let Some(at) = self.index_at(e.position) else { return };
+        let Some((at, glyph)) = self.hit_at(e.position) else { return };
         self.end_composition();
         self.selecting = true;
         let unit = match e.click_count {
@@ -870,7 +878,7 @@ impl Input {
             self.drag = (unit, at..at);
             return self.place(at, e.modifiers.shift, cx);
         }
-        let range = self.unit_at(unit, at);
+        let range = self.unit_at(unit, at, glyph);
         self.drag = (unit, range.clone());
         self.set_selection(range, false, cx);
     }
@@ -879,13 +887,13 @@ impl Input {
         if !self.selecting {
             return;
         }
-        let Some(at) = self.index_at(e.position) else { return };
+        let Some((at, glyph)) = self.hit_at(e.position) else { return };
         let (unit, anchor) = self.drag.clone();
         if unit == Unit::Char {
             return self.place(at, true, cx);
         }
         // Word by word (or line by line) from the one first clicked, either way.
-        let under = self.unit_at(unit, at);
+        let under = self.unit_at(unit, at, glyph);
         if under.start < anchor.start {
             self.set_selection(under.start..anchor.end, true, cx);
         } else {
@@ -1112,8 +1120,10 @@ impl Render for Input {
                     .relative()
                     .w_full()
                     .child(text)
+                    // The bar keeps a strip of its own: no text (a Persian line's end) under it.
                     .when(self.multi_line, |d| {
-                        d.child(scrollbar::vertical("input-scrollbar", &self.scroll).color(hsla(c.text)))
+                        d.pr(scrollbar::WIDTH)
+                            .child(scrollbar::vertical("input-scrollbar", &self.scroll).color(hsla(c.text)))
                     }),
             )
     }

@@ -363,3 +363,106 @@ fn reopening_go_to_line_undoes_nothing_set_while_opening() {
         window.read_with(cx, |e, _| assert_eq!(e.cursor(), e.line_start(19))).unwrap();
     });
 }
+
+#[test]
+fn the_current_line_shows_unless_the_selection_spans_lines() {
+    with_editor("one two\nthree".into(), async |window, cx| {
+        let line = |anchor: usize, caret: usize, cx: &mut AsyncApp| {
+            window.update(cx, |e, _, cx| {
+                e.select(anchor, caret, cx);
+                e.current_line()
+            })
+            .unwrap()
+        };
+        assert_eq!(line(9, 9, cx), Some(1), "the caret's line");
+        // As GtkSourceView: a selection within the line keeps it, one across lines hides it.
+        assert_eq!(line(0, 3, cx), Some(0));
+        assert_eq!(line(2, 10, cx), None);
+        window
+            .update(cx, |e, _, cx| {
+                e.set_options(Options::default().with_highlight_current_line(false), cx);
+                e.select(1, 1, cx);
+                assert_eq!(e.current_line(), None, "the option off");
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_double_click_on_a_dot_after_a_word_takes_the_dot() {
+    with_editor("see foo. bar".into(), async |window, cx| {
+        let (dot, y) = window
+            .read_with(cx, |e, _| {
+                let s = &e.shown[0];
+                let x = |i| e.text_left + s.lines.caret(i).x;
+                ((x(7), x(8)), s.top + s.line_height / 2.)
+            })
+            .unwrap();
+        let quarter = (dot.1 - dot.0) / 4.;
+        // Either half of the "." takes the "."; the far half of the "o" before it, the word.
+        for (x, want) in [(dot.0 + quarter, 7..8), (dot.1 - quarter, 7..8), (dot.0 - px(0.5), 4..7)] {
+            let down = MouseDownEvent { button: MouseButton::Left, position: point(x, y), modifiers: Modifiers::none(), click_count: 2, first_mouse: false };
+            send(window, PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent { button: MouseButton::Left, position: point(x, y), modifiers: Modifiers::none(), click_count: 2 };
+            send(window, PlatformInput::MouseUp(up), cx);
+            assert_eq!(window.read_with(cx, |e, _| e.sel.clone()).unwrap(), want, "at {x:?}");
+        }
+    });
+}
+
+#[test]
+fn the_text_column_keeps_clear_of_the_scrollbar() {
+    // A right-aligned Persian line ends at the column's right edge.
+    with_editor(vec!["امروز صبح زود از خانه بیرون رفتم ".repeat(20); 40].join("\n"), async |window, cx| {
+        let (right, caret) = window
+            .read_with(cx, |e, _| {
+                let s = &e.shown[0];
+                (e.text_left + e.heights_width, e.text_left + s.lines.caret(0).x)
+            })
+            .unwrap();
+        let bar = px(800.) - crate::scrollbar::WIDTH;
+        assert!(right <= bar && caret <= bar, "the text ends at {right:?}, the bar starts at {bar:?}");
+    });
+}
+
+#[test]
+fn a_frame_that_changes_nothing_shapes_nothing() {
+    with_editor(vec!["word ".repeat(300); 50].join("\n"), async |window, cx| {
+        let shapings = |cx: &mut AsyncApp| window.read_with(cx, |e, _| e.heights.shapings).unwrap();
+        // Plain text: no Markdown parsed again after an edit, no code colours coming in the
+        // background, both of which shape what shows again.
+        window
+            .update(cx, |e, _, _| {
+                e.markdown = false;
+                e.syntax = crate::syntax::Highlights::new(std::path::Path::new("a.txt"), 50, false);
+            })
+            .unwrap();
+        draw(window, cx);
+        let first = shapings(cx);
+        assert!(first > 0);
+        draw(window, cx);
+        draw(window, cx);
+        assert_eq!(shapings(cx), first, "drawn again: nothing shaped again");
+        // An edit shapes its paragraph again, only it.
+        window.update(cx, |e, _, cx| {
+            e.replace(0..0, "x");
+            cx.notify();
+        })
+        .unwrap();
+        draw(window, cx);
+        assert_eq!(shapings(cx), first + 1);
+        // New colours there: shaped again.
+        window.update(cx, |e, _, cx| e.highlighted(1..2, cx)).unwrap();
+        draw(window, cx);
+        assert_eq!(shapings(cx), first + 2);
+        // Line numbers: a narrower text column, everything in view shaped again.
+        window
+            .update(cx, |e, _, cx| {
+                let on = e.options().line_numbers();
+                e.set_options(e.options().clone().with_line_numbers(!on), cx);
+            })
+            .unwrap();
+        draw(window, cx);
+        assert!(shapings(cx) > first + 3, "{} after {first}", shapings(cx));
+    });
+}

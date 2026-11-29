@@ -85,7 +85,6 @@ use gpui::{
     TextRun, Window, fill, point, px,
 };
 
-use crate::bidi;
 use crate::lines::Lines;
 
 /// A place in the text: a segment, and a byte offset in its text. Positions sort in reading
@@ -171,7 +170,8 @@ impl Unit {
 }
 
 /// The word (or run of spaces or punctuation) a double click at caret position `byte` takes:
-/// [`crate::words::around`], the rule the editor and [`crate::input::Input`] use.
+/// [`crate::words::around`], the rule the editor and [`crate::input::Input`] use where no glyph
+/// was hit. [`TextSelection::press_at`] knows the glyph and uses [`crate::words::around_glyph`].
 pub fn word_at(text: &str, byte: usize) -> Range<usize> {
     crate::words::around(text, byte)
 }
@@ -276,20 +276,7 @@ impl Painted {
     /// The byte of the glyph under `p`, if `p` is on one (not the nearest caret position, which
     /// reaches past a line's ends).
     pub fn glyph_at(&self, p: Point<Pixels>) -> Option<usize> {
-        let lines = self.lines();
-        let local = p - self.bounds().origin;
-        if local.y < px(0.) {
-            return None;
-        }
-        let mut row_ix = (local.y / lines.line_height) as usize;
-        for para in &lines.paras {
-            if let Some(row) = para.rows.get(row_ix) {
-                let x = local.x - bidi::align_offset(para.align, lines.width, row.width);
-                return row.cells.iter().find(|c| x >= c.left && x < c.right).map(|c| para.start + c.index);
-            }
-            row_ix -= para.rows.len();
-        }
-        None
+        self.lines().index_and_side_at(p - self.bounds().origin).glyph
     }
 
     /// Where the link drawn under `p` goes, if `p` is on one of its glyphs (as gpui-kit's text
@@ -407,12 +394,17 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
     /// the word there, or the whole segment, and a drag by that unit begins. With `extend`
     /// (Shift) a single click moves the selection's head instead.
     pub fn press(&mut self, at: Pos<K>, text: &str, click_count: usize, extend: bool) {
+        self.press_on(at, None, text, click_count, extend);
+    }
+
+    /// [`press`](Self::press), on the glyph starting at byte `glyph` when the pointer is on one.
+    fn press_on(&mut self, at: Pos<K>, glyph: Option<usize>, text: &str, click_count: usize, extend: bool) {
         let unit = Unit::from_click_count(click_count);
         let selection = match (unit, self.selection) {
             (Unit::Char, Some(s)) if extend => Selection { head: at, ..s },
             (Unit::Char, _) => Selection::caret(at),
             (unit, _) => {
-                let (lo, hi) = unit_around(unit, at, text);
+                let (lo, hi) = unit_around(unit, at, glyph, text);
                 Selection { anchor: lo, head: hi }
             }
         };
@@ -426,11 +418,16 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
     /// words or segments after a double or triple click, keeping the one first clicked. True
     /// if the selection changed. Nothing happens without a drag.
     pub fn drag(&mut self, at: Pos<K>, text: &str) -> bool {
+        self.drag_on(at, None, text)
+    }
+
+    /// [`drag`](Self::drag), on the glyph starting at byte `glyph` when the pointer is on one.
+    fn drag_on(&mut self, at: Pos<K>, glyph: Option<usize>, text: &str) -> bool {
         let Some(old) = self.selection.filter(|_| self.dragging) else { return false };
         let new = match self.unit {
             Unit::Char => Selection { head: at, ..old },
             unit => {
-                let (under_start, under_end) = unit_around(unit, at, text);
+                let (under_start, under_end) = unit_around(unit, at, glyph, text);
                 let (start, end) = self.unit_anchor;
                 if under_start < start {
                     Selection { anchor: end, head: under_start }
@@ -450,8 +447,8 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
             self.set_selection(None);
             return false;
         };
-        let text = self.painted.get(&at.seg).map(|s| s.text.clone()).unwrap_or_default();
-        self.press(at, &text, click_count, extend);
+        let (text, glyph) = self.text_and_glyph(&at.seg, p);
+        self.press_on(at, glyph, &text, click_count, extend);
         true
     }
 
@@ -461,8 +458,13 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
             return false;
         }
         let Some(at) = self.hit(p) else { return false };
-        let text = self.painted.get(&at.seg).map(|s| s.text.clone()).unwrap_or_default();
-        self.drag(at, &text)
+        let (text, glyph) = self.text_and_glyph(&at.seg, p);
+        self.drag_on(at, glyph, &text)
+    }
+
+    /// Segment `seg`'s text and the glyph of it under `p`, if any.
+    fn text_and_glyph(&self, seg: &K, p: Point<Pixels>) -> (SharedString, Option<usize>) {
+        self.painted.get(seg).map(|s| (s.text.clone(), s.glyph_at(p))).unwrap_or_default()
     }
 
     /// Ends a drag without a release over the text (the button went up outside the window,
@@ -485,11 +487,11 @@ impl<K: Copy + Ord + Hash> TextSelection<K> {
     }
 }
 
-/// The word or segment around `at`, as positions.
-fn unit_around<K: Copy>(unit: Unit, at: Pos<K>, text: &str) -> (Pos<K>, Pos<K>) {
+/// The word or segment around `at` (on the glyph at `glyph`, if known), as positions.
+fn unit_around<K: Copy>(unit: Unit, at: Pos<K>, glyph: Option<usize>, text: &str) -> (Pos<K>, Pos<K>) {
     let range = match unit {
         Unit::Char => at.byte..at.byte,
-        Unit::Word => word_at(text, at.byte),
+        Unit::Word => crate::words::around_hit(text, at.byte, glyph),
         Unit::Paragraph => 0..text.len(),
     };
     (Pos { byte: range.start, ..at }, Pos { byte: range.end, ..at })
