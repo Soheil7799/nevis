@@ -183,6 +183,11 @@ pub fn word_at(text: &str, byte: usize) -> Range<usize> {
 /// selected (an empty one) still counts, as an empty line; the first or last segment with text
 /// but none of it selected (a press past a line's end, a drag ending at a segment's start)
 /// does not.
+///
+/// A message with no segments adds nothing: the messages around it join with one separator.
+/// To keep its place (a blank line more, as loom's copy did before), pass one empty segment
+/// for it, keyed like a segment of it (`(message, 0)`): it is then an empty line between its
+/// two separators.
 pub fn selected_text<K, S>(
     selection: &Selection<K>,
     segments: impl IntoIterator<Item = (K, S)>,
@@ -746,6 +751,19 @@ mod tests {
         // Anchor and head in one empty segment: nothing.
         let s = Selection { anchor: at((1, 0), 0), head: at((1, 0), 0) };
         assert_eq!(selected_text(&s, segs, sep), "");
+    }
+
+    #[test]
+    fn an_empty_message_keeps_its_place_through_an_empty_segment() {
+        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 != b.0 { "\n\n" } else { "\n" };
+        let at = |seg, byte| Pos { seg, byte };
+        let s = Selection { anchor: at((0, 0), 0), head: at((2, 0), 1) };
+        // Message 1 has no segments: skipped.
+        let skipped = [((0, 0), "a"), ((2, 0), "b")];
+        assert_eq!(selected_text(&s, skipped, sep), "a\n\nb");
+        // The host passes one empty segment for it: its blank line stays (loom's old copy).
+        let kept = [((0, 0), "a"), ((1, 0), ""), ((2, 0), "b")];
+        assert_eq!(selected_text(&s, kept, sep), "a\n\n\n\nb");
     }
 
     #[test]

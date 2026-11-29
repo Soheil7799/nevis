@@ -154,6 +154,9 @@ actions!(
         InputEnter,
         /// A new line in a multi-line input; in one line, handed on.
         InputNewline,
+        /// Opens the system's character palette (emoji and symbols), where the platform has
+        /// one: macOS's. GPUI's Linux platforms have none yet, so there it does nothing.
+        InputShowCharacterPalette,
     ]
 );
 
@@ -1101,6 +1104,7 @@ impl Render for Input {
             .on_action(cx.listener(|i, _: &InputRedo, w, cx| i.undo(true, w, cx)))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::newline))
+            .on_action(|_: &InputShowCharacterPalette, window, _| window.show_character_palette())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
             .on_mouse_up(MouseButton::Left, cx.listener(|i, _, _, cx| i.mouse_up(cx)))

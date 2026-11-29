@@ -40,6 +40,14 @@
 //! - Escape, or a press on the element, puts it away until the pointer leaves the element.
 //!   Escape still goes on to whatever else handles it.
 //! - It never takes focus or the pointer: the element under it stays hovered and clickable.
+//!   A [`hoverable`](Tooltip::hoverable) tooltip takes the pointer instead: it stays while
+//!   the pointer is on it (it may cross the gap from the element within the hide delay), and
+//!   what it holds can be clicked.
+//! - Text by default; [`Tooltip::content`] draws anything else in its box instead.
+//! - In a view drawn from its cache (`AnyView::cached`, `Entity::cached`) it works the same:
+//!   the element's hitbox and listeners are kept with the view's cached frame, so the layer
+//!   keeps the element as long as the pointer is on it there (or the keyboard's focus, or the
+//!   pointer is on a hoverable tooltip). Nothing for the cached view to call.
 //! - It sits below the element, above when there is no room below, inside the window. It
 //!   starts at the element's start edge in the text's direction: the left edge for
 //!   left-to-right text, the right edge for Persian, whose text is also right-aligned and
@@ -61,9 +69,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AvailableSpace, Bounds, Context, DispatchPhase, Entity, FocusHandle, GlobalElementId, Hitbox,
-    HitboxBehavior, IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    Render, Role, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, deferred, div, point, prelude::*, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, DispatchPhase, Entity, FocusHandle, GlobalElementId, Hitbox,
+    HitboxBehavior, HitboxId, IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels,
+    Point, Render, Role, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
+    deferred, div, point, prelude::*, px, size,
 };
 
 use crate::theme::{Style, hsla, muted};
@@ -101,19 +110,54 @@ impl Default for Timing {
     }
 }
 
+/// Draws a tooltip's content, each frame it shows.
+type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 /// What an element's tooltip says: its text, and optionally the shortcut that does the same
 /// (drawn dimmed after it).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Tooltip {
     text: SharedString,
     keys: Option<SharedString>,
     focus: Option<FocusHandle>,
+    hoverable: bool,
+    content: Option<Content>,
+}
+
+impl std::fmt::Debug for Tooltip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tooltip")
+            .field("text", &self.text)
+            .field("keys", &self.keys)
+            .field("focus", &self.focus)
+            .field("hoverable", &self.hoverable)
+            .field("content", &self.content.is_some())
+            .finish()
+    }
 }
 
 impl Tooltip {
     /// A tooltip reading `text`.
     pub fn new(text: impl Into<SharedString>) -> Tooltip {
-        Tooltip { text: text.into(), keys: None, focus: None }
+        Tooltip { text: text.into(), keys: None, focus: None, hoverable: false, content: None }
+    }
+
+    /// The pointer may move onto the tooltip without it going (crossing the gap within the
+    /// hide delay), and it takes the pointer: what [`content`](Self::content) draws in it can
+    /// be hovered and clicked. It goes once the pointer is on neither it nor the element.
+    #[must_use]
+    pub fn hoverable(mut self, hoverable: bool) -> Tooltip {
+        self.hoverable = hoverable;
+        self
+    }
+
+    /// Draws `content` in the tooltip's box instead of the text (the shortcut stays after it).
+    /// The text is still what assistive technology reads. Called each frame the tooltip shows;
+    /// give it [`hoverable`](Self::hoverable) if what it draws is to be clicked.
+    #[must_use]
+    pub fn content(mut self, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Tooltip {
+        self.content = Some(Rc::new(content));
+        self
     }
 
     /// The shortcut that does what the element does, as people type it ("Ctrl+W").
@@ -165,10 +209,16 @@ pub struct TooltipLayer {
     style: Style,
     timing: Timing,
     machine: Machine<GlobalElementId>,
-    /// The current element's text and shortcut.
-    tip: Option<(SharedString, Option<SharedString>)>,
+    /// The current element's tooltip.
+    tip: Option<Tooltip>,
     /// Set by the current element while it is drawn, taken by the overlay in the same frame.
-    seen: Rc<Cell<Option<Bounds<Pixels>>>>,
+    seen: Rc<Cell<Option<Hitbox>>>,
+    /// The current element's hitbox as last drawn: where a view drawn from its cache still
+    /// has it.
+    drawn: Rc<Cell<Option<Hitbox>>>,
+    /// A hoverable tooltip's hitbox this frame, and whether the pointer was on it.
+    tip_hitbox: Rc<Cell<Option<HitboxId>>>,
+    over_tip: Rc<Cell<bool>>,
     timer: Option<Task<()>>,
     _escape: Subscription,
 }
@@ -200,6 +250,9 @@ impl TooltipLayer {
             machine: Machine::default(),
             tip: None,
             seen: Rc::default(),
+            drawn: Rc::default(),
+            tip_hitbox: Rc::default(),
+            over_tip: Rc::default(),
             timer: None,
             _escape: escape,
         }
@@ -218,7 +271,7 @@ impl TooltipLayer {
 
     /// The text of the tooltip shown now, if any.
     pub fn shown(&self) -> Option<&SharedString> {
-        self.machine.shown().and(self.tip.as_ref()).map(|(text, _)| text)
+        self.machine.shown().and(self.tip.as_ref()).map(|tip| &tip.text)
     }
 
     /// Puts the tooltip away (as Escape does) until the pointer leaves its element.
@@ -237,23 +290,64 @@ impl TooltipLayer {
         }
     }
 
-    fn enter(&mut self, key: GlobalElementId, tooltip: &Tooltip, cx: &mut Context<Self>) {
+    /// The pointer rests on the element `key` (at `hitbox`), or the keyboard focused it.
+    fn enter(&mut self, key: GlobalElementId, tooltip: &Tooltip, hitbox: &Hitbox, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let timer = self.machine.enter(key.clone(), now, &self.timing);
         if self.machine.current() == Some(&key) {
-            self.tip = Some((tooltip.text.clone(), tooltip.keys.clone()));
+            self.tip = Some(tooltip.clone());
+            self.drawn.set(Some(hitbox.clone()));
         }
         self.apply(timer, cx);
     }
 
-    fn leave(&mut self, key: &GlobalElementId, cx: &mut Context<Self>) {
+    /// The pointer left the element `key`, or focus did; not while it is on the element's
+    /// hoverable tooltip.
+    fn leave(&mut self, key: &GlobalElementId, window: &Window, cx: &mut Context<Self>) {
+        if self.machine.current() == Some(key) && self.tip_hitbox.get().is_some_and(|tip| tip.is_hovered(window)) {
+            return;
+        }
         let timer = self.machine.leave(key, cx.background_executor().now(), &self.timing);
         self.apply(timer, cx);
+    }
+
+    /// The pointer came onto a hoverable tooltip (it stays) or left it (it goes as it would
+    /// leaving the element, unless the pointer is back on the element).
+    fn hover_tip(&mut self, over: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(key) = self.machine.current().cloned() else { return };
+        let now = cx.background_executor().now();
+        let timer = if over {
+            self.machine.enter(key, now, &self.timing)
+        } else if self.drawn_hitbox().is_some_and(|hitbox| hitbox.is_hovered(window)) {
+            Timer::Keep
+        } else {
+            self.machine.leave(&key, now, &self.timing)
+        };
+        self.apply(timer, cx);
+    }
+
+    fn drawn_hitbox(&self) -> Option<Hitbox> {
+        let hitbox = self.drawn.take();
+        self.drawn.set(hitbox.clone());
+        hitbox
+    }
+
+    /// Whether the current element, not drawn this frame, is still in the window: drawn from
+    /// a view's cache, its hitbox is in the frame just drawn under the pointer (or it has the
+    /// keyboard's focus, or the pointer is on its hoverable tooltip). A leaving tooltip is
+    /// left to its hide delay.
+    fn still_there(&self, window: &Window) -> bool {
+        let tip = self.tip.as_ref();
+        matches!(self.machine.current, Some((_, Phase::Leaving)))
+            || self.drawn_hitbox().is_some_and(|hitbox| hitbox.id.should_handle_scroll(window))
+            || self.tip_hitbox.get().is_some_and(|id| id.should_handle_scroll(window))
+            || tip.and_then(|tip| tip.focus.as_ref()).is_some_and(|focus| focus.is_focused(window) && focus.is_rendered(window))
     }
 
     /// The current element was not drawn: its tooltip goes with it.
     fn forget(&mut self, cx: &mut Context<Self>) {
         self.machine.forget(cx.background_executor().now());
+        self.drawn.take();
         self.timer = None;
         cx.notify();
     }
@@ -281,16 +375,23 @@ impl TooltipLayer {
 }
 
 impl Render for TooltipLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Each frame starts unseen: the bounds of a frame the current element was last drawn in
         // would place a tooltip that shows later at an element gone since.
         self.seen.take();
+        self.tip_hitbox.take();
         let layer = div().absolute().top_0().left_0();
-        let (Some(_), Some((text, keys))) = (self.machine.shown(), self.tip.clone()) else {
+        let (Some(_), Some(tooltip)) = (self.machine.shown(), self.tip.clone()) else {
+            self.over_tip.set(false);
             return layer;
         };
+        let Tooltip { text, keys, hoverable, content, .. } = tooltip;
         let c = &self.style.colors;
         let rtl = bidi::first_strong_rtl(&text);
+        let body = match content {
+            Some(content) => content(window, cx),
+            None => fonts::text(text.clone(), hsla(c.text), None, &self.style.body).into_any_element(),
+        };
         let tip = div()
             .id("nevis-tooltip")
             .role(Role::Tooltip)
@@ -304,29 +405,70 @@ impl Render for TooltipLayer {
             .border_1()
             .border_color(hsla(c.border))
             .bg(hsla(c.surface))
+            .text_color(hsla(c.text))
             .text_size(px(12.))
             .when(rtl, |d| d.flex_row_reverse().text_right())
-            .child(div().child(fonts::text(text, hsla(c.text), None, &self.style.body)))
+            .child(div().child(body))
             .children(keys.map(|keys| div().flex_none().text_color(muted(c)).child(fonts::text(keys, muted(c), None, &self.style.body))));
-        let (seen, this) = (self.seen.clone(), cx.weak_entity());
+        let (seen, drawn, this) = (self.seen.clone(), self.drawn.clone(), cx.weak_entity());
+        let (tip_hitbox, over_tip, this_for_paint) = (self.tip_hitbox.clone(), self.over_tip.clone(), this.clone());
         let overlay = canvas(
             move |_, window, cx| {
                 // The overlay draws after every element, so the current one has been drawn by now.
-                let Some(trigger) = seen.take() else {
-                    window.defer(cx, move |_, cx| {
-                        this.update(cx, |layer, cx| layer.forget(cx)).ok();
-                    });
-                    return None;
+                let trigger = match (seen.take(), drawn.take()) {
+                    (Some(hitbox), _) => hitbox,
+                    // Not drawn this frame, but maybe drawn from a view's cache: shown where it
+                    // was, and forgotten after this frame unless it is still there.
+                    (None, Some(hitbox)) => {
+                        let this = this.clone();
+                        window.defer(cx, move |window, cx| {
+                            this.update(cx, |layer, cx| {
+                                if !layer.still_there(window) {
+                                    layer.forget(cx);
+                                }
+                            })
+                            .ok();
+                        });
+                        hitbox
+                    }
+                    (None, None) => {
+                        window.defer(cx, move |_, cx| {
+                            this.update(cx, |layer, cx| layer.forget(cx)).ok();
+                        });
+                        return None;
+                    }
                 };
+                drawn.set(Some(trigger.clone()));
                 let mut tip = tip.into_any_element();
                 let measured = tip.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
-                tip.prepaint_at(place(trigger, measured, window.viewport_size(), rtl), window, cx);
-                Some(tip)
+                let origin = place(trigger.bounds, measured, window.viewport_size(), rtl);
+                // A hoverable tooltip takes the pointer: nothing under it is hovered.
+                let hitbox = hoverable.then(|| window.insert_hitbox(Bounds::new(origin, measured), HitboxBehavior::BlockMouse));
+                tip_hitbox.set(hitbox.as_ref().map(|hitbox| hitbox.id));
+                tip.prepaint_at(origin, window, cx);
+                Some((tip, hitbox))
             },
-            |_, tip, window, cx| {
-                if let Some(mut tip) = tip {
-                    tip.paint(window, cx);
-                }
+            move |_, tip, window, cx| {
+                let Some((mut tip, hitbox)) = tip else { return };
+                tip.paint(window, cx);
+                let Some(hitbox) = hitbox else { return };
+                let layer = this_for_paint.clone();
+                let hover = move |over: bool, window: &mut Window, cx: &mut App| {
+                    if over_tip.replace(over) != over {
+                        layer.update(cx, |layer, cx| layer.hover_tip(over, window, cx)).ok();
+                    }
+                };
+                let moved = hover.clone();
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moved(hitbox.is_hovered(window), window, cx);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        hover(false, window, cx);
+                    }
+                });
             },
         );
         layer.child(deferred(overlay).with_priority(PRIORITY))
@@ -352,9 +494,8 @@ struct Armed {
 /// While the element is prepainted: tells the layer it is still drawn and where, and whether
 /// the keyboard focused it or focus left.
 fn arm(layer: Entity<TooltipLayer>, tooltip: Tooltip, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Armed {
-    // shortcut: in a view drawn from its cache (`AnyView::cached`) the element is not prepainted,
-    // so the layer takes it for gone and its tooltip goes; mark it seen another way if a host
-    // ever caches views with tooltips.
+    // In a view drawn from its cache none of this runs; its hitbox and listeners are kept with
+    // the cached frame, which is what `TooltipLayer::still_there` looks for.
     window.with_global_id("nevis-tooltip".into(), |key, window| {
         let key = key.clone();
         let (hovered, focus) = window.with_element_state(&key, |state: Option<TriggerState>, window| {
@@ -365,8 +506,9 @@ fn arm(layer: Entity<TooltipLayer>, tooltip: Tooltip, bounds: Bounds<Pixels>, wi
             ((state.hovered.clone(), changed), state)
         });
         let tooltip = Rc::new(tooltip);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         if layer.read(cx).machine.current() == Some(&key) {
-            layer.read(cx).seen.set(Some(bounds));
+            layer.read(cx).seen.set(Some(hitbox.clone()));
         }
         // A click focuses too; only the keyboard's focus is a request for the tooltip.
         let request = match focus {
@@ -375,15 +517,14 @@ fn arm(layer: Entity<TooltipLayer>, tooltip: Tooltip, bounds: Bounds<Pixels>, wi
             _ => None,
         };
         if let Some(focused) = request {
-            let (layer, key, tooltip) = (layer.clone(), key.clone(), tooltip.clone());
-            window.defer(cx, move |_, cx| {
+            let (layer, key, tooltip, hitbox) = (layer.clone(), key.clone(), tooltip.clone(), hitbox.clone());
+            window.defer(cx, move |window, cx| {
                 layer.update(cx, |layer, cx| match focused {
-                    true => layer.enter(key, &tooltip, cx),
-                    false => layer.leave(&key, cx),
+                    true => layer.enter(key, &tooltip, &hitbox, cx),
+                    false => layer.leave(&key, window, cx),
                 });
             });
         }
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         Armed { layer, key, tooltip, hitbox, hovered }
     })
 }
@@ -393,13 +534,13 @@ fn listen(armed: Armed, window: &mut Window, _: &mut App) {
     let armed = Rc::new(armed);
     let hover = {
         let armed = armed.clone();
-        move |hovered: bool, cx: &mut App| {
+        move |hovered: bool, window: &mut Window, cx: &mut App| {
             if armed.hovered.replace(hovered) == hovered {
                 return;
             }
             armed.layer.update(cx, |layer, cx| match hovered {
-                true => layer.enter(armed.key.clone(), &armed.tooltip, cx),
-                false => layer.leave(&armed.key, cx),
+                true => layer.enter(armed.key.clone(), &armed.tooltip, &armed.hitbox, cx),
+                false => layer.leave(&armed.key, window, cx),
             });
         }
     };
@@ -407,14 +548,14 @@ fn listen(armed: Armed, window: &mut Window, _: &mut App) {
         let (armed, hover) = (armed.clone(), hover.clone());
         move |_: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                hover(armed.hitbox.is_hovered(window) && !cx.has_active_drag(), cx);
+                hover(armed.hitbox.is_hovered(window) && !cx.has_active_drag(), window, cx);
             }
         }
     });
     // The pointer can leave the window without a last move.
-    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble {
-            hover(false, cx);
+            hover(false, window, cx);
         }
     });
     window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {

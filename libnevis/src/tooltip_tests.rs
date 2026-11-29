@@ -143,11 +143,14 @@ fn a_tooltip_sits_below_at_the_start_edge_inside_the_window() {
     assert_eq!(place(bounds(0., 0., 10., 10.), size(px(500.), px(20.)), window, false).x, px(4.));
 }
 
-/// Three elements with tooltips over a layer: `a` and `b` side by side, `c` focusable.
+/// Elements with tooltips over a layer: `a` and `b` side by side, `c` focusable, `h` below
+/// them with a hoverable tooltip of its own content.
 struct Probe {
     layer: Entity<TooltipLayer>,
     focus: FocusHandle,
     show_a: bool,
+    /// How often `h`'s tooltip content was built.
+    built: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 impl Render for Probe {
@@ -158,6 +161,13 @@ impl Render for Probe {
             .when(self.show_a, |d| d.child(cell("a", 100.).with_tooltip(&self.layer, Tooltip::new("Alpha"))))
             .child(cell("b", 180.).with_tooltip(&self.layer, Tooltip::new("Beta").keys("Ctrl+B")))
             .child(cell("c", 300.).track_focus(&self.focus).with_tooltip(&self.layer, Tooltip::new("Gamma").focus(&self.focus)))
+            .child(cell("h", 100.).top(px(250.)).with_tooltip(&self.layer, {
+                let built = self.built.clone();
+                Tooltip::new("Hover").hoverable(true).content(move |_, _| {
+                    built.set(built.get() + 1);
+                    div().w(px(120.)).h(px(40.)).child("Rich").into_any_element()
+                })
+            }))
             .child(self.layer.clone())
     }
 }
@@ -174,7 +184,7 @@ fn with_probe(test: impl AsyncFnOnce(WindowHandle<Probe>, &mut AsyncApp) + 'stat
                     layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
                     layer
                 });
-                cx.new(|cx| Probe { layer, focus: cx.focus_handle(), show_a: true })
+                cx.new(|cx| Probe { layer, focus: cx.focus_handle(), show_a: true, built: Default::default() })
             })
             .unwrap();
         cx.spawn(async move |cx| {
@@ -303,3 +313,181 @@ fn an_element_removed_while_its_tooltip_waits_shows_none() {
     });
     assert_eq!(*seen.borrow(), Some(None));
 }
+
+#[test]
+fn a_hoverable_tooltip_stays_while_the_pointer_is_on_it_and_a_plain_one_does_not() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    with_probe(async move |window, cx| {
+        let note = |cx: &mut AsyncApp| log.borrow_mut().push(shown(window, cx));
+        // On "h", then across the gap onto its tooltip, and staying there past the hide delay.
+        point_at(window, 140., 265., cx);
+        wait(window, 250, cx).await;
+        note(cx);
+        point_at(window, 140., 282., cx);
+        point_at(window, 110., 300., cx);
+        wait(window, 80, cx).await;
+        note(cx);
+        // Back onto "h": still there; then away from both: gone after the hide delay.
+        point_at(window, 140., 265., cx);
+        wait(window, 80, cx).await;
+        note(cx);
+        point_at(window, 110., 300., cx);
+        point_at(window, 500., 380., cx);
+        wait(window, 80, cx).await;
+        note(cx);
+        // "b"'s tooltip is not hoverable: onto where it shows, it goes all the same.
+        point_at(window, 200., 115., cx);
+        wait(window, 250, cx).await;
+        note(cx);
+        point_at(window, 190., 140., cx);
+        wait(window, 80, cx).await;
+        note(cx);
+        let built = window.read_with(cx, |probe, _| probe.built.get()).unwrap();
+        assert!(built > 0, "the content was drawn");
+    });
+    let seen = seen.borrow();
+    let seen: Vec<Option<&str>> = seen.iter().map(|s| s.as_deref()).collect();
+    assert_eq!(seen, [Some("Hover"), Some("Hover"), Some("Hover"), None, Some("Beta"), None]);
+}
+
+/// A view drawn from its cache (as loom draws its chat and sidebar), holding two elements with
+/// tooltips: `d` for the pointer, `e` focusable.
+struct Inner {
+    layer: Entity<TooltipLayer>,
+    focus: FocusHandle,
+}
+
+impl Render for Inner {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cell = |id: &'static str, x: f32| div().id(id).absolute().left(px(x)).top(px(100.)).w(px(80.)).h(px(30.));
+        div()
+            .size_full()
+            .child(cell("d", 100.).with_tooltip(&self.layer, Tooltip::new("Delta")))
+            .child(cell("e", 300.).track_focus(&self.focus).with_tooltip(&self.layer, Tooltip::new("Epsilon").focus(&self.focus)))
+    }
+}
+
+/// The window's root: the cached view while `show`, and the layer.
+struct Outer {
+    layer: Entity<TooltipLayer>,
+    inner: Entity<Inner>,
+    show: bool,
+}
+
+impl Render for Outer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cached = gpui::StyleRefinement::default().size_full();
+        div().size_full().when(self.show, |d| d.child(self.inner.clone().cached(cached))).child(self.layer.clone())
+    }
+}
+
+/// Opens an `Outer` in a headless window, drawn once, runs `test` on it, and returns what
+/// `test` noted (the tooltip shown at each note).
+fn with_cached(test: impl AsyncFnOnce(WindowHandle<Outer>, &mut AsyncApp, &dyn Fn(&mut AsyncApp)) + 'static) -> Vec<Option<String>> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    gpui_platform::headless().run(move |cx| {
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(0., 0., 600., 400.))), ..Default::default() };
+        let window = cx
+            .open_window(options, |window, cx| {
+                let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
+                let layer = cx.new(|cx| {
+                    let mut layer = TooltipLayer::new(style, window, cx);
+                    layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
+                    layer
+                });
+                let inner = cx.new(|cx| Inner { layer: layer.clone(), focus: cx.focus_handle() });
+                cx.new(|_| Outer { layer, inner, show: true })
+            })
+            .unwrap();
+        cx.spawn(async move |cx| {
+            outer_draw(window, cx);
+            let note = move |cx: &mut AsyncApp| {
+                let shown = window.read_with(cx, |outer, cx| outer.layer.read(cx).shown().map(|s| s.to_string())).unwrap();
+                log.borrow_mut().push(shown);
+            };
+            test(window, cx, &note).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    seen.take()
+}
+
+fn outer_draw(window: WindowHandle<Outer>, cx: &mut AsyncApp) {
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+}
+
+/// The cached view goes, as a host closing a panel.
+fn remove_inner(window: WindowHandle<Outer>, cx: &mut AsyncApp) {
+    window
+        .update(cx, |outer, _, cx| {
+            outer.show = false;
+            cx.notify();
+        })
+        .unwrap();
+    outer_draw(window, cx);
+    outer_draw(window, cx);
+}
+
+#[test]
+fn hovering_an_element_in_a_cached_view_shows_its_tooltip_until_the_view_goes() {
+    let seen = with_cached(async |window, cx, note| {
+        let moved = MouseMoveEvent { position: point(px(140.), px(115.)), pressed_button: None, modifiers: Modifiers::none() };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+        })
+        .unwrap();
+        outer_draw(window, cx);
+        cx.background_executor().timer(ms(250)).await;
+        // Shown, and kept over frames that draw "d" from the cache.
+        outer_draw(window, cx);
+        note(cx);
+        outer_draw(window, cx);
+        outer_draw(window, cx);
+        note(cx);
+        remove_inner(window, cx);
+        note(cx);
+    });
+    assert_eq!(seen, [Some("Delta".into()), Some("Delta".into()), None]);
+}
+
+#[test]
+fn keyboard_focus_in_a_cached_view_shows_its_tooltip_until_focus_or_the_view_goes() {
+    let seen = with_cached(async |window, cx, note| {
+        let focus = |cx: &mut AsyncApp, on: bool| {
+            window
+                .update(cx, |outer, window, cx| match on {
+                    true => window.focus(&outer.inner.read(cx).focus.clone(), cx),
+                    false => window.blur(cx),
+                })
+                .unwrap();
+            outer_draw(window, cx);
+        };
+        let wait = async |cx: &mut AsyncApp, millis: u64| {
+            cx.background_executor().timer(ms(millis)).await;
+            outer_draw(window, cx);
+            outer_draw(window, cx);
+        };
+        // After a key, as Tab would.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("shift-a").unwrap(), cx);
+        })
+        .unwrap();
+        focus(cx, true);
+        wait(cx, 250).await;
+        note(cx);
+        focus(cx, false);
+        wait(cx, 80).await;
+        note(cx);
+        // Focused again, then the view goes with the focus still on its element.
+        focus(cx, true);
+        wait(cx, 250).await;
+        note(cx);
+        remove_inner(window, cx);
+        note(cx);
+    });
+    assert_eq!(seen, [Some("Epsilon".into()), None, Some("Epsilon".into()), None]);
+}
+

@@ -1,11 +1,12 @@
 //! Tooltips (`libnevis::tooltip`) on a few buttons: English and Persian, one with a shortcut,
-//! one at the window's edge, one focusable (Tab shows its tooltip).
+//! one at the window's edge, one focusable (Tab shows its tooltip), and one whose tooltip is
+//! hoverable, with content of its own and a button in it.
 //!
 //! ```sh
 //! cargo run -p libnevis --example tooltips
 //! ```
 //!
-//! For screenshots, `LIBNEVIS_TOOLTIPS_HOVER=<button id>` (`close`, `fa-close`, `edge`) puts
+//! For screenshots, `LIBNEVIS_TOOLTIPS_HOVER=<button id>` (`close`, `fa-close`, `edge`, `rich`) puts
 //! the pointer on that button after the first frame. `LIBNEVIS_TOOLTIPS_APP_ID` sets the
 //! Wayland app id (`dev.shirvani.NevisTooltips` by default).
 
@@ -27,7 +28,30 @@ const BUTTONS: &[Button] = &[
     ("close", "×", (40., 40.), "Close tab", Some("Ctrl+W")),
     ("fa-close", "بستن", (380., 40.), "بستن زبانه", Some("Ctrl+W")),
     ("edge", "Edge", (430., 200.), "A tooltip at the window's corner stays inside it", None),
+    ("rich", "Rich", (200., 140.), "A tooltip to move onto, with a button in it", None),
 ];
+
+/// The hoverable tooltip's content: a line, and a button that can be clicked.
+fn rich(_: &mut Window, _: &mut App) -> gpui::AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child("Move onto me: I stay.")
+        .child(
+            div()
+                .id("rich-button")
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .bg(gpui::rgb(0x89b4fa))
+                .text_color(gpui::rgb(BACKGROUND))
+                .cursor_pointer()
+                .child("Click me")
+                .on_click(|_, _, _| println!("tooltips: clicked inside the tooltip")),
+        )
+        .into_any_element()
+}
 
 struct Demo {
     tooltips: Entity<TooltipLayer>,
@@ -44,6 +68,7 @@ impl Render for Demo {
                 Some(keys) => tooltip.keys(keys),
                 None => tooltip,
             };
+            let tooltip = if id == "rich" { tooltip.hoverable(true).content(rich) } else { tooltip };
             div()
                 .id(id)
                 .absolute()
