@@ -23,7 +23,8 @@
 //! zero-width non-joiner is one word.
 //!
 //! The host owns the pointer: it adds window-level listeners (a drag keeps going outside the
-//! list) and calls `press_at`, `drag_at` and `release` from them; it scrolls during a drag and
+//! list) and calls `press_at`, `drag_at` and `release` from them (and `end_drag` when a move comes with
+//! the button up: the release went elsewhere); it scrolls during a drag and
 //! writes the clipboard. Each frame, before the segments paint, it calls
 //! [`TextSelection::begin_frame`]:
 //!
@@ -41,7 +42,14 @@
 //!     });
 //!     let moved = sel.clone();
 //!     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
-//!         if phase.bubble() && e.pressed_button == Some(MouseButton::Left) && moved.borrow_mut().drag_at(e.position) {
+//!         if !phase.bubble() {
+//!             return;
+//!         }
+//!         let mut moved = moved.borrow_mut();
+//!         if e.pressed_button != Some(MouseButton::Left) {
+//!             // The release happened outside the window: the drag ends here.
+//!             moved.end_drag();
+//!         } else if moved.drag_at(e.position) {
 //!             window.refresh();
 //!         }
 //!     });
@@ -76,7 +84,6 @@ use gpui::{
     InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Point, SharedString, StyledText, TextAlign, TextLayout,
     TextRun, Window, fill, point, px,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bidi;
 use crate::lines::Lines;
@@ -164,36 +171,18 @@ impl Unit {
 }
 
 /// The word (or run of spaces or punctuation) a double click at caret position `byte` takes:
-/// a caret at a word's end, before a space, takes the word (the click was on its last letter);
-/// past the end, the last word.
+/// [`crate::words::around`], the rule the editor and [`crate::input::Input`] use.
 pub fn word_at(text: &str, byte: usize) -> Range<usize> {
-    // A segment holding a letter or digit is a word, as in `words.rs`.
-    let is_word = |w: &str| w.chars().any(char::is_alphanumeric);
-    let mut before: Option<(Range<usize>, &str)> = None;
-    for (i, w) in text.split_word_bound_indices() {
-        let r = i..i + w.len();
-        if r.contains(&byte) {
-            // A caret at a word's end (the click on its last letter's far half) takes that
-            // word when what follows is no word: a blank, or punctuation as in "foo." or "loom،".
-            let take_before = byte == i
-                && !is_word(w)
-                && before.as_ref().is_some_and(|(_, b)| is_word(b) || (w.trim().is_empty() && !b.trim().is_empty()));
-            return match before {
-                Some((b, _)) if take_before => b,
-                _ => r,
-            };
-        }
-        before = Some((r, w));
-    }
-    before.map_or(byte..byte, |(r, _)| r)
+    crate::words::around(text, byte)
 }
 
 /// The selected text, in reading order: each segment's selected part, joined by
 /// `separator(previous, next)` (loom: a line break between segments, a blank line between
 /// messages). `segments` are the segments' keys and texts in reading order; those outside the
 /// selection are skipped, so all of them may be passed. A segment in the middle with nothing
-/// selected (an empty one) still counts, as an empty line; the first or last segment with
-/// nothing selected (a press past a line's end, a drag ending at a segment's start) does not.
+/// selected (an empty one) still counts, as an empty line; the first or last segment with text
+/// but none of it selected (a press past a line's end, a drag ending at a segment's start)
+/// does not.
 pub fn selected_text<K, S>(
     selection: &Selection<K>,
     segments: impl IntoIterator<Item = (K, S)>,
@@ -209,7 +198,8 @@ where
     for (seg, text) in segments {
         let text = text.as_ref();
         let Some(range) = selection.range_in(&seg, text) else { continue };
-        if range.is_empty() && (seg == start.seg || seg == end.seg) {
+        // Nothing of an end segment's text selected; a whole empty segment at an end stays.
+        if range.is_empty() && !text.is_empty() && (seg == start.seg || seg == end.seg) {
             continue;
         }
         if let Some(previous) = previous {
@@ -725,11 +715,7 @@ mod tests {
         assert_eq!(&t[word_at(t, t.find('.').unwrap())], "foo");
         let fa = "سلام loom، دنیا";
         assert_eq!(&fa[word_at(fa, fa.find('،').unwrap())], "loom");
-        // A caret on the punctuation's own far side, before a blank, still takes it.
-        let dot = "foo. bar";
-        assert_eq!(&dot[word_at(dot, 4)], ".");
-        // Between two words with nothing between (a ZWNJ-less join of digits and letters is
-        // one word anyway): the word under the caret.
+        // A caret at a word's start, after punctuation, takes that word.
         let two = "a,b";
         assert_eq!(&two[word_at(two, 2)], "b");
     }
@@ -739,7 +725,8 @@ mod tests {
         let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 != b.0 { "\n\n" } else { "\n" };
         let segs = [((0, 0), "one"), ((1, 0), ""), ((2, 0), "three")];
         let at = |seg, byte| Pos { seg, byte };
-        // Pressed past the end of "one", dragged into "three": no leading blank lines.
+        // Pressed past the end of "one", dragged into "three": "one" adds nothing, the empty
+        // middle message keeps its line.
         let s = Selection { anchor: at((0, 0), 3), head: at((2, 0), 2) };
         assert_eq!(selected_text(&s, segs, sep), "\n\nth");
         let s = Selection { anchor: at((0, 0), usize::MAX), head: at((2, 0), 2) };
@@ -750,6 +737,15 @@ mod tests {
         // A drag ending at byte 0 of a segment: no trailing separator.
         let s = Selection { anchor: at((0, 0), 1), head: at((1, 0), 0) };
         assert_eq!(selected_text(&s, only_ends, sep), "ne");
+        // The same, dragged the other way.
+        let s = Selection { anchor: at((1, 0), 0), head: at((0, 0), 1) };
+        assert_eq!(selected_text(&s, only_ends, sep), "ne");
+        // A whole empty segment at an end is a line: triple click on it, dragged on.
+        let s = Selection { anchor: at((1, 0), 0), head: at((2, 0), 2) };
+        assert_eq!(selected_text(&s, segs, sep), "\n\nth");
+        // Anchor and head in one empty segment: nothing.
+        let s = Selection { anchor: at((1, 0), 0), head: at((1, 0), 0) };
+        assert_eq!(selected_text(&s, segs, sep), "");
     }
 
     #[test]

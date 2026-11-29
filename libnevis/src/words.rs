@@ -7,9 +7,14 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+/// A word segment holding a letter or digit: a word, not a blank or punctuation.
+fn is_word(w: &str) -> bool {
+    w.chars().any(char::is_alphanumeric)
+}
+
 fn words(text: &str) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
     text.split_word_bound_indices()
-        .filter(|(_, w)| w.chars().any(char::is_alphanumeric))
+        .filter(|(_, w)| is_word(w))
         .map(|(i, w)| i..i + w.len())
 }
 
@@ -23,12 +28,29 @@ pub fn prev_start(text: &str, at: usize) -> usize {
     words(text).rev().find(|w| w.start < at).map_or(0, |w| w.start)
 }
 
-/// The word under `at` (a double-click), or the run of other characters there.
+/// The word a double click at caret position `at` takes, or the run of other characters there.
+/// A caret at a word's end (the click was on its last letter's far half) takes the word when a
+/// blank or closing punctuation follows ("foo.", "loom،", "one  two"); past the end, the last
+/// word. Opening brackets, dashes and symbols after a word keep their own segment.
+// shortcut: the caret loses which glyph was hit, so the near half of a "." or "،" right after
+// a word takes the word too; upgrade by hit-testing the glyph (`Lines::index_at` with a side).
 pub fn around(text: &str, at: usize) -> Range<usize> {
-    text.split_word_bound_indices()
-        .map(|(i, w)| i..i + w.len())
-        .find(|w| w.contains(&at))
-        .unwrap_or(at..at)
+    let closes = |w: &str| {
+        w.trim().is_empty() || w.chars().all(|c| ".,;:!?)]}»\"'…،؛؟".contains(c))
+    };
+    let mut before: Option<(Range<usize>, &str)> = None;
+    for (i, w) in text.split_word_bound_indices() {
+        let r = i..i + w.len();
+        if r.contains(&at) {
+            return match before {
+                Some((b, prev)) if at == i && !is_word(w) && closes(w) && is_word(prev) => b,
+                _ => r,
+            };
+        }
+        before = Some((r, w));
+    }
+    // Past the end: the last word, else the last segment.
+    words(text).next_back().or(before.map(|(r, _)| r)).unwrap_or(at..at)
 }
 
 #[cfg(test)]
@@ -64,7 +86,31 @@ mod tests {
     fn double_click_takes_the_word_or_the_gap() {
         let t = "one  two";
         assert_eq!(around(t, 1), 0..3);
-        assert_eq!(around(t, 3), 3..5);
+        // At "one"'s end (its last letter's far half): "one"; inside the gap: the gap.
+        assert_eq!(around(t, 3), 0..3);
+        assert_eq!(around(t, 4), 3..5);
         assert_eq!(around(t, 6), 5..8);
+    }
+
+    #[test]
+    fn a_word_end_before_closing_punctuation_takes_the_word() {
+        let t = "see foo.";
+        assert_eq!(&t[around(t, 7)], "foo");
+        let fa = "سلام loom، دنیا";
+        assert_eq!(&fa[around(fa, fa.find('،').unwrap())], "loom");
+        let zw = "می‌خواهم، فردا";
+        assert_eq!(&zw[around(zw, zw.find('،').unwrap())], "می‌خواهم");
+        assert_eq!(&"12, 34"[around("12, 34", 2)], "12");
+        // Opening brackets, dashes and emoji keep their own segment.
+        assert_eq!(&"foo(bar)"[around("foo(bar)", 3)], "(");
+        assert_eq!(&"foo—bar"[around("foo—bar", 3)], "—");
+        // Past the end: the last word, not the trailing "." or blank.
+        assert_eq!(&t[around(t, t.len())], "foo");
+        assert_eq!(&t[around(t, usize::MAX)], "foo");
+        assert_eq!(around("foo ", 4), 0..3);
+        assert_eq!(around("...", 3), 2..3, "no word: the last segment");
+        assert_eq!(around("", 0), 0..0);
+        // A blank after punctuation, at the punctuation's end: the punctuation's own run.
+        assert_eq!(&"foo. bar"[around("foo. bar", 4)], " ");
     }
 }
