@@ -2723,6 +2723,7 @@ impl Editor {
             // The markup of the lines now being edited shows.
             cx.notify();
         }
+        self.pressed_go_to(cx);
     }
 
     /// The pointer over the editor, no drag under way: the hand over what a click follows.

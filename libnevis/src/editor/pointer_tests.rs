@@ -633,3 +633,41 @@ fn a_click_past_a_url_broken_mid_word_puts_the_caret_after_its_row() {
         assert!(caret.x > last.x, "right of its last letter ({last:?}): {caret:?}");
     });
 }
+
+/// A press in the note while the go-to-line bar has the focus closes the bar, which moves the
+/// note up: not before the press ends, so a drag it starts selects from the text pressed on,
+/// in the text as it was when pressed.
+#[test]
+fn a_press_that_closes_the_go_to_bar_keeps_the_text_under_the_pointer() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "", cx);
+        let at = point(px(200.), px(300.));
+        let pressed = window.read_with(cx, |e, _| e.index_at(at)).unwrap().expect("laid out");
+        let down = MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 1, first_mouse: false };
+        send(window, PlatformInput::MouseDown(down), cx);
+        // The bar's focus-out, as in an active window (a headless one never is).
+        window.update(cx, |e, _, cx| e.leave_go_to(cx)).unwrap();
+        draw(window, cx);
+        drag(window, at, cx);
+        draw(window, cx);
+        window
+            .read_with(cx, |e, _| {
+                assert_eq!(e.sel, pressed..pressed, "held still: nothing more selected");
+                assert_eq!(e.index_at(at), Some(pressed), "the text pressed on is still under the pointer");
+            })
+            .unwrap();
+        let below = point(px(200.), px(400.));
+        drag(window, below, cx);
+        draw(window, cx);
+        window.read_with(cx, |e, _| assert_eq!(e.sel, pressed..e.index_at(below).unwrap(), "selected from the press to the pointer")).unwrap();
+        let up = MouseUpEvent { button: MouseButton::Left, position: below, modifiers: Modifiers::none(), click_count: 1 };
+        send(window, PlatformInput::MouseUp(up), cx);
+        draw(window, cx);
+        window
+            .update(cx, |e, w, _| {
+                assert!(!e.go_to.is_open(), "released: the bar closes");
+                assert!(e.focus.is_focused(w), "the note has the focus");
+            })
+            .unwrap();
+    });
+}
