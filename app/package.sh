@@ -44,9 +44,13 @@ install -m755 "$built/nevis-gpui" "$built/nevis-gpui-launch" "$out/"
 install -m644 data/dev.shirvani.NevisGpui.desktop.in data/nevis-gpui.service.in \
     data/dev.shirvani.Nevis.svg "$out/data/"
 install -m644 LICENSE "$out/licenses/LICENSE-nevis"
-install -m644 vendor/zed/LICENSE-APACHE "$out/licenses/LICENSE-APACHE-gpui"
-install -m644 vendor/cosmic-text/LICENSE-MIT "$out/licenses/LICENSE-MIT-cosmic-text"
-install -m644 libnevis/fonts/OFL-Onest.txt libnevis/fonts/OFL-Vazirmatn.txt "$out/licenses/"
+# GPUI, cosmic-text and the fonts come from the libnevis repository, in cargo's checkout of it.
+lib=$(cargo metadata --format-version 1 --locked | python3 -c 'import json, sys, os
+pkgs = json.load(sys.stdin)["packages"]
+print(os.path.dirname(os.path.dirname(next(p["manifest_path"] for p in pkgs if p["name"] == "libnevis"))))')
+install -m644 "$lib/vendor/zed/LICENSE-APACHE" "$out/licenses/LICENSE-APACHE-gpui"
+install -m644 "$lib/vendor/cosmic-text/LICENSE-MIT" "$out/licenses/LICENSE-MIT-cosmic-text"
+install -m644 "$lib/libnevis/fonts/OFL-Onest.txt" "$lib/libnevis/fonts/OFL-Vazirmatn.txt" "$out/licenses/"
 
 cat > "$out/install.sh" <<'EOF'
 #!/usr/bin/env bash

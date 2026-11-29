@@ -7,7 +7,7 @@
 //! (`service.rs`; `nevis-gpui-launch` does so without loading GPUI), and `--service` keeps it
 //! ready with no window. The window's
 //! Wayland app id is `NEVIS_APP_ID` (default `dev.shirvani.NevisGpui`). Dev hooks:
-//! `devhooks.rs`; timing runs: `libnevis/src/bench.rs`.
+//! `devhooks.rs`; timing runs: libnevis's `src/bench.rs`.
 
 mod ask;
 mod commands;

@@ -27,7 +27,8 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 sourceview = { package = "sourceview5", version = "0.11" }
 cairo-rs = { version = "0.22", features = ["svg"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }
-nevis-core = { path = "core" }
+# nevis-core lives in the libnevis repository, beside the editor library.
+nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
 
 [profile.release]
 opt-level = 3
@@ -36,14 +37,16 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["app", "core", "libnevis"]
-# Zed's GPUI crates, patched (vendor/PATCHES.md): built only as libnevis's and nevis-editor's dependencies.
-exclude = ["vendor"]
+members = ["app"]
 
-# Zed's own [patch]es, which cargo ignores in a path dependency, so repeated here.
+# Zed's own [patch]es and libnevis's cosmic-text, which cargo ignores in a dependency, so
+# repeated here (libnevis's README, Install). The GPUI crates and their patches live in the
+# libnevis repository: <https://github.com/Soheil7799/libnevis> (vendor/PATCHES.md).
+# To work on libnevis and nevis together, point these at a local checkout for a while:
+# [patch."https://github.com/Soheil7799/libnevis"] with libnevis, nevis-core, gpui,
+# gpui_platform and cosmic-text as `path` entries into it.
 [patch.crates-io]
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
-# nevis: cosmic-text 0.19.0 with three local fixes (digits opening a right-to-left line drawn and measured, long many-span paragraphs), vendor/PATCHES.md.
-cosmic-text = { path = "vendor/cosmic-text" }
+cosmic-text = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }

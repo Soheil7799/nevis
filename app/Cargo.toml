@@ -17,17 +17,17 @@ name = "nevis-gpui-launch"
 path = "src/launch.rs"
 
 [features]
-# The timing runs of NEVIS_BENCH (libnevis/src/bench.rs); without it they are off.
+# The timing runs of NEVIS_BENCH (libnevis's src/bench.rs); without it they are off.
 bench = ["libnevis/bench"]
 
 [dependencies]
-gpui = { path = "../vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { path = "../vendor/zed/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
 # LF line breaks only, as the GTK app: no Unicode line separators.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
-nevis-core = { path = "../core" }
-# The editor itself (`libnevis/`).
-libnevis = { path = "../libnevis" }
+nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+# The editor itself, from its own repository; gpui above comes from the same tag.
+libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
 # Follows the themes folder (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"

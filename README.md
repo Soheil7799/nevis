@@ -35,6 +35,14 @@ systemd user service that keeps nevis ready, and makes nevis the default app for
 `.md` files (`NEVIS_DEFAULT=0 ./install.sh` leaves those alone). After installing a newer
 version, `systemctl --user restart nevis.service` switches to it; your tabs come back.
 
+## nevis on GPUI
+
+`app/` is nevis rebuilt on [GPUI](https://www.gpui.rs) (`nevis-gpui`), the move away from GTK.
+Its editor is [libnevis](https://github.com/Soheil7799/libnevis), a library of its own that
+loom uses too; cargo fetches it from a tag of that repository. `app/install.sh` builds and
+installs `nevis-gpui` beside GTK nevis (`JOBS=4 app/install.sh` limits the build's jobs), and
+`systemctl --user restart nevis-gpui.service` switches to a newer build.
+
 ## Use
 
 ```

@@ -1586,10 +1586,10 @@ pub fn store_soon() {
     glib::timeout_add_local_once(Duration::from_millis(500), || {
         STORE_DUE.set(false);
         // With no window left, the session written on the way out stands.
-        if WINDOWS.with_borrow(|windows| !windows.is_empty()) {
-            if let Err(err) = session::store(&snapshot()) {
-                eprintln!("nevis: session not kept: {err}");
-            }
+        if WINDOWS.with_borrow(|windows| !windows.is_empty())
+            && let Err(err) = session::store(&snapshot())
+        {
+            eprintln!("nevis: session not kept: {err}");
         }
     });
 }
@@ -1613,10 +1613,11 @@ fn keep_everything() {
     // With no window left (the last one closed, then nevis was stopped, as logging out does),
     // the session written when it closed stands: an empty one would drop its drafts.
     let session = snapshot();
-    if session::enabled() && !session.windows.is_empty() {
-        if let Err(err) = session::store(&session) {
-            eprintln!("nevis: session not kept: {err}");
-        }
+    if session::enabled()
+        && !session.windows.is_empty()
+        && let Err(err) = session::store(&session)
+    {
+        eprintln!("nevis: session not kept: {err}");
     }
     // All of it is on disk now, set-aside windows included.
     DORMANT.take();
