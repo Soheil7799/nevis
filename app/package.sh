@@ -13,6 +13,14 @@ name="nevis-gpui-$version-x86_64-linux"
 out="dist/$name"
 jobs="${JOBS:-4}"
 
+command -v python3 >/dev/null || { echo "package.sh needs python3 (it reads cargo metadata)" >&2; exit 1; }
+# gpui and the cosmic-text patch must come from the same libnevis tag (Cargo.toml): with two,
+# new GPUI would run on old right-to-left fixes and still compile.
+cargo metadata --format-version 1 --locked | python3 -c 'import json, sys
+src = {p["name"]: (p["source"] or "").split("#")[0] for p in json.load(sys.stdin)["packages"]}
+if src["gpui"] != src["cosmic-text"]:
+    sys.exit("gpui (%s) and cosmic-text (%s) come from different places" % (src["gpui"], src["cosmic-text"]))'
+
 if [[ "${LOCAL:-0}" == 1 ]]; then
     # Paths of this machine (the home folder) are left out of the programs.
     RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \

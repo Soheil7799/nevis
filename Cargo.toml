@@ -43,7 +43,8 @@ members = ["app"]
 # (<https://github.com/Soheil7799/libnevis>, vendor/PATCHES.md). They move together, with the
 # cosmic-text line in [patch.crates-io] below: two tags would put two GPUIs in the build.
 # To work on libnevis and nevis together, make these five `path`s into a local checkout of it
-# for a while (`path = "../libnevis/libnevis"`, `"../libnevis/vendor/zed/crates/gpui"`, …).
+# for a while (`path = "../libnevis/libnevis"`, `"../libnevis/vendor/zed/crates/gpui"`, …);
+# app/package.sh then builds with LOCAL=1 only (its container sees this folder alone).
 [workspace.dependencies]
 libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
 nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
