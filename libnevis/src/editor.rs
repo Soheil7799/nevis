@@ -505,7 +505,8 @@ impl Editor {
         let rope = Rope::from_str(text);
         let lines = rope.len_lines();
         let heights = scroll::Heights::new(line_chars(&rope, 0..lines));
-        let focus = cx.focus_handle();
+        // A tab stop: Tab from the window's controls (a host's) comes to the text.
+        let focus = cx.focus_handle().tab_stop(true);
         let mut editor = Editor {
             focus: focus.clone(),
             rope,

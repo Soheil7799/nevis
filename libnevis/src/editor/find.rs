@@ -5,6 +5,11 @@
 //! Shift+Enter and Shift+F3 / Ctrl+Shift+G to the previous one, wrapping around; Esc closes the
 //! bar and gives the note its focus back.
 //!
+//! Tab and Shift+Tab go through the fields, then the buttons, as GNOME Text Editor's search
+//! bar: the find field, the replace field, then ↑ ↓, the toggles, Close, Replace and Replace
+//! All, round again. A focused button shows its tooltip and Enter or Space presses it; a click
+//! on one leaves the focus where it was, so typing goes on in the field.
+//!
 //! The search runs off the UI thread on a copy of the rope (O(1) to clone) and is run again
 //! after every change to the text or the query. Replace and Replace All check against the text
 //! as it is now, on the UI thread, so they never act on stale matches; Replace All is one undo
@@ -15,7 +20,7 @@
 use std::ops::Range;
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, MouseButton, SharedString,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, MouseButton, SharedString,
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use regex::{Regex, RegexBuilder};
@@ -55,6 +60,10 @@ actions!(
         ToggleInSelection,
         /// Between the find field and the replace field.
         SwitchField,
+        /// To the find bar's next field or button (Tab), round again after the last.
+        NextControl,
+        /// To the find bar's previous field or button (Shift+Tab).
+        PreviousControl,
     ]
 );
 
@@ -66,6 +75,12 @@ pub struct Options {
     /// Only in the selection made when it was turned on.
     pub in_selection: bool,
 }
+
+/// The bar's buttons (their element ids), in the order Tab reaches them after the fields.
+const BUTTONS: [&str; 9] =
+    ["find-previous", "find-next", "find-case", "find-word", "find-regex", "find-in-selection", "find-close", "replace-one", "replace-all"];
+/// How many of `BUTTONS` are on the find row; the rest show with the replace field.
+const FIND_ROW: usize = 7;
 
 /// More matches than this are counted as "N+" and not all highlighted (Replace All still
 /// replaces every one).
@@ -311,6 +326,8 @@ pub struct FindState {
     selected: Option<Range<usize>>,
     /// Replace's step gets the selection the background search picks, for Redo.
     redo_after_search: bool,
+    /// The focus of each of `BUTTONS`.
+    buttons: [FocusHandle; BUTTONS.len()],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -344,6 +361,7 @@ impl FindState {
             opened_on: None,
             selected: None,
             redo_after_search: false,
+            buttons: std::array::from_fn(|_| cx.focus_handle()),
             _subscriptions: vec![typed],
         }
     }
@@ -601,6 +619,29 @@ impl Editor {
         window.focus(&to, cx);
     }
 
+    /// The fields, then the buttons shown, in Tab's order.
+    fn bar_controls(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut controls = vec![self.find.query.focus_handle(cx)];
+        if self.find.replacing {
+            controls.push(self.find.with.focus_handle(cx));
+        }
+        let shown = if self.find.replacing { BUTTONS.len() } else { FIND_ROW };
+        controls.extend(self.find.buttons[..shown].iter().cloned());
+        controls
+    }
+
+    /// The focus to the bar's next control (`forward`) or its previous one, round again.
+    fn step_control(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = self.bar_controls(cx);
+        let count = controls.len();
+        let next = match controls.iter().position(|c| c.contains_focused(window, cx)) {
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None => 0,
+        };
+        window.focus(&controls[next], cx);
+    }
+
     /// "2 of 5", "5 found", "No results", an invalid regular expression, or nothing.
     fn count(&self, cx: &App) -> String {
         if let Some(error) = &self.find.error {
@@ -656,28 +697,41 @@ impl Editor {
             let keys = |text: fn(&[gpui::KeyBinding], &str) -> SharedString| text(&bound, fallback);
             Some((keys(crate::keys::shortcut_text), keys(crate::keys::shortcut_aria)))
         };
-        let button = |id: &'static str, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>| {
+        let accent = hsla(c.accent);
+        // `ix` in `BUTTONS`.
+        let button = |ix: usize, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>| {
+            let focus = &self.find.buttons[ix];
             let tooltip = match &keys {
                 Some((text, _)) => Tooltip::new(name).keys(text.clone()),
                 None => Tooltip::new(name),
-            };
+            }
+            .focus(focus);
             div()
-                .id(id)
+                .id(BUTTONS[ix])
                 .role(gpui::Role::Button)
                 .aria_label(name)
+                // Enter and Space press it (`keys.rs` takes the bar's Enter away here).
+                .key_context("Button")
+                .track_focus(focus)
+                // A click leaves the focus in the field.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip_label(layer, tooltip))
                 // After the tooltip's, which reads its text: chords left out.
                 .when_some(keys, |b, (_, aria)| b.aria_keyshortcuts(aria))
-                .px_2()
-                .py_1()
+                // The focus ring's border inside the padding it replaces.
+                .px(px(6.))
+                .py(px(2.))
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(accent))
                 .rounded_md()
                 .text_color(hsla(c.text))
                 .cursor_pointer()
                 .hover(|s| s.bg(hsla(c.surface)))
                 .child(label)
         };
-        let toggle = |id: &'static str, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>, on: bool| {
-            button(id, label, name, keys)
+        let toggle = |ix: usize, label: &'static str, name: &'static str, keys: Option<(SharedString, SharedString)>, on: bool| {
+            button(ix, label, name, keys)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .when(on, |b| b.bg(hsla(c.selection)))
         };
@@ -685,8 +739,8 @@ impl Editor {
         let row = || div().flex().flex_row().flex_wrap().items_center().gap_1();
         let find_row = row()
             .child(self.find.query.clone())
-            .child(button("find-previous", "↑", "Previous match", shortcut(&FindPrevious, &query, "Shift+Enter Shift+F3")).on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
-            .child(button("find-next", "↓", "Next match", shortcut(&FindNext, &query, "Enter F3")).on_click(cx.listener(|e, _, w, cx| e.go(true, w, cx))))
+            .child(button(0, "↑", "Previous match", shortcut(&FindPrevious, &query, "Shift+Enter Shift+F3")).on_click(cx.listener(|e, _, w, cx| e.go(false, w, cx))))
+            .child(button(1, "↓", "Next match", shortcut(&FindNext, &query, "Enter F3")).on_click(cx.listener(|e, _, w, cx| e.go(true, w, cx))))
             .child(
                 div()
                     .id("find-count")
@@ -696,17 +750,17 @@ impl Editor {
                     .text_color(hsla(if self.find.error.is_some() { c.error } else { c.dim }))
                     .child(count),
             )
-            .child(toggle("find-case", "Aa", "Match case", shortcut(&ToggleCase, &query, "Alt+C"), o.case).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.case, cx))))
-            .child(toggle("find-word", "ab", "Whole words", shortcut(&ToggleWholeWords, &query, "Alt+W"), o.word).underline().on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.word, cx))))
-            .child(toggle("find-regex", ".*", "Regular expression", shortcut(&ToggleRegex, &query, "Alt+R"), o.regex).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.regex, cx))))
-            .child(toggle("find-in-selection", "Sel", "In selection", shortcut(&ToggleInSelection, &query, "Alt+L"), o.in_selection).on_click(cx.listener(|e, _, w, cx| e.toggle_in_selection(w, cx))))
-            .child(button("find-close", "✕", "Close", shortcut(&CloseFind, &query, "Escape")).on_click(cx.listener(|e, _, w, cx| e.close_find(&CloseFind, w, cx))));
+            .child(toggle(2, "Aa", "Match case", shortcut(&ToggleCase, &query, "Alt+C"), o.case).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.case, cx))))
+            .child(toggle(3, "ab", "Whole words", shortcut(&ToggleWholeWords, &query, "Alt+W"), o.word).underline().on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.word, cx))))
+            .child(toggle(4, ".*", "Regular expression", shortcut(&ToggleRegex, &query, "Alt+R"), o.regex).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.regex, cx))))
+            .child(toggle(5, "Sel", "In selection", shortcut(&ToggleInSelection, &query, "Alt+L"), o.in_selection).on_click(cx.listener(|e, _, w, cx| e.toggle_in_selection(w, cx))))
+            .child(button(6, "✕", "Close", shortcut(&CloseFind, &query, "Escape")).on_click(cx.listener(|e, _, w, cx| e.close_find(&CloseFind, w, cx))));
         let replace_row = self.find.replacing.then(|| {
             row()
                 .child(self.find.with.clone())
-                .child(button("replace-one", "Replace", "Replace", shortcut(&ReplaceOne, &with, "Enter")).on_click(cx.listener(|e, _, w, cx| e.replace_one(&ReplaceOne, w, cx))))
+                .child(button(7, "Replace", "Replace", shortcut(&ReplaceOne, &with, "Enter")).on_click(cx.listener(|e, _, w, cx| e.replace_one(&ReplaceOne, w, cx))))
                 // No key replaces all.
-                .child(button("replace-all", "Replace All", "Replace all", None).on_click(cx.listener(|e, _, w, cx| e.replace_everywhere(&ReplaceAll, w, cx))))
+                .child(button(8, "Replace All", "Replace all", None).on_click(cx.listener(|e, _, w, cx| e.replace_everywhere(&ReplaceAll, w, cx))))
         });
         div()
             .id("find-bar")
@@ -731,6 +785,8 @@ impl Editor {
             .on_action(cx.listener(Self::replace_one))
             .on_action(cx.listener(Self::replace_everywhere))
             .on_action(cx.listener(Self::switch_field))
+            .on_action(cx.listener(|e, _: &NextControl, w, cx| e.step_control(true, w, cx)))
+            .on_action(cx.listener(|e, _: &PreviousControl, w, cx| e.step_control(false, w, cx)))
             .on_action(cx.listener(|e, _: &ToggleCase, _, cx| e.toggle(|o| &mut o.case, cx)))
             .on_action(cx.listener(|e, _: &ToggleWholeWords, _, cx| e.toggle(|o| &mut o.word, cx)))
             .on_action(cx.listener(|e, _: &ToggleRegex, _, cx| e.toggle(|o| &mut o.regex, cx)))
@@ -1087,5 +1143,80 @@ mod tests {
             assert_eq!(query, "two", "the field keeps its query, without a line break");
         });
         assert_eq!(*seen.borrow(), [4..7, 12..15, 4..7]);
+    }
+
+    /// Tab through the replace bar: the fields, then every button, round again; Shift+Tab
+    /// back. A button the keys reached shows its tooltip and its ring, and Enter or Space
+    /// presses it (not Find Next).
+    #[test]
+    fn tab_goes_through_the_fields_then_the_buttons_and_enter_presses_one() {
+        use gpui::{AsyncApp, Keystroke, PlatformInput, WindowHandle};
+        use std::time::Duration;
+        fn press(window: WindowHandle<Editor>, keys: &'static str, cx: &mut AsyncApp) {
+            let keystroke = Keystroke::parse(keys).unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            })
+            .unwrap();
+            crate::editor::pointer_tests::draw(window, cx);
+        }
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        crate::editor::pointer_tests::with_editor("one two one".to_owned(), async move |window, cx| {
+            cx.update(|cx| crate::bind_default_keys(cx, crate::keys::DEFAULT_CONTEXT).unwrap());
+            window
+                .update(cx, |e, window, cx| {
+                    let style = e.theme.clone();
+                    let layer = cx.new(|cx| {
+                        let mut layer = TooltipLayer::new(style, window, cx);
+                        layer.set_timing(crate::tooltip::Timing { show_delay: Duration::from_millis(50), ..Default::default() });
+                        layer
+                    });
+                    e.set_tooltips(Some(layer), cx);
+                    window.focus(&e.focus_handle(cx), cx);
+                    window.dispatch_action(Box::new(Replace), cx);
+                })
+                .unwrap();
+            crate::editor::pointer_tests::draw(window, cx);
+            // Which control has the focus: 0 the find field, 1 the replace field, 2.. `BUTTONS`.
+            let focused = |cx: &mut AsyncApp| {
+                window
+                    .update(cx, |e, window, cx| e.bar_controls(cx).iter().position(|c| c.contains_focused(window, cx)))
+                    .unwrap()
+            };
+            let mut order = vec![focused(cx)];
+            for _ in 0..BUTTONS.len() + 2 {
+                press(window, "tab", cx);
+                order.push(focused(cx));
+            }
+            press(window, "shift-tab", cx);
+            order.push(focused(cx));
+            log.borrow_mut().push(order);
+
+            // Back to Match case (the third button), whose tooltip shows.
+            for _ in 0..6 {
+                press(window, "shift-tab", cx);
+            }
+            assert_eq!(focused(cx), Some(4), "Match case");
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            crate::editor::pointer_tests::draw(window, cx);
+            let tip = window.read_with(cx, |e, cx| e.find.tooltips.as_ref().and_then(|t| t.read(cx).shown().cloned())).unwrap();
+            assert_eq!(tip.as_deref(), Some("Match case"));
+            let before = window.read_with(cx, |e, _| e.sel.clone()).unwrap();
+            press(window, "enter", cx);
+            window
+                .read_with(cx, |e, _| {
+                    assert!(e.find.options.case, "Enter pressed it");
+                    assert_eq!(e.sel, before, "and went to no match");
+                })
+                .unwrap();
+            press(window, "space", cx);
+            window.read_with(cx, |e, _| assert!(!e.find.options.case, "Space pressed it again")).unwrap();
+            assert_eq!(focused(cx), Some(4), "the focus stays on it");
+        });
+        let mut all: Vec<Option<usize>> = (0..BUTTONS.len() + 2).map(Some).collect();
+        all.extend([Some(0), Some(BUTTONS.len() + 1)]);
+        assert_eq!(*seen.borrow(), [all]);
     }
 }

@@ -45,8 +45,12 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+pub(crate) fn bindings() -> Vec<KeyBinding> {
     let context = Some("Sidebar");
-    cx.bind_keys([
+    vec![
         KeyBinding::new("up", RowUp, context),
         KeyBinding::new("down", RowDown, context),
         KeyBinding::new("right", Expand, context),
@@ -55,7 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", Activate, context),
         KeyBinding::new("shift-f10", RowMenu, context),
         KeyBinding::new("menu", RowMenu, context),
-    ]);
+    ]
 }
 
 /// The width of the sidebar (GTK nevis's pane starts at 240).
@@ -123,6 +127,8 @@ pub struct Sidebar {
     watcher: Option<notify::RecommendedWatcher>,
     /// The window's tooltips (the "+"'s).
     tooltips: Entity<TooltipLayer>,
+    /// The new-note button's focus.
+    new_focus: FocusHandle,
     _changes: Option<Task<()>>,
 }
 
@@ -132,7 +138,9 @@ impl Sidebar {
     pub fn new(root: PathBuf, tooltips: Entity<TooltipLayer>, cx: &mut Context<Self>) -> Self {
         let mut sidebar = Sidebar {
             root: root.clone(),
-            focus: cx.focus_handle(),
+            // A tab stop: Tab and F6 come to its rows.
+            focus: cx.focus_handle().tab_stop(true),
+            new_focus: cx.focus_handle().tab_stop(true),
             listed: HashMap::new(),
             open: HashSet::new(),
             chosen: None,
@@ -458,11 +466,12 @@ impl Render for Sidebar {
                     .child(title),
             )
             .child(
-                div()
-                    .id("sidebar-new")
+                crate::theme::focus_button(div().id("sidebar-new"), &self.new_focus, accent.opacity(0.7))
                     .role(Role::Button)
-                    .with_tooltip_label(&self.tooltips, Tooltip::new("New note").keys("Ctrl+N"))
-                    .px(px(10.))
+                    .with_tooltip_label(&self.tooltips, Tooltip::new("New note").keys("Ctrl+N").focus(&self.new_focus))
+                    // The focus ring's 2 px inside the room it had, and no taller.
+                    .px(px(8.))
+                    .my(px(-2.))
                     .rounded(px(8.))
                     .text_color(muted)
                     .cursor_pointer()

@@ -7,6 +7,7 @@
 //!
 //! - `Text`: the note's text, where typing and the caret's keys work;
 //! - `FindBar`, with `Replacement` while the replace field has the focus;
+//! - `Button`: a find bar button with the focus (Enter and Space press it);
 //! - `GoToBar`: the go-to-line bar;
 //! - `SpellMenu` and `Complete`, on `Text` while the note's menu or the completion shows;
 //! - `Input`: a text input (`input::Input`: the find bar's fields, or one the host shows itself).
@@ -120,8 +121,10 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("alt-w", "libnevis::ToggleWholeWords", BAR),
     key("alt-r", "libnevis::ToggleRegex", BAR),
     key("alt-l", "libnevis::ToggleInSelection", BAR),
-    key("tab", "libnevis::SwitchField", BAR),
-    key("shift-tab", "libnevis::SwitchField", BAR),
+    key("tab", "libnevis::NextControl", BAR),
+    key("shift-tab", "libnevis::PreviousControl", BAR),
+    // A focused button takes Enter as a press (GPUI's keyboard click), not as Find Next.
+    key("enter", "zed::NoAction", Scope::Editor("Button")),
     // Go to Line: Ctrl+I as gedit and GNOME Text Editor (Ctrl+G is Find Next).
     key("ctrl-i", "libnevis::GoToLine", ANYWHERE),
     key("enter", "libnevis::ConfirmGoToLine", Scope::Editor("GoToBar")),

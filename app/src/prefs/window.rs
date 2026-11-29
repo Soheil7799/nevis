@@ -763,8 +763,7 @@ impl Ui {
 
 /// A keyboard-focus ring: a 2 px border, transparent until focus comes by keys (loom's).
 fn ring<E: InteractiveElement + Styled>(el: E, ui: &Ui) -> E {
-    let ring = ui.accent.opacity(0.7);
-    el.border_2().border_color(gpui::transparent_black()).focus_visible(move |d| d.border_color(ring))
+    crate::theme::focus_ring(el, ui.accent.opacity(0.7))
 }
 
 /// A section's title, over its card.
