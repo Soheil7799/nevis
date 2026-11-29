@@ -28,7 +28,7 @@ sourceview = { package = "sourceview5", version = "0.11" }
 cairo-rs = { version = "0.22", features = ["svg"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }
 # nevis-core lives in the libnevis repository, beside the editor library.
-nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+nevis-core.workspace = true
 
 [profile.release]
 opt-level = 3
@@ -39,12 +39,19 @@ strip = true
 [workspace]
 members = ["app"]
 
+# The editor library, nevis-core and the patched GPUI, from one tag of the libnevis repository
+# (<https://github.com/Soheil7799/libnevis>, vendor/PATCHES.md). They move together, with the
+# cosmic-text line in [patch.crates-io] below: two tags would put two GPUIs in the build.
+# To work on libnevis and nevis together, make these five `path`s into a local checkout of it
+# for a while (`path = "../libnevis/libnevis"`, `"../libnevis/vendor/zed/crates/gpui"`, …).
+[workspace.dependencies]
+libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
 # Zed's own [patch]es and libnevis's cosmic-text, which cargo ignores in a dependency, so
-# repeated here (libnevis's README, Install). The GPUI crates and their patches live in the
-# libnevis repository: <https://github.com/Soheil7799/libnevis> (vendor/PATCHES.md).
-# To work on libnevis and nevis together, point these at a local checkout for a while:
-# [patch."https://github.com/Soheil7799/libnevis"] with libnevis, nevis-core, gpui,
-# gpui_platform and cosmic-text as `path` entries into it.
+# repeated here (libnevis's README, Install).
 [patch.crates-io]
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }

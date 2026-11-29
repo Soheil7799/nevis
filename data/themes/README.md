@@ -6,7 +6,7 @@ the id of a built-in theme (`nord.theme`) takes that theme's place. While a them
 this folder is in use, nevis repaints whenever its file changes.
 
 The built-in themes are written the same way, so copy one to start from:
-<https://github.com/Soheil7799/libnevis/tree/main/core/themes>.
+<https://github.com/Soheil7799/libnevis/tree/v0.1.0/core/themes>.
 
 ## Format
 

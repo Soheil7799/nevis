@@ -1,5 +1,6 @@
 # A package of this checkout, as it is on disk: `cd packaging/arch && makepkg -si`.
-# Builds from the working tree (no download, uncommitted changes included) into ./src.
+# Builds from the working tree (uncommitted changes included) into ./src. nevis-core comes from
+# the libnevis repository on GitHub, so `cargo fetch` downloads it.
 
 pkgname=nevis
 pkgver=0.3.0

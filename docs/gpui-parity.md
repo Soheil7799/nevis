@@ -10,6 +10,8 @@ settings) and `src/devhooks.rs` (developer hooks).
 - **Status:** `todo`, `wip`, `done`, `later` (after the switch) or `dropped`.
 - **Checked by:** the test, flow or manual check that shows it works in `nevis-gpui`.
 - Shared code lives in `core/` (`nevis-core`); a GTK module named `core/…` is used as is.
+  `core/`, `libnevis/` and `vendor/` (with `vendor/PATCHES.md`) now live in the libnevis
+  repository (<https://github.com/Soheil7799/libnevis>); the paths below are into it.
 
 ## File
 

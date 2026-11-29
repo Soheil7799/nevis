@@ -21,13 +21,13 @@ path = "src/launch.rs"
 bench = ["libnevis/bench"]
 
 [dependencies]
-gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui.workspace = true
+gpui_platform.workspace = true
 # LF line breaks only, as the GTK app: no Unicode line separators.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
-nevis-core = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+nevis-core.workspace = true
 # The editor itself, from its own repository; gpui above comes from the same tag.
-libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+libnevis.workspace = true
 # Follows the themes folder (inotify: no wakeups while nothing changes).
 notify = "8.2"
 futures = "0.3"
