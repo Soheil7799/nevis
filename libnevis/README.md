@@ -211,7 +211,7 @@ against libnevis with `cargo build`, no change to this repo.
 ## Licences
 
 libnevis is MIT (`LICENSE-MIT`), with parts adapted from Zed's GPUI and Longbridge's
-gpui-component under Apache-2.0 (`LICENSE-APACHE`; each such file says so at its top). The
+gpui-component under Apache-2.0 (`LICENSE-APACHE`; each such file names its source and licence). The
 vendored GPUI crates (`vendor/zed/crates/*`) are Apache-2.0; cosmic-text is MIT OR
 Apache-2.0. libnevis uses none of Zed's GPL crates (`editor`,
 `workspace`, `ui`, …), and must not. The bundled fonts are under the SIL Open Font License

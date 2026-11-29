@@ -6,7 +6,9 @@
 //!
 //! From gpui-kit (`crates/base/src/input`) come the ones GTK nevis lacks: brackets and quotes
 //! typed in pairs (`auto_close`, `pair_backspace`), Enter splitting a bracket pair in code,
-//! Ctrl+Delete stopping at a line break or blanks, and Tab nesting a list item.
+//! Ctrl+Delete stopping at a line break or blanks, and Tab nesting a list item. The bracket
+//! table and its rules are adapted from gpui-kit under the Apache License 2.0 (the notice is
+//! above `AutoClosed`).
 //!
 //! Offsets are bytes in the rope; tab stops are 4 columns wide, a tab counting to the next one.
 
