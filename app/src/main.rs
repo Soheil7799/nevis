@@ -37,7 +37,9 @@ const APP_ID: &str = instance::DEFAULT_APP_ID;
 actions!(nevis, [Quit]);
 
 fn main() {
-    let signals = service::hold_stop_signals();
+    let signals = service::catch_stop_signals()
+        .inspect_err(|err| eprintln!("nevis: stop signals not caught (they quit at once): {err}"))
+        .ok();
     // shortcut: the session and drafts stay in ~/.local/state/nevis-gpui, the folder nevis
     // 0.4.0 (nevis-gpui) kept them in, so open tabs survive the rename; ~/.local/state/nevis
     // holds GTK nevis's. Merge the two, keeping both apps' drafts, if one folder is wanted.

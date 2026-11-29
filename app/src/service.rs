@@ -7,7 +7,10 @@
 
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::io::Read;
+use std::os::fd::FromRawFd;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -30,20 +33,48 @@ enum Asked {
     Stop,
 }
 
-/// Blocks SIGTERM, SIGINT and SIGHUP in this thread and every thread started after it, so
-/// `listen`'s thread takes them (`sigwait`) and nevis stops on its own loop. Call first in
-/// `main`, before any thread starts. A program nevis starts inherits the mask, so it must clear
-/// it before it runs (`theme::blink_monitor` does): std's `Command` keeps it.
-pub fn hold_stop_signals() -> libc::sigset_t {
-    // SAFETY: a zeroed sigset_t is valid storage; the calls only fill and apply it.
+/// The pipe a stop signal writes a byte to (`on_stop_signal`); -1 before `catch_stop_signals`.
+static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_stop_signal(_: libc::c_int) {
+    // SAFETY: only write and errno, which are async-signal-safe. A full pipe drops the byte:
+    // nevis is stopping already.
     unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::sigaddset(&mut set, libc::SIGHUP);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
+        let errno = *libc::__errno_location();
+        let fd = STOP_PIPE.load(Ordering::Relaxed);
+        if fd >= 0 {
+            libc::write(fd, [1u8].as_ptr().cast(), 1);
+        }
+        *libc::__errno_location() = errno;
+    }
+}
+
+/// Catches SIGTERM, SIGINT and SIGHUP from now on: each is a byte on the pipe this returns,
+/// read by `listen`'s thread, so nevis stops on its own loop. None is blocked, so a program
+/// nevis starts (gsettings, xdg-open and what it opens) gets them as usual: exec puts a caught
+/// signal back to its default. Call first in `main`.
+pub fn catch_stop_signals() -> std::io::Result<std::fs::File> {
+    let mut fds = [0; 2];
+    // SAFETY: plain calls on fds this function made; a zeroed sigaction is a valid start.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Only the handler's end never blocks; the reading thread waits on the other.
+        if libc::fcntl(fds[1], libc::F_SETFL, libc::O_NONBLOCK) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        STOP_PIPE.store(fds[1], Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(std::fs::File::from_raw_fd(fds[0]))
     }
 }
 
@@ -123,8 +154,8 @@ fn claim_socket(paths: &[PathBuf], service: bool, locked: bool) -> Option<UnixLi
     }
 }
 
-/// Takes later launches (on `listener`) and the stop signals held by `hold_stop_signals`.
-pub fn listen(listener: Option<UnixListener>, signals: libc::sigset_t, service: bool, cx: &mut App) {
+/// Takes later launches (on `listener`) and the stop signals `catch_stop_signals` caught.
+pub fn listen(listener: Option<UnixListener>, signals: Option<std::fs::File>, service: bool, cx: &mut App) {
     if service {
         cx.set_global(Service);
         // GPUI's own default on Linux quits with the last window.
@@ -144,18 +175,19 @@ pub fn listen(listener: Option<UnixListener>, signals: libc::sigset_t, service: 
             }
         });
     }
-    std::thread::spawn(move || {
-        // Every signal, not just the first: quitting may be held up by a question (the
-        // session couldn't be written), and a later signal asks again.
-        let mut signal = 0;
-        // SAFETY: `signals` is the set `hold_stop_signals` blocked; sigwait only reads it.
-        while unsafe { libc::sigwait(&signals, &mut signal) } == 0 {
-            if tx.unbounded_send(Asked::Stop).is_err() {
-                return;
+    if let Some(mut signals) = signals {
+        std::thread::spawn(move || {
+            // Every signal, not just the first: quitting may be held up by a question (the
+            // session couldn't be written), and a later signal asks again.
+            let mut byte = [0u8];
+            while signals.read_exact(&mut byte).is_ok() {
+                if tx.unbounded_send(Asked::Stop).is_err() {
+                    return;
+                }
             }
-        }
-        eprintln!("nevis: no longer waiting for stop signals");
-    });
+            eprintln!("nevis: no longer waiting for stop signals");
+        });
+    }
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(asked) = rx.next().await {
             cx.update(|cx| match asked {
