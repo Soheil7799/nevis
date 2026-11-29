@@ -5,7 +5,10 @@ use pulldown_cmark::{Event, LinkType, Tag};
 /// A link's file part (relative to the note; empty means the note itself) and heading.
 #[derive(Debug, PartialEq)]
 pub struct Target {
+    /// The file part, relative to the note (".md" added when it has no extension); empty for
+    /// the note itself.
     pub path: String,
+    /// The heading to scroll to (after the `#`), if any.
     pub heading: Option<String>,
 }
 

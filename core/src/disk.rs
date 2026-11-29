@@ -60,6 +60,10 @@ pub fn target(path: &Path) -> PathBuf {
 
 /// Writes `text` to `path` atomically, making its folder first if need be (for nevis's own
 /// files: drafts, the session, settings).
+///
+/// # Errors
+///
+/// Fails as `write_with` does, or when the folder can't be made.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
@@ -68,6 +72,12 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Writes what `fill` writes to `path` atomically (its folder must exist); the new stamp.
+///
+/// # Errors
+///
+/// Fails when `path` has no file name, when the file is read-only, when the temporary file
+/// can't be made or written (an error from `fill` included), or when the rename fails. The
+/// file is left as it was then.
 pub fn write_with(path: &Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Option<Stamp>> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let target = target(path);
@@ -113,11 +123,15 @@ pub fn write_with(path: &Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<(
 /// What happened on disk since `known` was taken.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Disk {
+    /// The file is as it was.
     Same,
+    /// The file changed, or there is a file where there was none.
     Changed,
+    /// The file was there and is gone.
     Deleted,
 }
 
+/// What happened to a file between two stamps: `known`, taken earlier, and `now`.
 pub fn compare(known: Option<Stamp>, now: Option<Stamp>) -> Disk {
     match (known, now) {
         (Some(_), None) => Disk::Deleted,

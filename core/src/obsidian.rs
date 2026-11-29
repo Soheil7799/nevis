@@ -47,6 +47,7 @@ fn tags_outside(text: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
 pub struct Callout {
     /// Which of Obsidian's kinds it looks like (an unknown kind looks like a note).
     pub kind: &'static str,
+    /// Its title: the text after the brackets, or the kind capitalised when there is none.
     pub title: String,
     /// Foldable: open (`+`) or closed (`-`); `None` when it doesn't fold.
     pub fold: Option<bool>,
@@ -265,9 +266,13 @@ fn paragraph_start(text: &str, mut line: usize) -> usize {
 
 /// Obsidian's additions in a note, read with its code found once.
 pub struct Additions {
+    /// `==highlights==` (see `highlights`).
     pub highlights: Vec<Range<usize>>,
+    /// `#tags` (see `tags`).
     pub tags: Vec<Range<usize>>,
+    /// `%%comments%%` (see `comments`).
     pub comments: Vec<Range<usize>>,
+    /// `^block-ids` (see `block_ids`).
     pub block_ids: Vec<Range<usize>>,
 }
 

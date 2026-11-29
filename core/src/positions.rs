@@ -89,14 +89,18 @@ impl Positions {
         Self(entries)
     }
 
+    /// The stored form `parse` reads.
     pub fn to_text(&self) -> String {
         self.0.iter().map(|e| format!("{}\t{}\t{}\n", e.line, e.column, e.path)).collect()
     }
 
+    /// Where the cursor was in `path`: (line, column).
     pub fn get(&self, path: &str) -> Option<(u32, u32)> {
         self.0.iter().find(|e| e.path == path).map(|e| (e.line, e.column))
     }
 
+    /// Remembers where the cursor is in `path`, as the most recent; past `LIMIT` files, the
+    /// least recently used is forgotten.
     pub fn remember(&mut self, path: &str, line: u32, column: u32) {
         self.0.retain(|e| e.path != path);
         self.0.insert(0, Entry { path: path.to_owned(), line, column });

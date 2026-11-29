@@ -5,8 +5,11 @@
 /// a subscript −1), `depth` how many scripts deep it is (each level smaller).
 #[derive(Debug, PartialEq)]
 pub struct Run {
+    /// Its text, in Unicode.
     pub text: String,
+    /// How far it is raised, in fifths of an em (lowered below 0).
     pub rise: i8,
+    /// How many scripts deep it is: 0 on the formula's own line.
     pub depth: u8,
 }
 

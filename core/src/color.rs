@@ -3,14 +3,20 @@
 /// An sRGB colour; components from 0 to 1, alpha included.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb {
+    /// Red, from 0 to 1.
     pub r: f64,
+    /// Green, from 0 to 1.
     pub g: f64,
+    /// Blue, from 0 to 1.
     pub b: f64,
+    /// Alpha, from 0 (see-through) to 1 (opaque).
     pub a: f64,
 }
 
 impl Rgb {
+    /// Opaque black.
     pub const BLACK: Rgb = Rgb { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    /// Opaque white.
     pub const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
     /// "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa".

@@ -1,6 +1,7 @@
 //! Markdown lists continue as you type: Enter after "- item" starts "- ", after "3. item"
 //! starts "4. ", and Enter on an empty item ends the list.
 
+/// What Enter does on a list item or a quote line.
 #[derive(Debug, PartialEq)]
 pub enum Enter {
     /// Start the new line with this.

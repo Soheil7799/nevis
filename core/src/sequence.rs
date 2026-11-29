@@ -5,25 +5,34 @@
 
 use crate::flowchart::Rect;
 
+/// A participant: its id, the name shown, and whether it is an actor.
 #[derive(Debug, PartialEq)]
 pub struct Participant {
+    /// What messages and notes name it by.
     pub id: String,
+    /// What is shown for it (`A as Alice`); its id when it has no other.
     pub label: String,
     /// An actor (drawn as a figure) rather than a box.
     pub actor: bool,
 }
 
+/// What a message's line looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Line {
+    /// `->`, `->>` and the like.
     Solid,
+    /// `-->`, `-->>` and the like.
     Dotted,
 }
 
 /// What a message's arrow ends in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Head {
+    /// `->`, `-->`.
     None,
+    /// `->>`, `-->>`.
     Arrow,
+    /// `-x`, `--x`.
     Cross,
     /// `-)`: an open arrowhead, for a message that doesn't wait.
     Open,
@@ -32,27 +41,62 @@ pub enum Head {
 /// Where a note goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
+    /// `left of`: left of the participant (index).
     Left(usize),
+    /// `right of`: right of the participant (index).
     Right(usize),
+    /// `over`: over one participant (both indices the same) or across two.
     Over(usize, usize),
 }
 
+/// A row of the diagram, in the order written.
 #[derive(Debug, PartialEq)]
 pub enum Step {
     /// A message, between two participants (indices) or to oneself; `both`: arrowheads at both
     /// ends.
-    Message { from: usize, to: usize, text: String, line: Line, head: Head, both: bool },
-    Note { side: Side, text: String },
+    Message {
+        /// The participant it leaves.
+        from: usize,
+        /// The participant it goes to.
+        to: usize,
+        /// Its words, after the `:`.
+        text: String,
+        /// What its line looks like.
+        line: Line,
+        /// What its arrow ends in.
+        head: Head,
+        /// Arrowheads at both ends (`<<->>`).
+        both: bool,
+    },
+    /// A note (`Note right of A: …`).
+    Note {
+        /// Where it goes.
+        side: Side,
+        /// Its words.
+        text: String,
+    },
     /// A frame starts: `loop`, `alt`, `opt`, `par`, `critical`, `break` or `rect`, with its label.
-    Start { kind: String, label: String },
+    Start {
+        /// `loop`, `alt` and the like.
+        kind: String,
+        /// The words after it.
+        label: String,
+    },
     /// Its next part (`else`, `and`, `option`), with its label.
-    Part { label: String },
+    Part {
+        /// The words after it.
+        label: String,
+    },
+    /// A frame ends (`end`).
     End,
 }
 
+/// A sequence diagram: its participants and its steps.
 #[derive(Debug, PartialEq)]
 pub struct Diagram {
+    /// The participants, in the order they are first named.
     pub participants: Vec<Participant>,
+    /// The steps, in the order written.
     pub steps: Vec<Step>,
     /// `autonumber`: the messages are numbered.
     pub numbered: bool,
@@ -186,29 +230,53 @@ impl Diagram {
 /// Where everything goes, in pixels from the top left.
 #[derive(Debug)]
 pub struct Layout {
+    /// The diagram's width.
     pub width: f64,
+    /// The diagram's height.
     pub height: f64,
     /// Each participant's lifeline (where it runs across), and its box at the top and the bottom.
     pub columns: Vec<f64>,
+    /// Each participant's box at the top.
     pub tops: Vec<Rect>,
+    /// Each participant's box at the bottom.
     pub bottoms: Vec<Rect>,
     /// Each step's place, and the row it takes (its top and bottom: what the tests check the
     /// order of; drawing needs only the places).
     pub spots: Vec<Spot>,
+    /// Each step's row: its top and its bottom.
     #[allow(dead_code)]
     pub rows: Vec<(f64, f64)>,
 }
 
+/// Where a step goes.
 #[derive(Debug)]
 pub enum Spot {
     /// A message's arrow: how far down, where it leaves and where it arrives (the same for one
     /// to oneself, which loops out to the right), and where its words are centred.
-    Arrow { y: f64, from: f64, to: f64, words: (f64, f64) },
+    Arrow {
+        /// How far down.
+        y: f64,
+        /// Where across it leaves.
+        from: f64,
+        /// Where across it arrives.
+        to: f64,
+        /// Where its words are centred.
+        words: (f64, f64),
+    },
+    /// A note's box.
     Note(Rect),
     /// A frame, from its start to its end; its words at its top left.
     Frame(Rect),
     /// A frame's next part: the dashed line across it, its words under the line.
-    Part { y: f64, from: f64, to: f64 },
+    Part {
+        /// How far down the line is.
+        y: f64,
+        /// Where across it starts.
+        from: f64,
+        /// Where across it ends.
+        to: f64,
+    },
+    /// A frame's end: drawn with its frame.
     End,
 }
 
@@ -222,6 +290,7 @@ const GAP: f64 = 36.0;
 const WORDS_PAD: f64 = 16.0;
 /// How far a message to oneself loops out to the right, and how far down it comes back.
 pub const LOOP: f64 = 28.0;
+/// How far down a message to oneself comes back.
 pub const LOOP_DOWN: f64 = 20.0;
 /// A note's distance from its lifeline; a frame's from what is in it.
 const NOTE_OFF: f64 = 10.0;

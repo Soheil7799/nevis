@@ -7,12 +7,17 @@
 /// Which way the arrows run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Direction {
+    /// Top to bottom (`TD`, `TB`, or none given).
     Down,
+    /// Bottom to top (`BT`).
     Up,
+    /// Left to right (`LR`).
     Right,
+    /// Right to left (`RL`).
     Left,
 }
 
+/// A node's shape, from the brackets round its label.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     /// `[text]`
@@ -37,57 +42,83 @@ pub enum Shape {
     Flag,
     /// A state diagram's start (a dot), end (a ring round a dot), and fork or join (a bar).
     Start,
+    /// A state diagram's end: a ring round a dot.
     End,
+    /// A state diagram's fork or join: a bar.
     Bar,
 }
 
+/// A node: its id, its label and its shape.
 #[derive(Debug, PartialEq)]
 pub struct Node {
+    /// What edges name it by.
     pub id: String,
+    /// What is shown in it (its id when it has no label).
     pub label: String,
+    /// Its shape.
     pub shape: Shape,
 }
 
+/// What an edge's line looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Line {
+    /// `-->`
     Solid,
+    /// `-.->`
     Dotted,
+    /// `==>`
     Thick,
+    /// `~~~`: not drawn, only keeping its nodes in their ranks.
     Hidden,
 }
 
 /// What an end of an edge has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum End {
+    /// Nothing: the line stops.
     Plain,
+    /// An arrowhead (`>`, or `<` at the tail).
     Arrow,
+    /// A circle (`o`).
     Circle,
+    /// A cross (`x`).
     Cross,
     /// A class diagram's: a hollow triangle (inheritance), a diamond (composition), a hollow
     /// one (aggregation).
     Triangle,
+    /// A diamond (composition).
     Diamond,
+    /// A hollow diamond (aggregation).
     HollowDiamond,
 }
 
+/// An edge between two nodes: its line, its ends, its label and its length.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     /// Indices into the chart's nodes.
     pub from: usize,
+    /// The node (index) it goes to.
     pub to: usize,
+    /// Its text (`-->|text|`, `-- text -->`); empty when it has none.
     pub label: String,
+    /// What its line looks like.
     pub line: Line,
     /// The ends at `from` and at `to`.
     pub tail: End,
+    /// The end at `to`.
     pub head: End,
     /// How many ranks it spans at least: 1, more for longer arrows (`--->`).
     pub length: usize,
 }
 
+/// A flowchart (or a state diagram read as one): its nodes, edges and subgraphs.
 #[derive(Debug, PartialEq)]
 pub struct Chart {
+    /// Which way the arrows run.
     pub direction: Direction,
+    /// The nodes, in the order they are first named.
     pub nodes: Vec<Node>,
+    /// The edges, in the order written.
     pub edges: Vec<Edge>,
     /// Subgraphs (states inside a state): a box round their nodes, outer ones first.
     pub groups: Vec<Group>,
@@ -97,33 +128,44 @@ pub struct Chart {
 /// the first subgraph that mentions it, and those round that one).
 #[derive(Debug, PartialEq)]
 pub struct Group {
+    /// Its title.
     pub label: String,
+    /// The nodes (indices) in it.
     pub members: Vec<usize>,
 }
 
 /// A box on the canvas, in pixels from its top left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
+    /// From the left.
     pub x: f64,
+    /// From the top.
     pub y: f64,
+    /// Its width.
     pub width: f64,
+    /// Its height.
     pub height: f64,
 }
 
 /// An edge's path, from its `from` end to its `to` end, and where its label is centred.
 #[derive(Debug)]
 pub struct Route {
+    /// The points the line runs through, in order.
     pub points: Vec<(f64, f64)>,
+    /// The label's centre.
     pub label: (f64, f64),
 }
 
 /// Where everything goes.
 #[derive(Debug)]
 pub struct Layout {
+    /// The canvas's width.
     pub width: f64,
+    /// The canvas's height.
     pub height: f64,
     /// One box per node, one route per edge, in the chart's order.
     pub nodes: Vec<Rect>,
+    /// One route per edge, in the chart's order.
     pub edges: Vec<Route>,
 }
 

@@ -64,8 +64,11 @@ pub const ROWS: usize = 10;
 /// One choice: what is shown (a name, and a dimmed hint beside it) and what it puts in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
+    /// What the row shows.
     pub label: String,
+    /// What is shown dimmed beside it (a folder, a count); empty for none.
     pub hint: String,
+    /// What choosing it puts in.
     pub text: String,
 }
 

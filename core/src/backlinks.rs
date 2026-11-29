@@ -12,7 +12,9 @@ const BIGGEST: u64 = 4 << 20;
 /// A line in a note with a link to another note: its number, and its text.
 #[derive(Debug, PartialEq)]
 pub struct Mention {
+    /// The line's number, counting from 0.
     pub line: usize,
+    /// The line's text, trimmed.
     pub text: String,
 }
 

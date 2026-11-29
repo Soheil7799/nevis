@@ -4,37 +4,51 @@
 
 use crate::flowchart::{Direction, End, Line};
 
+/// A class: its name, what is shown for it, and its members.
 #[derive(Debug, PartialEq)]
 pub struct Class {
+    /// Its name as relations and members name it (`Box~T~` is `Box`).
     pub name: String,
     /// What is shown for its name (`Box~T~` is `Box<T>`).
     pub label: String,
     /// `<<interface>>` and the like, shown over its name.
     pub annotation: Option<String>,
+    /// Its attributes, as written (`+String name`).
     pub attributes: Vec<String>,
+    /// Its methods, as written (`+makeSound() void`): the members with brackets.
     pub methods: Vec<String>,
 }
 
+/// A relation between two classes: its line, what each end has, its label and counts.
 #[derive(Debug, PartialEq)]
 pub struct Relation {
     /// The classes (indices) at its two ends, as written left to right.
     pub from: usize,
+    /// The class (index) at the right end.
     pub to: usize,
+    /// Solid (`--`), or dotted (`..`).
     pub line: Line,
     /// What each end has: an arrow, a triangle (inheritance), a diamond (composition) or a
     /// hollow one (aggregation).
     pub tail: End,
+    /// What the right end has.
     pub head: End,
+    /// Its text, after the `:`; empty when it has none.
     pub label: String,
     /// How many at each end: `"1"`, `"many"`.
     pub tail_count: String,
+    /// How many at the right end; empty when not given.
     pub head_count: String,
 }
 
+/// A class diagram: its classes, and the relations, notes and namespaces round them.
 #[derive(Debug, PartialEq)]
 pub struct Diagram {
+    /// Which way the relations run (`direction`).
     pub direction: Direction,
+    /// The classes, in the order they are first named.
     pub classes: Vec<Class>,
+    /// The relations, in the order written.
     pub relations: Vec<Relation>,
     /// Notes: about a class (index), or about the diagram.
     pub notes: Vec<(Option<usize>, String)>,

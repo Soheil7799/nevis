@@ -10,20 +10,32 @@ use crate::flowchart::Rect;
 /// and what kind it is.
 #[derive(Debug, PartialEq)]
 pub struct Task {
+    /// What it is called.
     pub name: String,
+    /// The section (index) it is in.
     pub section: usize,
+    /// When it starts: seconds since 1970, UTC.
     pub start: f64,
+    /// When it ends: seconds since 1970, UTC.
     pub end: f64,
+    /// `done`: finished.
     pub done: bool,
+    /// `active`: under way.
     pub active: bool,
+    /// `crit`: critical.
     pub crit: bool,
+    /// `milestone`: a moment, drawn as a diamond rather than a bar.
     pub milestone: bool,
 }
 
+/// A Gantt chart: its title, sections and tasks, and how its axis writes dates.
 #[derive(Debug, PartialEq)]
 pub struct Gantt {
+    /// Its `title`; empty when it has none.
     pub title: String,
+    /// The `section` names, in order.
     pub sections: Vec<String>,
+    /// The tasks, in the order written.
     pub tasks: Vec<Task>,
     /// `axisFormat`, as strftime writes it (`%Y-%m-%d` unless given).
     pub axis: String,
@@ -190,7 +202,9 @@ fn moment(text: &str, format: &str) -> Option<f64> {
 /// Where everything goes, in pixels from the top left.
 #[derive(Debug)]
 pub struct Layout {
+    /// The chart's width.
     pub width: f64,
+    /// The chart's height.
     pub height: f64,
     /// Each task's bar (a milestone's is where its diamond goes).
     pub bars: Vec<Rect>,
@@ -205,6 +219,7 @@ pub struct Layout {
 /// A row, a bar in it, the space round the chart, under the title, and least between ticks.
 pub const ROW: f64 = 28.0;
 const BAR: f64 = 20.0;
+/// The space round the chart.
 pub const MARGIN: f64 = 8.0;
 const UNDER_TITLE: f64 = 12.0;
 const TICK_GAP: f64 = 70.0;

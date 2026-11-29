@@ -22,6 +22,11 @@ pub fn home() -> Option<PathBuf> {
 }
 
 /// Moves `path` (absolute) to the trash in `trash`.
+///
+/// # Errors
+///
+/// Fails when `path` has no file name, when the trash's folders or its info file can't be made or
+/// written, or when the move fails (the info file is taken back then).
 pub fn trash(path: &Path, trash: &Path) -> io::Result<()> {
     let name = path.file_name().ok_or_else(|| io::Error::other("no file name"))?.to_string_lossy().into_owned();
     let (files, info) = (trash.join("files"), trash.join("info"));

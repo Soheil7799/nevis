@@ -7,21 +7,33 @@ use crate::gtkcolors::Named;
 /// A palette's own colours.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
+    /// What settings call it ("system" for the GTK theme's).
     pub id: String,
+    /// What menus show.
     pub name: String,
+    /// The page's colour.
     pub background: Rgb,
+    /// The text's colour.
     pub foreground: Rgb,
     /// Sidebars, cards, code blocks.
     pub surface: Rgb,
+    /// Selections, focus and other state.
     pub accent: Rgb,
     /// Comments and other quiet text.
     pub comment: Rgb,
+    /// Red, given or worked out from the accent; so are the other hues.
     pub red: Rgb,
+    /// Orange.
     pub orange: Rgb,
+    /// Yellow.
     pub yellow: Rgb,
+    /// Green.
     pub green: Rgb,
+    /// Cyan.
     pub cyan: Rgb,
+    /// Blue.
     pub blue: Rgb,
+    /// Purple.
     pub purple: Rgb,
 }
 
@@ -127,39 +139,68 @@ pub fn from_gtk(named: &Named) -> Option<Palette> {
 /// Every colour nevis paints with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
+    /// Whether the background is darker than the text.
     pub dark: bool,
+    /// The page, opaque.
     pub background: Rgb,
+    /// Body text, readable on the page.
     pub text: Rgb,
+    /// Sidebars and cards: the palette's surface.
     pub surface: Rgb,
+    /// Selections, focus and other state.
     pub accent: Rgb,
+    /// Headings: the text, tinted a little with the accent.
     pub heading: Rgb,
+    /// Links: the palette's blue.
     pub link: Rgb,
+    /// Code: the palette's cyan.
     pub code: Rgb,
+    /// Behind code: the palette's surface.
     pub code_background: Rgb,
+    /// Quotes' text.
     pub quote: Rgb,
+    /// Behind quotes: the page, a little toward the text.
     pub quote_background: Rgb,
+    /// Quiet text: the palette's comment colour.
     pub dim: Rgb,
+    /// Rules and grid lines.
     pub rule: Rgb,
+    /// List bullets and numbers: the palette's orange.
     pub bullet: Rgb,
     /// Markup characters in the source view: there, but quiet.
     pub marker: Rgb,
+    /// Behind selected text: the page tinted blue.
     pub selection: Rgb,
+    /// Behind the cursor's line.
     pub current_line: Rgb,
+    /// Behind search matches: the page tinted purple.
     pub search_match: Rgb,
+    /// Borders between parts of the window.
     pub border: Rgb,
+    /// Errors: the palette's red.
     pub error: Rgb,
+    /// Code's keywords: purple.
     pub keyword: Rgb,
+    /// Code's functions: blue.
     pub function: Rgb,
+    /// Code's types: yellow.
     pub kind: Rgb,
+    /// Code's strings: green.
     pub string: Rgb,
+    /// Code's numbers: orange.
     pub number: Rgb,
+    /// Code's other special words: cyan.
     pub special: Rgb,
+    /// What is added: green.
     pub added: Rgb,
+    /// What is removed: red.
     pub removed: Rgb,
+    /// What is changed: orange.
     pub changed: Rgb,
 }
 
 impl Colors {
+    /// Every colour worked out from `palette`, each kept readable on what it is painted on.
     pub fn from(palette: &Palette) -> Colors {
         let p = palette;
         let background = Rgb { a: 1.0, ..p.background };

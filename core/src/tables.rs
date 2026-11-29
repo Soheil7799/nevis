@@ -3,11 +3,16 @@
 
 use crate::markdown::display_width;
 
+/// How a column's cells are aligned, as its divider cell says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Align {
+    /// `---`: none given.
     None,
+    /// `:--`
     Left,
+    /// `:-:`
     Center,
+    /// `--:`
     Right,
 }
 
@@ -24,13 +29,19 @@ pub const AFTER: usize = usize::MAX;
 /// What is done from a cell: Tab, Shift+Tab, Enter, or a table command.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edit {
+    /// Tab: to the next cell, and from a row's last to the next row's first (a new row after
+    /// the last row).
     Next,
+    /// Shift+Tab: to the cell before.
     Previous,
+    /// Enter: a new row under the cell's; on an empty last row, the row is taken out and the
+    /// cursor leaves the table.
     NewRow,
     /// A column after the cell's.
     AddColumn,
     /// The cell's column taken out (never the last one).
     DeleteColumn,
+    /// The cell's column aligned so.
     Align(Align),
 }
 
@@ -95,6 +106,8 @@ pub fn cell_at(line: &str, column: usize) -> usize {
 }
 
 impl Table {
+    /// Reads a table from its lines: the header, the divider, then the rows; `None` when the
+    /// second line isn't a divider. Short rows get empty cells, so all are as wide as the widest.
     pub fn parse(lines: &[&str]) -> Option<Table> {
         let (header, rest) = lines.split_first()?;
         let (divider, body) = rest.split_first()?;

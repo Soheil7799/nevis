@@ -5,10 +5,12 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+/// Every preference, as the settings file keeps it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// Long lines wrap in the source view.
     pub wrap: bool,
+    /// Line numbers show beside the source view.
     pub line_numbers: bool,
     /// Enter continues Markdown lists and quotes.
     pub continue_lists: bool,
@@ -33,6 +35,7 @@ pub struct Settings {
     pub text_size: f64,
 }
 
+/// The text size until another is chosen, in points.
 pub const DEFAULT_TEXT_SIZE: f64 = 12.0;
 const MIN_TEXT_SIZE: f64 = 7.0;
 const MAX_TEXT_SIZE: f64 = 48.0;

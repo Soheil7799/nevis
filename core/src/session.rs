@@ -6,27 +6,34 @@ use std::path::PathBuf;
 
 use crate::disk::{self, Stamp};
 
+/// The windows left open, kept across runs.
 #[derive(Debug, Default, PartialEq)]
 pub struct Session {
+    /// The windows, in order.
     pub windows: Vec<WindowState>,
 }
 
+/// A window: its folder, its tabs and the one in front.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowState {
     /// The folder in the sidebar, if any.
     pub folder: Option<PathBuf>,
     /// The tab in front.
     pub active: usize,
+    /// Its tabs, in order.
     pub tabs: Vec<TabState>,
 }
 
+/// A tab: its file or draft, the cursor's place and how it is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabState {
     /// The file shown, if it has one.
     pub path: Option<PathBuf>,
     /// The draft holding unsaved text, if any: its name in the drafts folder.
     pub draft: Option<String>,
+    /// The cursor's line.
     pub line: u32,
+    /// The cursor's column.
     pub column: u32,
     /// Showing the rendered view rather than the source.
     pub reading: bool,
@@ -150,6 +157,10 @@ pub fn load() -> Session {
 
 /// Keeps `session` for next time, and lets go of drafts it no longer has. If it couldn't be
 /// written, every draft stays: the session on disk may still list them.
+///
+/// # Errors
+///
+/// Fails when the session file can't be written.
 pub fn store(session: &Session) -> io::Result<()> {
     store_in(&crate::positions::state_dir(), session)
 }
@@ -213,6 +224,12 @@ pub fn new_draft_name() -> String {
     format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 }
 
+/// Writes `text` to the draft called `name` (see `new_draft_name`), replacing it.
+///
+/// # Errors
+///
+/// Fails when `name` isn't a draft's name (1 to 32 hex digits), or when the drafts folder or
+/// the file can't be written.
 pub fn write_draft(name: &str, text: &str) -> io::Result<()> {
     if !is_draft_name(name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a draft name: {name}")));
@@ -220,10 +237,12 @@ pub fn write_draft(name: &str, text: &str) -> io::Result<()> {
     disk::write(&drafts_dir().join(name), text)
 }
 
+/// The text of the draft called `name`; `None` when there is none or it can't be read.
 pub fn read_draft(name: &str) -> Option<String> {
     is_draft_name(name).then(|| std::fs::read_to_string(drafts_dir().join(name)).ok()).flatten()
 }
 
+/// Removes the draft called `name`, if there is one.
 pub fn remove_draft(name: &str) {
     if is_draft_name(name) {
         let _ = std::fs::remove_file(drafts_dir().join(name));

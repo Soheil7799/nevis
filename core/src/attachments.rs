@@ -39,6 +39,11 @@ pub fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// Copies `file` (dropped on a note) into `folder`, made if need be, under its own name or a
 /// free one; that name. A file of that name made meanwhile is never replaced.
+///
+/// # Errors
+///
+/// Fails when `file` has no file name or can't be read, when `folder` can't be made, or when
+/// the copy can't be written (a part-written copy is removed).
 pub fn copy_in(file: &Path, folder: &Path) -> io::Result<String> {
     let own = file.file_name().ok_or_else(|| io::Error::other("not a file"))?.to_string_lossy().into_owned();
     fs::create_dir_all(folder)?;

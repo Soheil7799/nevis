@@ -137,8 +137,11 @@ const BIGGEST: u64 = 4 << 20;
 /// A note's headings and tags, to go to (Ctrl+P) and to complete as they are typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {
+    /// Its path, relative to the vault.
     pub path: String,
+    /// Its headings' text, in order.
     pub headings: Vec<String>,
+    /// Its tags with their `#`, sorted, each once.
     pub tags: Vec<String>,
     /// Other names links may call it by (its front matter's `aliases`).
     pub aliases: Vec<String>,

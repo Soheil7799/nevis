@@ -7,8 +7,11 @@ use crate::markdown;
 /// A heading in a note: its level (1 for `#`), its text, and the line it starts on.
 #[derive(Debug, PartialEq)]
 pub struct Heading {
+    /// 1 for `#`, up to 6.
     pub level: u8,
+    /// Its text, without its markup.
     pub text: String,
+    /// The line it starts on, counting from 0.
     pub line: usize,
 }
 

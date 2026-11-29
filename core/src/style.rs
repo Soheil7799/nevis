@@ -12,32 +12,55 @@ use crate::{links, markdown, obsidian};
 /// How a stretch of Markdown source is drawn. Where kinds overlap, the later one wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// A block quote.
     Quote,
+    /// A code block, fenced or indented.
     CodeBlock,
+    /// The front matter: the properties between `---` lines at the top.
     Frontmatter,
+    /// HTML.
     Html,
     /// A table as written: in the code font, so that its columns line up.
     Table,
+    /// `#` headings, by level.
     H1,
+    /// `##`
     H2,
+    /// `###`
     H3,
+    /// `####`
     H4,
+    /// `#####`
     H5,
+    /// `######`
     H6,
+    /// `**bold**`.
     Strong,
+    /// `*italic*`.
     Emphasis,
+    /// `~~struck through~~`.
     Strike,
+    /// `==highlighted==`.
     Highlight,
+    /// `` `inline code` ``.
     Code,
+    /// A link's text.
     LinkText,
+    /// `#tags`.
     Tag,
+    /// A list item's `-` or number.
     ListMarker,
+    /// A task's checkbox (`[ ]`, `[x]`).
     Task,
+    /// A link's address: its `](…)`, or an address alone.
     Url,
+    /// `%%comments%%`.
     Comment,
+    /// Markup characters (`#`, `*`, `` ` `` and the like), dimmed.
     Marker,
 }
 
+/// How many kinds there are.
 pub const KINDS: usize = Kind::Marker as usize + 1;
 
 /// Every kind, in `Kind` order (which is also tag priority: later wins).
@@ -173,15 +196,19 @@ pub struct Spans {
 /// per line inside a quote or a list (their markers aren't code).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fence {
+    /// Its info string, as written (`rust`); empty when it has none.
     pub language: String,
+    /// The character ranges its code is in.
     pub pieces: Vec<Range<usize>>,
 }
 
 impl Spans {
+    /// The character ranges drawn as `kind`.
     pub fn of(&self, kind: Kind) -> &[Range<usize>] {
         &self.kinds[kind as usize]
     }
 
+    /// The fenced code blocks.
     pub fn fences(&self) -> &[Fence] {
         &self.fences
     }
@@ -392,6 +419,7 @@ pub fn pictures(source: &str, spans: &Spans, editing: std::ops::RangeInclusive<u
 /// A block Live Preview may draw (see `blocks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Block {
+    /// A table, drawn as a grid.
     Table,
     /// `$$…$$`.
     Math,

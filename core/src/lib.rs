@@ -2,6 +2,9 @@
 //! spans Live Preview styles, Obsidian's additions, diagram parsing and layout, themes,
 //! settings, the session and other remembered state. No GTK, GLib or Pango here.
 
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 pub mod anchors;
 pub mod attachments;
 pub mod backlinks;

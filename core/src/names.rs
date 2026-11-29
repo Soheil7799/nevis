@@ -10,6 +10,10 @@ pub fn new_note(taken: &[String]) -> String {
 
 /// The file name for what the user typed: trimmed, with ".md" added when it has no
 /// extension; or why it can't be used.
+///
+/// # Errors
+///
+/// Fails, with why, for the reasons `chosen_folder` does.
 pub fn chosen(input: &str) -> Result<String, &'static str> {
     let name = chosen_folder(input)?;
     if name.contains('.') { Ok(name) } else { Ok(format!("{name}.md")) }
@@ -32,6 +36,10 @@ pub fn of_text(text: &str) -> String {
 }
 
 /// A folder's name for what the user typed: trimmed; or why it can't be used.
+///
+/// # Errors
+///
+/// Fails, with why, when the name is empty, has a "/" or starts with "." (it would be hidden).
 pub fn chosen_folder(input: &str) -> Result<String, &'static str> {
     let name = input.trim();
     if name.is_empty() {
