@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Packs nevis (gpui) for someone else to try, no Rust needed on their side:
+# Packs nevis (gpui) as a release, no Rust needed on the user's side:
 # dist/nevis-gpui-<version>-x86_64-linux.tar.gz (+ .sha256) holding the two programs, the
 # desktop entry, the systemd user service, the icon, the licences and an install.sh.
 # Built in an Ubuntu 24.04 container (podman) with this machine's rustup toolchain, so it runs
-# on Ubuntu 24.04 (glibc 2.39) and anything newer, as GTK nevis's releases do. LOCAL=1 builds
-# on this machine instead: it then needs this machine's glibc or newer.
+# on Ubuntu 24.04 (glibc 2.39) and anything newer. LOCAL=1 builds on this machine instead (the
+# release workflow does, on its Ubuntu 24.04 runner): it then needs this machine's glibc or newer.
+# The apt packages here and in .github/workflows/release.yml change together.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +24,7 @@ if src["gpui"] != src["cosmic-text"]:
 
 if [[ "${LOCAL:-0}" == 1 ]]; then
     # Paths of this machine (the home folder) are left out of the programs.
-    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
+    RUSTFLAGS="${RUSTFLAGS:---remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=.}" \
         cargo build --release --locked -p nevis-editor -j "$jobs"
     built=target/release
 else
@@ -76,7 +77,11 @@ if [[ "${1:-}" == --uninstall ]]; then
     systemctl --user disable --now nevis-gpui.service 2>/dev/null || true
     rm -f "$bindir/nevis-gpui" "$bindir/nevis-gpui-launch" "$units/nevis-gpui.service" \
         "$apps/dev.shirvani.NevisGpui.desktop"
-    systemctl --user daemon-reload
+    systemctl --user daemon-reload 2>/dev/null || true
+    # Its default-app lines point at the desktop entry just removed.
+    mimeapps="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
+    [[ -f $mimeapps ]] && sed -i '/=dev\.shirvani\.NevisGpui\.desktop;\?$/d' "$mimeapps"
+    update-desktop-database -q "$apps" 2>/dev/null || true
     echo "Removed nevis (gpui). Your notes, settings (~/.config/nevis) and drafts are left as they were."
     exit 0
 fi
@@ -89,12 +94,29 @@ sed "s|@BINDIR@|$bindir|" data/nevis-gpui.service.in > "$units/nevis-gpui.servic
 install -Dm644 data/dev.shirvani.Nevis.svg "$icons/scalable/apps/dev.shirvani.Nevis.svg"
 update-desktop-database -q "$apps" 2>/dev/null || true
 if [[ "${NEVIS_DEFAULT:-1}" == 1 ]]; then
-    xdg-mime default dev.shirvani.NevisGpui.desktop text/plain text/markdown text/x-markdown
+    xdg-mime default dev.shirvani.NevisGpui.desktop text/plain text/markdown text/x-markdown \
+        || echo "xdg-mime is missing: nevis is not the default app for .txt and .md files."
 fi
-systemctl --user daemon-reload
-systemctl --user enable nevis-gpui.service
-systemctl --user restart nevis-gpui.service
+if systemctl --user daemon-reload 2>/dev/null; then
+    systemctl --user enable nevis-gpui.service
+    # Started now only inside a desktop session; otherwise at the next login.
+    if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        systemctl --user restart nevis-gpui.service
+    fi
+else
+    echo "No user systemd here: start nevis with nevis-gpui-launch."
+fi
 echo "Installed nevis (gpui). Open a file with: nevis-gpui-launch notes.md (or from your file manager)."
+if [[ -e "$units/nevis.service" || -e "$bindir/nevis-app" ]]; then
+    cat <<'GTK'
+
+GTK nevis (0.3.0 or older) is still installed, and still starts at login. Its open tabs and
+unsaved drafts stay with it: open it once and save them first. Then, to remove it:
+    systemctl --user disable --now nevis.service
+    rm ~/.local/bin/nevis ~/.local/bin/nevis-app ~/.config/systemd/user/nevis.service \
+        ~/.local/share/applications/dev.shirvani.Nevis.desktop
+GTK
+fi
 EOF
 chmod 755 "$out/install.sh"
 

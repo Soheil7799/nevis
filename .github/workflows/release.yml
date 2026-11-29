@@ -17,7 +17,10 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      # Pinned (v5.1.0); no token left in .git/config while third-party build scripts run.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       - name: Check the tag is app/Cargo.toml's version
         run: |
@@ -37,7 +40,10 @@ jobs:
       - name: Test
         run: |
           rustup update stable --no-self-update
-          cargo test --release --locked -p nevis-editor
+          # package.sh's flags, so its build below reuses this one.
+          echo "RUSTFLAGS=--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." >> "$GITHUB_ENV"
+          RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
+            cargo test --release --locked -p nevis-editor
 
       - name: Build and package
         run: LOCAL=1 JOBS=4 app/package.sh

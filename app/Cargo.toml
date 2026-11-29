@@ -2,7 +2,7 @@
 name = "nevis-editor"
 version = "0.3.0"
 edition = "2024"
-description = "nevis on GPUI (the move from GTK, under way)"
+description = "nevis, a fast text and Markdown editor, on GPUI"
 license = "MIT"
 # An app, not a library: never published to crates.io.
 publish = false

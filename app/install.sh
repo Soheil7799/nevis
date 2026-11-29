@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install nevis-gpui for the current user, beside GTK nevis (which install.sh installs and this
-# leaves alone): ~/.local/bin/nevis-gpui-launch (the launcher) and nevis-gpui, its desktop
+# Install nevis-gpui from this checkout for the current user (GTK nevis, if installed, is left
+# alone): ~/.local/bin/nevis-gpui-launch (the launcher) and nevis-gpui, its desktop
 # entry, and the systemd user service nevis-gpui.service that keeps it running.
 # It makes nevis-gpui the default app for .txt and .md files (NEVIS_DEFAULT=0 leaves them
 # alone; `xdg-mime default dev.shirvani.Nevis.desktop text/plain text/markdown` goes back).

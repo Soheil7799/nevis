@@ -31,8 +31,12 @@ From source, with Rust installed: `JOBS=4 app/install.sh` in a checkout builds a
 
 Either way you get `nevis-gpui-launch` and `nevis-gpui` in `~/.local/bin`, a desktop entry and
 a systemd user service that keeps nevis ready, and nevis as the default app for `.txt` and
-`.md` files (`NEVIS_DEFAULT=0` leaves those alone). After installing a newer version,
-`systemctl --user restart nevis-gpui.service` switches to it; your tabs come back.
+`.md` files (`NEVIS_DEFAULT=0` leaves those alone). A release's `install.sh` restarts nevis on
+the new version itself; after `app/install.sh`, `systemctl --user restart nevis-gpui.service`
+switches to it. Your tabs come back either way.
+
+Coming from GTK nevis (0.3.0 or older)? It stays installed beside this one, and its open tabs
+and drafts stay with it; the release's `install.sh` says how to remove it once they are saved.
 
 Its editor is [libnevis](https://github.com/Soheil7799/libnevis), a library of its own that
 loom uses too; cargo fetches it from a tag of that repository.
