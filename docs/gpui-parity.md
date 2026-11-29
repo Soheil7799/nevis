@@ -1,14 +1,14 @@
 # GPUI parity checklist
 
-Every user-visible feature of the GTK app (0.3.0), and where it stands in `nevis-gpui`. The
+Every user-visible feature of the GTK app (0.3.0), and where it stands in nevis on GPUI (`nevis-app`; `nevis-gpui` up to 0.4.0). The
 switch to GPUI needs each row `done`, or marked `later` or `dropped` by the maintainer.
 
-Seeded from `src/help.rs` (every shortcut), the README's Features, `src/prefs.rs` (pages and
+Seeded from GTK nevis at v0.3.0: `src/help.rs` (every shortcut), the README's Features, `src/prefs.rs` (pages and
 settings) and `src/devhooks.rs` (developer hooks).
 
 - **GPUI module:** the ticket that builds it (`#05`) until the module exists.
 - **Status:** `todo`, `wip`, `done`, `later` (after the switch) or `dropped`.
-- **Checked by:** the test, flow or manual check that shows it works in `nevis-gpui`.
+- **Checked by:** the test, flow or manual check that shows it works in `nevis-app`.
 - Shared code lives in `core/` (`nevis-core`); a GTK module named `core/…` is used as is.
   `core/`, `libnevis/` and `vendor/` (with `vendor/PATCHES.md`) now live in the libnevis
   repository (<https://github.com/Soheil7799/libnevis>); the paths below are into it.
@@ -194,7 +194,7 @@ settings) and `src/devhooks.rs` (developer hooks).
 
 | Feature | Keys / devhook | GTK module | GPUI module | Status | Checked by |
 |---|---|---|---|---|---|
-| One nevis per app id; files go to the running one | `nevis <file>` | launcher, main | instance, service, tabs/outside, launch (`nevis`) | done | `instance.rs` tests (protocol, oversize, bad paths, stale socket, timeout, 0700 folder); `15-shots/flow1.sh` `01`–`07`: hand-over in ~1.5 ms (debug), relative paths, `nevis-gpui` again hands over and exits, bad requests refused, crash's socket replaced. Front window: `activate_window` without the launcher's activation token (see `tabs/outside.rs`) |
+| One nevis per app id; files go to the running one | `nevis <file>` | launcher, main | instance, service, tabs/outside, launch (`nevis`) | done | `instance.rs` tests (protocol, oversize, bad paths, stale socket, timeout, 0700 folder); `15-shots/flow1.sh` `01`–`07`: hand-over in ~1.5 ms (debug), relative paths, `nevis-app` again hands over and exits, bad requests refused, crash's socket replaced. Front window: `activate_window` without the launcher's activation token (see `tabs/outside.rs`) |
 | systemd user service keeps nevis ready | `nevis.service` | main | service (`--service`), `data/nevis.service.in`, `app/install.sh` | wip | `15-shots/flow1.sh` `08`–`12`: starts with no window, a plain launch restores the session, closing the window keeps it running, SIGTERM keeps tabs and unsaved text, the next start brings them back. Unit and install script not run here (no systemctl) |
 | Separate test instance | `NEVIS_APP_ID` | main | main | done | `dev.shirvani.NevisFirstLight` on a workspace out of view, unfocused; settings away from the real ones with `XDG_CONFIG_HOME`, as GTK |
 | Accessibility: roles and names, editor read by Orca | — | all | #21 | todo | |

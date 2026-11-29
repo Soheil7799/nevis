@@ -1,4 +1,4 @@
-//! Changing the look, as GTK nevis's `src/theme.rs` does: the palette chosen (`nevis/theme`),
+//! Changing the look, as GTK nevis's `src/theme.rs` at v0.3.0 does: the palette chosen (`nevis/theme`),
 //! and on top of it the text colour, the fonts and the light and dark palettes the mode switch
 //! goes back to (`nevis/appearance`). Same files and format as GTK nevis; `crate::theme` reads
 //! them, and `reload` repaints.

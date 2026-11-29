@@ -1,4 +1,4 @@
-//! Settings (Ctrl+, or the gear at the end of the tab bar), as GTK nevis's `src/prefs.rs`: a
+//! Settings (Ctrl+, or the gear at the end of the tab bar), as GTK nevis's `src/prefs.rs` at v0.3.0: a
 //! window of its own, 860 × 640, not modal. A click in a nevis window puts it away (a real
 //! click, caught before the window's own handlers: not the window turning active, which focus
 //! following the mouse does on the way past), as do Esc and its × button.

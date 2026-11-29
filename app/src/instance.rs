@@ -1,4 +1,4 @@
-//! one nevis per app id. The first one listens on a socket in the user's runtime folder
+//! One nevis per app id. The first one listens on a socket in the user's runtime folder
 //! (`$XDG_RUNTIME_DIR/nevis/<app id>.sock`, the folder 0700, so only the user's processes
 //! reach it); a later launch hands it the paths it was given and exits. Used by the app
 //! (`main.rs`) and by the launcher (`launch.rs`), which loads nothing else: std and libc only.

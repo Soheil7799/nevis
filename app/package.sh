@@ -50,6 +50,7 @@ fi
 rm -rf "$out" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"
 mkdir -p "$out/data" "$out/licenses"
 install -m755 "$built/nevis-app" "$built/nevis" "$out/"
+install -m644 app/install-lib.sh "$out/"
 install -m644 data/dev.shirvani.Nevis.desktop.in data/nevis.service.in \
     data/dev.shirvani.Nevis.svg "$out/data/"
 install -m644 LICENSE "$out/licenses/LICENSE-nevis"
@@ -72,35 +73,26 @@ bindir="$HOME/.local/bin"
 apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor"
 units="$HOME/.config/systemd/user"
-mimeapps="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
-
-# nevis 0.4.0 was installed as nevis-gpui: its service, programs and entry go first.
-leave_nevis_gpui() {
-    systemctl --user disable --now nevis-gpui.service 2>/dev/null || true
-    rm -f "$bindir/nevis-gpui" "$bindir/nevis-gpui-launch" "$units/nevis-gpui.service" \
-        "$apps/dev.shirvani.NevisGpui.desktop"
-    if [[ -f $mimeapps ]]; then
-        sed -i '/=dev\.shirvani\.NevisGpui\.desktop;\?$/d' "$mimeapps"
-    fi
-}
+source ./install-lib.sh
 
 if [[ "${1:-}" == --uninstall ]]; then
+    if gtk_nevis_installed; then
+        echo "This is GTK nevis's install, not this nevis's: left as it is." >&2
+        exit 1
+    fi
     systemctl --user disable --now nevis.service 2>/dev/null || true
     rm -f "$bindir/nevis-app" "$bindir/nevis" "$units/nevis.service" \
         "$apps/dev.shirvani.Nevis.desktop"
-    leave_nevis_gpui
+    leave_nevis_gpui || true
     systemctl --user daemon-reload 2>/dev/null || true
-    # Its default-app lines point at the desktop entry just removed.
-    if [[ -f $mimeapps ]]; then
-        sed -i '/=dev\.shirvani\.Nevis\.desktop;\?$/d' "$mimeapps"
-    fi
+    forget_defaults
     update-desktop-database -q "$apps" 2>/dev/null || true
     echo "Removed nevis. Your notes, settings (~/.config/nevis) and drafts are left as they were."
     exit 0
 fi
 
-leave_nevis_gpui
-# Over GTK nevis (0.3.0 or older), which had the same names: this one takes its place.
+check_older_nevis
+leave_nevis_gpui || true
 install -Dm755 nevis-app "$bindir/nevis-app"
 install -Dm755 nevis "$bindir/nevis"
 mkdir -p "$apps" "$units"

@@ -1,4 +1,4 @@
-//! nevis's colours and fonts, as the GTK app picks them (`src/theme.rs`), read-only: the palette
+//! nevis's colours and fonts, as the GTK app picks them (`src/theme.rs` at v0.3.0), read-only: the palette
 //! chosen in `$XDG_CONFIG_HOME/nevis/theme` (a user theme in `nevis/themes/<id>.theme`, a
 //! built-in one, or System: the GTK stylesheet's colours), the text colour and fonts in
 //! `nevis/appearance`.
