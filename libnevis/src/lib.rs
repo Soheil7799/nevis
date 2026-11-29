@@ -21,6 +21,7 @@
 
 pub mod a11y;
 pub mod aids;
+pub mod autoscroll;
 pub mod bench;
 pub mod bidi;
 pub mod blocks;

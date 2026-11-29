@@ -35,6 +35,7 @@ use notify::Watcher;
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::autoscroll;
 use crate::bench::Bench;
 use crate::blocks::{self, Drawing, Formula, Paint};
 use crate::file::{self, Disk, Stamp};
@@ -51,7 +52,6 @@ use nevis_core::style::{self, Block, Kind, Mark};
 use nevis_core::tables;
 
 mod attach;
-mod autoscroll;
 mod caret;
 #[cfg(test)]
 mod pointer_tests;

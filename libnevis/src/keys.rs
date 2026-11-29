@@ -100,6 +100,8 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("ctrl-y", "libnevis::InputRedo", INPUT),
     key("enter", "libnevis::InputEnter", INPUT),
     key("shift-enter", "libnevis::InputNewline", INPUT),
+    // GTK's emoji chooser key (GtkEntry, GtkTextView; GTK nevis lists it in its help).
+    key("ctrl-.", "libnevis::InputShowCharacterPalette", INPUT),
     // Find: in the note or its bar.
     key("ctrl-f", "libnevis::Find", ANYWHERE),
     key("ctrl-h", "libnevis::Replace", ANYWHERE),

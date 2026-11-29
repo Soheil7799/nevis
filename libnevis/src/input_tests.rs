@@ -272,6 +272,23 @@ fn undo_takes_back_a_word_at_a_time_and_redo_brings_it_back() {
 }
 
 #[test]
+fn ctrl_period_asks_for_the_character_palette_and_types_nothing() {
+    with_input(|i| i, async |window, cx| {
+        type_in(window, "a", cx);
+        let bound = cx
+            .update_window(window.into(), |_, window, _| {
+                window.highest_precedence_binding_for_action(&super::InputShowCharacterPalette)
+            })
+            .unwrap();
+        let strokes = bound.map(|b| b.keystrokes().iter().map(|k| (k.key().to_owned(), *k.modifiers())).collect::<Vec<_>>());
+        assert_eq!(strokes, Some(vec![(".".to_owned(), Modifiers::control())]));
+        // The headless platform has no palette: the action reaches it and nothing breaks.
+        keys(window, "ctrl-.", cx);
+        assert_eq!(read(window, cx, |i| i.text().to_owned()), "a");
+    });
+}
+
+#[test]
 fn a_persian_line_puts_its_caret_and_arrows_right_to_left() {
     with_input(|i| i.auto_grow(1, 8), async |window, cx| {
         let text = "سلام دنیا\nhello";
