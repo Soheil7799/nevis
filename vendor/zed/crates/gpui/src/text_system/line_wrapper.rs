@@ -1,4 +1,4 @@
-use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
+use crate::{FontId, FontRun, Pixels, SharedString, TextRun, TextSystem, px};
 use collections::HashMap;
 use std::{borrow::Cow, iter, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -374,6 +374,13 @@ impl LineWrapper {
             }
         }
 
+        // nevis: per-character widths (isolated glyphs in this wrapper's font) overestimate
+        // joined Persian or Arabic letters drawn in a fallback font, so the cut came far too
+        // early. Right-to-left lines are measured shaped; the rest stays as it was.
+        if truncate_from == TruncateFrom::End && line.chars().any(is_right_to_left) {
+            return self.truncate_line_end_shaped(line, truncate_width, truncation_affix, runs);
+        }
+
         if let Some(truncate_ix) =
             self.should_truncate_line(&line, truncate_width, truncation_affix, truncate_from)
         {
@@ -395,6 +402,50 @@ impl LineWrapper {
         } else {
             (line, Cow::Borrowed(runs))
         }
+    }
+
+    /// nevis: `line`'s longest start, cut at a grapheme boundary, that fits `truncate_width`
+    /// with the affix after it, measured as shaped (affix included); `line` itself if it fits.
+    fn truncate_line_end_shaped<'a>(
+        &mut self,
+        line: SharedString,
+        truncate_width: Pixels,
+        truncation_affix: &str,
+        runs: &'a [TextRun],
+    ) -> (SharedString, Cow<'a, [TextRun]>) {
+        let fits = |text: &str, runs: &[TextRun]| {
+            let font_runs: Vec<FontRun> = runs
+                .iter()
+                .map(|run| FontRun {
+                    len: run.len,
+                    font_id: self.text_system.resolve_font(&run.font),
+                })
+                .collect();
+            let layout = self
+                .text_system
+                .platform_text_system
+                .layout_line(text, self.font_size, &font_runs);
+            layout.width <= truncate_width
+        };
+        if fits(&line, runs) {
+            return (line, Cow::Borrowed(runs));
+        }
+        let truncated = |end: usize| {
+            let kept = line[..end]
+                .trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
+            let result = SharedString::from(format!("{kept}{truncation_affix}"));
+            let mut runs = runs.to_vec();
+            update_runs_after_truncation(&result, truncation_affix, &mut runs, TruncateFrom::End);
+            (result, runs)
+        };
+        // A longer start is wider, so the starts that fit come first.
+        let ends: Vec<usize> = line.grapheme_indices(true).map(|(ix, _)| ix).collect();
+        let fitting = ends.partition_point(|&end| {
+            let (result, runs) = truncated(end);
+            fits(&result, &runs)
+        });
+        let (result, runs) = truncated(ends[fitting.saturating_sub(1)]);
+        (result, Cow::Owned(runs))
     }
 
     /// Truncate text to fit within a given number of wrapped lines.
@@ -581,6 +632,12 @@ fn width_for_char(
         char_widths.other.insert(c, width);
         width
     }
+}
+
+/// nevis: a letter of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko and their
+/// presentation forms and supplements).
+fn is_right_to_left(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
 fn update_runs_after_truncation(

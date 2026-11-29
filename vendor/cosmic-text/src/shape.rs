@@ -847,6 +847,7 @@ impl ShapeWord {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
+                    let before = glyphs.len();
                     shaping.run(
                         &mut glyphs,
                         font_system,
@@ -856,12 +857,18 @@ impl ShapeWord {
                         start_egc,
                         span_rtl,
                     );
+                    // nevis: a right-to-left word's runs go right to left (see below).
+                    if span_rtl {
+                        let added = glyphs.len() - before;
+                        glyphs.rotate_right(added);
+                    }
 
                     start_run = start_egc;
                     attrs = attrs_egc;
                 }
             }
             if start_run < word_range.end {
+                let before = glyphs.len();
                 shaping.run(
                     &mut glyphs,
                     font_system,
@@ -871,6 +878,13 @@ impl ShapeWord {
                     word_range.end,
                     span_rtl,
                 );
+                // nevis: each run's glyphs come in visual order (left to right), so in a
+                // right-to-left word a later run goes left of the earlier ones, not after them:
+                // "مس…" with "…" in another font drew the ellipsis on the word's right.
+                if span_rtl {
+                    let added = glyphs.len() - before;
+                    glyphs.rotate_right(added);
+                }
             }
         }
 

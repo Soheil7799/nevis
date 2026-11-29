@@ -142,7 +142,28 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
 
   Carry it to loom; upstream it only with the maintainer's OK.
 
-## cosmic-text 0.19.0, vendored with three local fixes (nevis only)
+- Truncating right-to-left text (asked for by loom, 2026-11-29: a Persian sidebar title in a
+  `div().min_w_0().truncate()` showed "بررسی مستندات و … رف"). Two causes:
+  - The ellipsis between words: cosmic-text's run order inside a right-to-left word (see the
+    cosmic-text section below, "Runs inside a right-to-left word"). GPUI's `compute_run_spans`
+    gives the "…" its own span in the primary font (Onest has it, Vazirmatn draws the letters),
+    so the last word and the ellipsis were two runs of one word, drawn in the wrong order.
+  - Cut too early: `gpui/src/text_system/line_wrapper.rs` `should_truncate_line` (End) summed
+    each character's width as an isolated glyph in the element's primary font. Persian letters
+    join and come from a fallback font, so the sum was far too wide: a 200 px box kept 158 px.
+    `truncate_line` now measures an End truncation of a line with a right-to-left letter shaped
+    (`truncate_line_end_shaped`): it lays out the kept start plus the affix with the line's runs
+    and binary-searches grapheme boundaries for the longest that fits. Every other line (all
+    left-to-right text), and Start and Middle, are truncated as before.
+
+  Tested by `libnevis` `bidi::truncation::a_persian_title_ends_in_an_ellipsis_at_its_left`
+  (four widths: the text is a grapheme-cut start of the title plus "…", drawn inside the box, the
+  ellipsis left of every kept glyph, and one more grapheme with the ellipsis does not fit); it
+  fails without either change. `an_english_title_ends_in_an_ellipsis_at_its_right` pins the
+  left-to-right results recorded with the unpatched code. Carry it to loom; upstream only with
+  the maintainer's OK.
+
+## cosmic-text 0.19.0, vendored with four local fixes (nevis only)
 
 `cosmic-text/` is cosmic-text 0.19.0 (MIT OR Apache-2.0, both license files kept) as published on
 crates.io, copied from the cargo registry with only `src/`, the licenses, README and CHANGELOG;
@@ -181,6 +202,17 @@ runs each): 1 MB from 15.0 to 17.1 s down to 7.7 to 7.8 s, 300 KB from 1.2 s dow
 `LineLayout::wrap` walks every glyph once per row), not cosmic-text: laying the same 1 MB out
 unwrapped takes 0.34 s. Drop it once a cosmic-text release does the same; worth an upstream PR, only with
 the maintainer's OK.
+
+Runs inside a right-to-left word (asked for by loom, 2026-11-29), marked `// nevis:` in
+`src/shape.rs` `ShapeWord::build`: a word with spans of different attrs is shaped one run at a
+time, and each run's glyphs come in visual order (left to right). The runs were appended in
+logical order, so in a right-to-left word a later run landed right of the earlier ones: "مس…"
+with the "…" in another font drew the ellipsis between the word and the one before it. In a
+right-to-left word each run now goes before the glyphs already shaped (`rotate_right`).
+Left-to-right words are unchanged. Tested by `libnevis`
+`bidi::truncation::a_persian_title_ends_in_an_ellipsis_at_its_left` (see "Truncating
+right-to-left text" above), which fails without it. Carry it to loom; upstream only with the
+maintainer's OK.
 
 ## Not applied (kept in `prs/` for reference)
 
