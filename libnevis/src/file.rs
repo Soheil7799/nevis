@@ -12,6 +12,11 @@ use ropey::Rope;
 use crate::Error;
 
 /// Writes `text` to `path` atomically; the new stamp.
+///
+/// # Errors
+///
+/// [`Error::Io`] when the file can't be written (the folder or the file is read-only, the
+/// disk is full); the file on disk is then left as it was.
 pub fn save(path: &Path, text: &Rope) -> Result<Option<Stamp>, Error> {
     Ok(nevis_core::disk::write_with(path, |out| text.write_to(out))?)
 }
@@ -19,6 +24,10 @@ pub fn save(path: &Path, text: &Rope) -> Result<Option<Stamp>, Error> {
 /// Renames `from` to `to`, failing (`AlreadyExists`) if `to` exists: checked and renamed in one
 /// step (`renameat2`'s `RENAME_NOREPLACE`), so a file made meanwhile is never replaced. Where
 /// the file system can't, a hard link and an unlink do the same.
+///
+/// # Errors
+///
+/// [`Error::Io`]: `AlreadyExists` when `to` exists, or the rename's own error.
 pub fn rename_noreplace(from: &Path, to: &Path) -> Result<(), Error> {
     Ok(rename_io(from, to)?)
 }
@@ -39,6 +48,11 @@ fn rename_io(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Moves `from` to `to`, never replacing a file there: renamed, or across file systems copied
 /// (to a new file only) and then removed.
+///
+/// # Errors
+///
+/// [`Error::Io`]: `AlreadyExists` when `to` exists, or the rename's, copy's or removal's own
+/// error.
 pub fn move_noreplace(from: &Path, to: &Path) -> Result<(), Error> {
     Ok(move_io(from, to)?)
 }

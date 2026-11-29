@@ -31,13 +31,13 @@ The first version: nevis's GPUI editor as a library.
 - No globals, no environment reads (outside `bench`), no settings files: checked by
   `tests/host.rs`.
 - `examples/embed.rs`: the smallest host.
-- `input::Input`, a text input for any host (it replaces `field::Field`): one line or
+- `input::Input`, a text input for any host: one line or
   several (`multi_line`, `auto_grow(min_rows, max_rows)`), `submit_on_enter`,
   `keep_on_submit`, `bare`, `label`, `placeholder`, `style`; `set_text`, `text`, `select`,
   `select_all`, `selection`, `cursor`, `collapse_selection`, `replace_range`, `submit`,
   `focus`, `is_focused`, `set_style`, `set_placeholder`. `InputEvent` (`#[non_exhaustive]`):
   `Changed`, `Submit`, `UpAtTop`, `DownAtBottom`, `PastePictures`. Its actions are
-  `libnevis::Input…` under the `Input` key context (`keys::Scope::Input`, was `Field`).
+  `libnevis::Input…` under the `Input` key context (`keys::Scope::Input`).
   `examples/chat.rs`: a chat box on it.
 - `input::Input`: a long line in one-line mode scrolls sideways to keep the caret in view
   (Persian lines too, overflowing to the left); clicks and the IME's window follow it. `Debug`.
@@ -56,7 +56,6 @@ The first version: nevis's GPUI editor as a library.
 - Faster long paragraphs (vendored patches, vendor/PATCHES.md): cosmic-text looks only at the
   attribute spans each word overlaps, and GPUI wraps a paragraph in linear time (a 1 MB
   one-paragraph note opened in 9 to 11 s before).
-- `lines::Lines::vertical` stays public (it was briefly test-only on this branch).
 - `history::History`: undo and redo grouped by `Intent` (typing, Backspace, Delete, or one step each),
   bounded by `MAX_STEPS` (1000) and `MAX_BYTES` (64 MB); `mark_saved` and `is_modified`.
 - `autoscroll::Autoscroll`: scrolling while a drag selection is held past the view's edge.
@@ -77,5 +76,8 @@ The first version: nevis's GPUI editor as a library.
 - Live Preview tables fill the text column; a right-to-left table runs right to left, and
   long cells wrap within their column.
 
-Known: the editor's inner modules (`blocks`, `lines`, `markdown`, …) are still public from
-the extraction; they are not part of the stable API and may become private.
+- `pub use nevis_core`: the core crate whose types the API uses (`Style::from_palette`'s
+  palette, `file::Stamp`), so a host needs no dependency of its own on it.
+- The editor's inner modules (`blocks`, `lines`, `markdown`, `rendered`, `syntax`, `aids`,
+  `gutter`, `clock`, `bench`, `diagrams`) stay public for nevis's own app but are hidden from
+  the docs: they are not part of the stable API and may change in any version.

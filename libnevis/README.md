@@ -184,16 +184,8 @@ A host workspace needs:
 
 1. `gpui` (and `gpui_platform`) from the same path or the same git URL and `rev` as
    libnevis's `Cargo.toml` (today `vendor/zed/crates/gpui` in this repo).
-2. The `[patch.crates-io]` entries of this repo's root `Cargo.toml`. Cargo ignores `[patch]`
-   in a dependency, so the host repeats them:
-
-   ```toml
-   [patch.crates-io]
-   calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
-   async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
-   khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
-   cosmic-text = { path = "<this repo>/vendor/cosmic-text" }
-   ```
+2. The `[patch.crates-io]` entries of [Install](#install). Cargo ignores `[patch]` in a
+   dependency, so the host repeats them.
 
 3. No second copy of the GPUI crates anywhere in the graph, even an identical one. A host
    whose `gpui` comes from another folder fails before compiling:

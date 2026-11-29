@@ -840,6 +840,10 @@ fn personal_file(dir: &Path, language: &str) -> PathBuf {
 
 /// Adds `word` to the personal word list for `language` in `dir` (`Options`'
 /// `personal_dictionary_dir`), for the host to call on `Event::AddWord`.
+///
+/// # Errors
+///
+/// [`Error::Io`](crate::Error::Io) when the folder can't be made or the list can't be written.
 #[cfg(feature = "spell")]
 pub fn add_word(dir: &Path, language: &str, word: &str) -> Result<(), crate::Error> {
     use std::io::Write;

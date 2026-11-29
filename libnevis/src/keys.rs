@@ -241,6 +241,11 @@ fn predicate(context: &str, scope: Scope) -> String {
 /// Binds `DEFAULT_KEYS` under `context`, the key context the editors use
 /// (`Options::with_key_context`). A host may skip it and bind the actions its own way.
 ///
+/// # Errors
+///
+/// [`KeysError::InvalidContext`] when `context` is not one identifier (letters, digits, `_`
+/// and `-`).
+///
 /// ```no_run
 /// # fn host(cx: &mut gpui::App) -> Result<(), libnevis::keys::KeysError> {
 /// libnevis::init(cx);
