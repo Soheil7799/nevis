@@ -1455,6 +1455,7 @@ impl Editor {
         self.kept.frame_done();
         self.shown = shown;
         self.shown_version = self.version;
+        self.place_runs(window);
         let row = px((self.font_size * self.theme.line_height).round());
         let (scrolled, height) = self.estimate.measure(&self.heights, self.top_line, self.top_offset, row);
         let viewport = Bounds::new(point(bounds.left(), view_top), size(bounds.size.width, view_height));
@@ -3250,12 +3251,13 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_find(cx);
         self.queue_autosave(window, cx);
-        let runs = self.sync_caret(window, cx);
+        let a11y = self.sync_caret(window, cx);
         let note = div()
             .id("editor")
             .role(if self.reading.on { gpui::Role::Document } else { gpui::Role::MultilineTextInput })
-            .aria_label(if self.reading.on { "Note, rendered" } else { "Note" })
-            .when_some(runs, |note, runs| note.a11y_synthetic_children(move |b| runs.push(b)))
+            .aria_label(if self.reading.on { "Note, rendered" } else { "Note" });
+        let note = self
+            .with_a11y_text(note, a11y, cx)
             .key_context("Text")
             .track_focus(&self.focus)
             .cursor(if self.hand { CursorStyle::PointingHand } else { CursorStyle::IBeam })

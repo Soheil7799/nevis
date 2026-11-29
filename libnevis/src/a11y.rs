@@ -27,15 +27,19 @@
 //! }
 //! ```
 //!
-//! shortcut: runs carry no character positions or bounds (Orca's flat review and mouse review
-//! need them; reading does not). gpui-kit gives them for a one-line field; add them from the
-//! field's layout if that matters.
+//! For Orca's flat review, mouse review and a magnifier following the caret, give the runs
+//! their characters' places on screen with [`TextRuns::with_bounds`] once the text is laid out
+//! (in `prepaint`; [`crate::lines::Lines::character_bounds`] gives them from libnevis's rows).
+//! A run then holds one drawn row, so a wrapped line is several runs.
 //!
 //! Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
 //! 1c59d66, crates/base/src/input/base/a11y_text.rs. Licensed under the Apache License,
 //! Version 2.0.
 
-use gpui::{A11ySubtreeBuilder, accesskit};
+use std::cell::RefCell;
+use std::ops::Range;
+
+use gpui::{A11ySubtreeBuilder, Bounds, Pixels, accesskit, px};
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -52,7 +56,7 @@ const EXCERPT_BYTES: usize = 4 * 1024;
 const RUN_CHARACTERS: usize = u8::MAX as usize;
 
 /// One run's share of the text.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Run {
     text: String,
     character_lengths: Vec<u8>,
@@ -60,17 +64,28 @@ struct Run {
     rtl: bool,
     /// The index of this run's first character in the whole text.
     start: usize,
+    /// Where its text starts in the text the runs were built from, in bytes.
+    byte_start: usize,
     /// The next run goes on with this run's line (a line longer than one run).
     continues: bool,
+    /// Each character's position and advance, in physical pixels, along the run's direction
+    /// from its bounds' start edge (the right one for right-to-left), with `with_bounds`.
+    geometry: Option<(Vec<f32>, Vec<f32>)>,
+    /// Its box in the window, in physical pixels.
+    bounds: Option<accesskit::Rect>,
 }
 
 /// A text's runs and its selection, as character positions in them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TextRuns {
     runs: Vec<Run>,
     /// The (anchor, focus) character indices, or `None`: nothing selected and no caret, as in
     /// read-only text.
     selection: Option<(usize, usize)>,
+    /// Where the text starts in the rope (an excerpt of it), in bytes; 0 for `new`.
+    base: usize,
+    /// The runs' node ids, as last pushed (for `byte_offset`).
+    ids: RefCell<Vec<accesskit::NodeId>>,
 }
 
 impl TextRuns {
@@ -96,7 +111,10 @@ impl TextRuns {
                     word_starts: Vec::new(),
                     rtl,
                     start,
+                    byte_start: base + chunk.first().map_or(0, |(offset, _)| *offset),
                     continues: index + 1 < count,
+                    geometry: None,
+                    bounds: None,
                 };
                 for (i, &(offset, grapheme)) in chunk.iter().enumerate() {
                     let at = base + offset;
@@ -124,11 +142,14 @@ impl TextRuns {
                 word_starts: Vec::new(),
                 rtl,
                 start,
+                byte_start: text.len(),
                 continues: false,
+                geometry: None,
+                bounds: None,
             });
         }
         let selection = selection.map(|(anchor, focus)| (character_index(text, anchor), character_index(text, focus)));
-        TextRuns { runs, selection }
+        TextRuns { runs, selection, base: 0, ids: RefCell::default() }
     }
 
     /// The runs of `rope` (as `new`), or when it is longer than `limit` bytes
@@ -146,7 +167,60 @@ impl TextRuns {
         let end = clip(focus + half);
         let excerpt = rope.byte_slice(start..end).to_string();
         let selection = selection.map(|(anchor, focus)| (anchor.clamp(start, end) - start, focus.clamp(start, end) - start));
-        Self::new(&excerpt, selection)
+        TextRuns { base: start, ..Self::new(&excerpt, selection) }
+    }
+
+    /// These runs with their characters' places on screen, for flat review, mouse review and
+    /// magnifiers. `bounds_of` gives a byte range's box in window coordinates (logical pixels),
+    /// or `None` where it is not laid out; ranges are in the text or rope the runs were built
+    /// from, one per character, and an empty one for an empty line's caret. `scale` is the
+    /// window's scale factor. A run gets places only when all its characters have a box, and
+    /// is cut at each drawn row (AccessKit puts a run's characters on one line); a run's
+    /// positions run along its direction, from its right edge when it reads right to left.
+    pub fn with_bounds(&self, scale: f32, mut bounds_of: impl FnMut(Range<usize>) -> Option<Bounds<Pixels>>) -> Self {
+        let mut runs = Vec::with_capacity(self.runs.len());
+        for run in &self.runs {
+            let mut at = self.base + run.byte_start;
+            if run.character_lengths.is_empty() {
+                let mut run = run.clone();
+                if let Some(bounds) = bounds_of(at..at) {
+                    run.bounds = Some(rect(bounds, scale));
+                    run.geometry = Some((Vec::new(), Vec::new()));
+                }
+                runs.push(run);
+                continue;
+            }
+            let boxes: Option<Vec<Bounds<Pixels>>> = run
+                .character_lengths
+                .iter()
+                .map(|&len| {
+                    let range = at..at + usize::from(len);
+                    at = range.end;
+                    bounds_of(range)
+                })
+                .collect();
+            let Some(boxes) = boxes else {
+                runs.push(run.clone());
+                continue;
+            };
+            let mut from = 0;
+            for to in 1..=boxes.len() {
+                if to == boxes.len() || (boxes[to].origin.y - boxes[to - 1].origin.y).abs() > px(0.5) {
+                    runs.push(run.part(from..to, &boxes[from..to], scale));
+                    from = to;
+                }
+            }
+        }
+        TextRuns { runs, selection: self.selection, base: self.base, ids: RefCell::default() }
+    }
+
+    /// Where an assistive client's `position` in these runs (as last pushed) is, as a byte
+    /// offset in the text or rope they were built from; `None` for a node not among them.
+    pub fn byte_offset(&self, position: accesskit::TextPosition) -> Option<usize> {
+        let index = self.ids.borrow().iter().position(|id| *id == position.node)?;
+        let run = &self.runs[index];
+        let within: usize = run.character_lengths.iter().take(position.character_index).map(|&l| usize::from(l)).sum();
+        Some(self.base + run.byte_start + within)
     }
 
     /// The whole text, as the runs hold it.
@@ -157,6 +231,12 @@ impl TextRuns {
     /// The (anchor, focus) character indices of the selection, if any.
     pub fn selection(&self) -> Option<(usize, usize)> {
         self.selection
+    }
+
+    /// Each run's box, where it has one.
+    #[cfg(test)]
+    pub(crate) fn run_bounds(&self) -> Vec<Option<accesskit::Rect>> {
+        self.runs.iter().map(|run| run.bounds).collect()
     }
 
     /// Adds the runs as the element's children, and the selection to the element's node.
@@ -178,6 +258,17 @@ impl TextRuns {
             if run.rtl {
                 node.set_text_direction(accesskit::TextDirection::RightToLeft);
             }
+            if let Some((positions, widths)) = &run.geometry {
+                node.set_character_positions(positions.as_slice());
+                node.set_character_widths(widths.as_slice());
+                // AccessKit measures positions only along a direction, and inherits none here.
+                if !run.rtl {
+                    node.set_text_direction(accesskit::TextDirection::LeftToRight);
+                }
+            }
+            if let Some(bounds) = run.bounds {
+                node.set_bounds(bounds);
+            }
             builder.push_child(ids[index], node);
         }
         if let Some((anchor, focus)) = self.selection {
@@ -186,6 +277,7 @@ impl TextRuns {
                 focus: self.position(&ids, focus),
             });
         }
+        *self.ids.borrow_mut() = ids;
     }
 
     /// Where the `index`-th character of the whole text is: its run and its index there. An
@@ -214,6 +306,47 @@ impl Run {
     fn ends_line(&self) -> bool {
         self.text.ends_with('\n')
     }
+
+    /// Its characters `chars`, drawn in `boxes` (one each, at least one), as a run of their own.
+    fn part(&self, chars: Range<usize>, boxes: &[Bounds<Pixels>], scale: f32) -> Run {
+        let byte = |i: usize| self.character_lengths[..i].iter().map(|&l| usize::from(l)).sum::<usize>();
+        let (lo, hi) = (byte(chars.start), byte(chars.end));
+        let all = boxes.iter().skip(1).fold(boxes[0], |all, b| all.union(b));
+        let bounds = rect(all, scale);
+        let (positions, widths) = boxes
+            .iter()
+            .map(|b| {
+                let (left, right) = (f64::from(f32::from(b.left()) * scale), f64::from(f32::from(b.right()) * scale));
+                let position = if self.rtl { bounds.x1 - right } else { left - bounds.x0 };
+                (position as f32, (right - left) as f32)
+            })
+            .unzip();
+        let last = chars.end == self.character_lengths.len();
+        Run {
+            text: self.text[lo..hi].to_owned(),
+            character_lengths: self.character_lengths[chars.clone()].to_vec(),
+            word_starts: self
+                .word_starts
+                .iter()
+                .map(|&w| usize::from(w))
+                .filter(|w| chars.contains(w))
+                .map(|w| (w - chars.start) as u8)
+                .collect(),
+            rtl: self.rtl,
+            start: self.start + chars.start,
+            byte_start: self.byte_start + lo,
+            // Cut at a wrap, the next part is on the next row.
+            continues: last && self.continues,
+            geometry: Some((positions, widths)),
+            bounds: Some(bounds),
+        }
+    }
+}
+
+/// `bounds` (logical pixels) in physical pixels.
+fn rect(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect {
+    let at = |p: Pixels| f64::from(f32::from(p) * scale);
+    accesskit::Rect { x0: at(bounds.left()), y0: at(bounds.top()), x1: at(bounds.right()), y1: at(bounds.bottom()) }
 }
 
 /// `text`'s characters as AccessKit counts them, with their byte offsets: its grapheme
@@ -346,6 +479,91 @@ mod tests {
         let small = Rope::from_str(&"word ".repeat(2000));
         assert_eq!(TextRuns::from_rope(&small, None, FULL_TEXT_LIMIT).text().len(), small.len_bytes());
         assert!(TextRuns::from_rope(&small, Some((5000, 5000)), 64).text().len() <= 64);
+    }
+
+    /// Ten pixels per byte on one row per line, as `bounds_of` gives them; a byte from `wrap`
+    /// on starts the next row at the left.
+    fn boxes(text: &str, wrap: usize) -> impl Fn(Range<usize>) -> Option<Bounds<Pixels>> + '_ {
+        move |range: Range<usize>| {
+            let line_start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+            let row = text[..range.start].matches('\n').count() + usize::from(range.start >= wrap);
+            let from = if range.start >= wrap { wrap } else { line_start };
+            let x = |at: usize| px(10. * (at - from) as f32);
+            Some(Bounds::from_corners(gpui::point(x(range.start), px(20. * row as f32)), gpui::point(x(range.end), px(20. * (row + 1) as f32))))
+        }
+    }
+
+    #[test]
+    fn characters_get_their_places_along_the_run() {
+        let runs = TextRuns::new("ab\ncd", Some((4, 4))).with_bounds(2., boxes("ab\ncd", usize::MAX));
+        assert_eq!(texts(&runs), ["ab\n", "cd"]);
+        let first = &runs.runs[0];
+        // Physical pixels (scale 2), from the run's left edge; the line break as wide as its byte.
+        assert_eq!(first.geometry, Some((vec![0., 20., 40.], vec![20., 20., 20.])));
+        assert_eq!(first.bounds, Some(accesskit::Rect { x0: 0., y0: 0., x1: 60., y1: 40. }));
+        assert_eq!(runs.runs[1].bounds.map(|b| b.y0), Some(40.));
+        assert_eq!(focus(&runs), (1, 1));
+    }
+
+    #[test]
+    fn a_right_to_left_run_measures_from_its_right_edge() {
+        let text = "سل";
+        // Drawn right to left: the first letter at 20..40, the second at 0..20.
+        let runs = TextRuns::new(text, None).with_bounds(1., |r: Range<usize>| {
+            let x = if r.start == 0 { 20. } else { 0. };
+            Some(Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(20.), px(20.))))
+        });
+        let run = &runs.runs[0];
+        assert!(run.rtl);
+        assert_eq!(run.geometry, Some((vec![0., 20.], vec![20., 20.])));
+        assert_eq!(run.bounds, Some(accesskit::Rect { x0: 0., y0: 0., x1: 40., y1: 20. }));
+    }
+
+    #[test]
+    fn a_wrapped_line_is_a_run_per_row() {
+        let text = "one two three";
+        let runs = TextRuns::new(text, Some((text.len(), text.len()))).with_bounds(1., boxes(text, 8));
+        assert_eq!(texts(&runs), ["one two ", "three"]);
+        assert!(!runs.runs[0].continues);
+        assert_eq!((runs.runs[1].start, runs.runs[1].byte_start), (8, 8));
+        // "three" starts a word at its run's start; the second row starts at the left.
+        assert_eq!(runs.runs[0].word_starts, [4]);
+        assert_eq!(runs.runs[1].word_starts, [0]);
+        assert_eq!(runs.runs[1].geometry.as_ref().map(|g| g.0[0]), Some(0.));
+        assert_eq!(runs.text(), text);
+        assert_eq!(focus(&runs), (1, 5));
+        // At the wrap, a caret stays at the first row's end.
+        assert_eq!(runs.locate(8), (0, 8));
+    }
+
+    #[test]
+    fn a_line_not_laid_out_gets_no_places() {
+        let text = "seen\nnot seen\n";
+        let runs = TextRuns::new(text, None).with_bounds(1., |r: Range<usize>| boxes(text, usize::MAX)(r.clone()).filter(|_| r.start < 5));
+        assert!(runs.runs[0].geometry.is_some());
+        assert!(runs.runs[1].geometry.is_none() && runs.runs[1].bounds.is_none());
+        // The empty last line's caret is past the text: not laid out either.
+        assert_eq!(runs.runs.len(), 3);
+        assert!(runs.runs[2].bounds.is_none());
+    }
+
+    #[test]
+    fn positions_from_a_client_map_back_to_bytes() {
+        let prefix = "word ".repeat(FULL_TEXT_LIMIT / 5 + 1);
+        let rope = Rope::from_str(&format!("{prefix}نوشته\nend"));
+        let runs = TextRuns::from_rope(&rope, Some((prefix.len(), prefix.len())), FULL_TEXT_LIMIT);
+        *runs.ids.borrow_mut() = (0..runs.runs.len() as u64).map(accesskit::NodeId).collect();
+        let (run, index) = runs.locate(runs.selection().unwrap().1);
+        let at = |node: usize, character_index: usize| {
+            runs.byte_offset(accesskit::TextPosition { node: accesskit::NodeId(node as u64), character_index })
+        };
+        // Bytes in the rope, not the excerpt: after "ن" (two bytes) is two bytes on.
+        assert_eq!(at(run, index), Some(prefix.len()));
+        assert_eq!(at(run, index + 1), Some(prefix.len() + 2));
+        assert_eq!(at(runs.runs.len(), 0), None);
+        // The excerpt's runs, placed, still map to the rope.
+        let placed = runs.with_bounds(1., |_| None);
+        assert_eq!(placed.base, runs.base);
     }
 
     #[test]

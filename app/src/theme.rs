@@ -7,11 +7,14 @@
 //! renamed into place (matugen does that) recolours the windows. A watcher instead of polling
 //! on a timer keeps an idle window at zero wakeups (ticket 01's idle gate).
 
+use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, AppContext, AsyncApp, BorrowAppContext, Global, Hsla, SharedString, Task, WindowAppearance, px};
+use gpui::{App, AsyncApp, BorrowAppContext, Global, Hsla, SharedString, Task, WindowAppearance, px};
 use nevis_core::color::Rgb;
 use nevis_core::gtkcolors::Named;
 use nevis_core::palettes::{self, Colors, Palette};
@@ -35,7 +38,7 @@ pub struct Theme {
     pub colors: Colors,
     pub body: SharedString,
     pub mono: SharedString,
-    /// How the caret blinks: the desktop's setting, read once at start (`init`).
+    /// How the caret blinks: the desktop's setting, followed from start (`init`).
     pub caret_blink: CaretBlink,
 }
 
@@ -165,17 +168,72 @@ pub fn system_dark(cx: &App) -> bool {
 pub fn init(cx: &mut App) {
     let config = config_home();
     cx.set_global(resolve(&config, dark(cx)));
-    // gsettings takes a few milliseconds: off the main thread, the editors restyled after.
-    let read = cx.background_spawn(async { CaretBlink::from_desktop() });
-    cx.spawn(async move |cx| {
-        let blink = read.await;
-        cx.update(|cx| cx.update_global::<Theme, _>(|theme, _| theme.caret_blink = blink));
-    })
-    .detach();
+    follow_caret_blink(cx);
     match watch(config, cx) {
         Ok(watching) => cx.set_global(watching),
         Err(err) => eprintln!("nevis-gpui: themes not followed: {err}"),
     }
+}
+
+/// Reads how the desktop blinks the caret, and again whenever that changes (GNOME's
+/// `cursor-blink*` keys, through `gsettings monitor`), all on a thread of its own: the
+/// editors are restyled each time. Without `gsettings` it stays at GNOME's defaults.
+fn follow_caret_blink(cx: &mut App) {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let spawned = std::thread::Builder::new().name("nevis-caret-blink".into()).spawn(move || {
+        // Each read gives up after 2 s (`from_desktop`), so a hung gsettings stalls no one.
+        if tx.unbounded_send(CaretBlink::from_desktop()).is_err() {
+            return;
+        }
+        let Ok(mut monitor) = blink_monitor() else { return };
+        if let Some(out) = monitor.stdout.take() {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                // The receiver is gone only when the app quits.
+                if is_blink_change(&line) && tx.unbounded_send(CaretBlink::from_desktop()).is_err() {
+                    break;
+                }
+            }
+        }
+        monitor.kill().ok();
+        monitor.wait().ok();
+    });
+    if let Err(err) = spawned {
+        eprintln!("nevis-gpui: the caret blink is not followed: {err}");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while let Some(blink) = rx.next().await {
+            cx.update(|cx| cx.update_global::<Theme, _>(|theme, _| theme.caret_blink = blink));
+        }
+    })
+    .detach();
+}
+
+/// `gsettings monitor` on GNOME's interface keys, killed when the thread that started it ends
+/// (so nevis quitting leaves none behind).
+fn blink_monitor() -> std::io::Result<Child> {
+    let mut command = Command::new("gsettings");
+    command
+        .args(["monitor", "org.gnome.desktop.interface"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: between fork and exec the child calls only prctl, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// Whether a `gsettings monitor` line ("key: value") is one of the caret blink's keys.
+fn is_blink_change(line: &str) -> bool {
+    line.split(':').next().is_some_and(|key| matches!(key.trim(), "cursor-blink" | "cursor-blink-time" | "cursor-blink-timeout"))
 }
 
 /// Reads the theme's files again (Settings wrote them, or another program did): the windows
@@ -255,6 +313,15 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn only_the_blink_keys_read_the_setting_again() {
+        assert!(is_blink_change("cursor-blink: false"));
+        assert!(is_blink_change("cursor-blink-time: 1000"));
+        assert!(is_blink_change("cursor-blink-timeout: 5"));
+        assert!(!is_blink_change("cursor-size: 24"));
+        assert!(!is_blink_change("color-scheme: 'prefer-dark'"));
     }
 
     #[test]
