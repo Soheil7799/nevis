@@ -106,26 +106,32 @@ impl LineLayout {
 
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
-        for run in &self.runs {
-            for glyph in &run.glyphs {
-                if glyph.index >= index {
-                    return glyph.position.x;
-                }
-            }
-        }
-        self.width
+        self.glyph_for_index(index)
+            .map_or(self.width, |(_, glyph)| glyph.position.x)
     }
 
     /// The corresponding Font at the given index
     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
+        self.glyph_for_index(index).map(|(font_id, _)| font_id)
+    }
+
+    /// nevis: the first glyph of the lowest index at or after `index`, looked for among all
+    /// glyphs. They come left to right, so a right-to-left line's are not in byte order, and
+    /// the first one at or after `index` was the line's left end. In byte order it is the
+    /// same glyph as before.
+    fn glyph_for_index(&self, index: usize) -> Option<(FontId, &ShapedGlyph)> {
+        let mut found: Option<(FontId, &ShapedGlyph)> = None;
         for run in &self.runs {
             for glyph in &run.glyphs {
-                if glyph.index >= index {
-                    return Some(run.font_id);
+                if glyph.index >= index && found.is_none_or(|(_, f)| glyph.index < f.index) {
+                    if glyph.index == index {
+                        return Some((run.font_id, glyph));
+                    }
+                    found = Some((run.font_id, glyph));
                 }
             }
         }
-        None
+        found
     }
 
     /// Split this layout at a byte index, returning `(prefix, suffix)`.
@@ -135,6 +141,10 @@ impl LineLayout {
     /// - `suffix` contains glyphs for bytes `[byte_index, len)` with positions
     ///   shifted left so the first glyph starts at x=0, and byte indices rebased to 0.
     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
+    ///
+    /// nevis: the glyphs are split by index wherever they lie, but `x_offset` and both
+    /// widths still assume the bytes before `byte_index` are drawn to the left of the rest,
+    /// which holds for left-to-right text only.
     pub fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout) {
         let x_offset = self.x_for_index(byte_index);
 
@@ -143,18 +153,20 @@ impl LineLayout {
         let mut right_runs = Vec::new();
 
         for run in &self.runs {
-            let split_pos = run.glyphs.partition_point(|g| g.index < byte_index);
+            // nevis: filtered, not `partition_point`: a right-to-left run is not in byte order.
+            let (left_glyphs, right_glyphs): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) =
+                run.glyphs.iter().cloned().partition(|g| g.index < byte_index);
 
-            if split_pos > 0 {
+            if !left_glyphs.is_empty() {
                 left_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs: run.glyphs[..split_pos].to_vec(),
+                    glyphs: left_glyphs,
                 });
             }
 
-            if split_pos < run.glyphs.len() {
-                let right_glyphs = run.glyphs[split_pos..]
-                    .iter()
+            if !right_glyphs.is_empty() {
+                let right_glyphs = right_glyphs
+                    .into_iter()
                     .map(|g| ShapedGlyph {
                         id: g.id,
                         position: point(g.position.x - x_offset, g.position.y),

@@ -192,6 +192,8 @@ impl ShapedLine {
     /// - Decoration runs are partitioned at the boundary; a run that straddles it is
     ///   split into two with adjusted lengths.
     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
+    ///
+    /// nevis: positions and widths assume left-to-right text, as [`LineLayout::split_at`].
     pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
         let (left_layout, right_layout) = self.layout.split_at(byte_index);
 
@@ -856,8 +858,10 @@ fn paint_line_background(
     cx: &mut App,
 ) -> Result<()> {
     window.paint_layer(|window| {
+        let all_decoration_runs = decoration_runs;
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
+        let mut run_start = 0;
         let mut run_end = 0;
         let mut current_background: Option<(Point<Pixels>, Hsla)> = None;
         let text_system = cx.text_system().clone();
@@ -882,6 +886,16 @@ fn paint_line_background(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    // nevis: as `paint_line` does, a background that goes on to the next row
+                    // resumes where the alignment starts that row, not at the box's left edge.
+                    let next_line_x = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        glyph.position.x,
+                        &align,
+                        layout,
+                        wraps.peek(),
+                    );
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
@@ -895,26 +909,25 @@ fn paint_line_background(
                             *background_color,
                         ));
                         if glyph.index < run_end {
-                            background_origin.x = origin.x;
+                            background_origin.x = next_line_x;
                             background_origin.y += line_height;
                         } else {
                             current_background = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = next_line_x;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
 
                 let mut finished_background: Option<(Point<Pixels>, Hsla)> = None;
+                // nevis: glyphs come left to right, so a right-to-left line's go back in byte
+                // order; when one goes back, look for its run from the first one again.
+                if glyph.index < run_start {
+                    decoration_runs = all_decoration_runs.iter();
+                    (run_start, run_end) = (0, 0);
+                }
                 if glyph.index >= run_end {
                     let mut style_run = decoration_runs.next();
 
@@ -939,6 +952,7 @@ fn paint_line_background(
                                 run_background,
                             ));
                         }
+                        run_start = run_end;
                         run_end += style_run.len as usize;
                     } else {
                         run_end = layout.len;
@@ -962,12 +976,24 @@ fn paint_line_background(
             }
         }
 
-        let mut last_line_end_x = origin.x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        // nevis: the last row ends where its alignment puts it, as in `paint_line`; the box's
+        // left edge plus the row's width held for left-aligned text only.
+        let last_line_start = wrap_boundaries
+            .last()
+            .map(|boundary| {
+                layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                    .position
+                    .x
+            })
+            .unwrap_or_default();
+        let last_line_end_x = aligned_origin_x(
+            origin,
+            align_width.unwrap_or(layout.width),
+            last_line_start,
+            &align,
+            layout,
+            None,
+        ) + (layout.width - last_line_start);
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
             if last_line_end_x == background_origin.x {

@@ -114,6 +114,34 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   without it. Of `bidi::wrapping`'s digests only the two lines that fit (Persian and mixed at
   900 px) changed. Carry it to loom; upstream it only with Soheil's OK.
 
+- Glyphs left to right, the rest (code review of kit-wave4, 2026-11-29).
+  - `gpui_wgpu/src/cosmic_text_system.rs` `layout_line` sorts by where each glyph is drawn
+    (`x + x_offset * font_size`, the value of `ShapedGlyph::position.x`), not by its pen
+    position: marks (harakat, "مُحَمَّد") offset from their letter came out of order. Tested by
+    `bidi::wrapping::glyphs_come_left_to_right` (a harakat line, fails without it) and a
+    harakat link in `bidi::clipped_paint::a_link_in_a_persian_line_is_underlined_alone`.
+  - `gpui/src/text_system/line.rs` `paint_line_background` walked the background runs once
+    forward, so in a one-row right-to-left line (glyphs now going back in byte order) a
+    background on one word (folder search's mark) was lost or misplaced. It starts the walk
+    over when a glyph goes back, as `paint_line` does. It also takes #64542's alignment fix
+    `paint_line` has: a background resumes on the next row where its alignment starts it, and
+    the last row ends where its alignment puts it (a right-aligned wrapped Persian line's last
+    background was a 3 px stub). Tested by
+    `bidi::clipped_paint::a_marked_word_in_a_persian_line_has_the_background_alone` (one row
+    and wrapped: the background covers the marked word's glyphs only); fails without it.
+  - `gpui/src/text_system/line_layout.rs` `LineLayout::x_for_index` and `font_id_for_index`
+    took the first glyph with an index at or after the one asked for, the line's left end in
+    right-to-left text; they now take the glyph of the lowest such index among all glyphs
+    (the same glyph in byte order). `WrappedLineLayout::position_for_index` gets it through
+    `x_for_index`. `LineLayout::split_at` splits each run's glyphs by index instead of
+    `partition_point` (which assumes byte order and underflowed a rebased index). Its
+    `x_offset` and widths, and so `ShapedLine::split_at`'s, still assume the bytes before the
+    split are drawn to the left of the rest: true for left-to-right text only (documented on
+    both). Tested by `bidi::wrapping::helpers_find_the_glyph_at_an_index_out_of_byte_order` and
+    `split_at_splits_by_index_out_of_byte_order`; both fail without it.
+
+  Carry it to loom; upstream it only with Soheil's OK.
+
 ## cosmic-text 0.19.0, vendored with three local fixes (nevis only)
 
 `cosmic-text/` is cosmic-text 0.19.0 (MIT OR Apache-2.0, both license files kept) as published on

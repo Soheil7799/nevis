@@ -648,7 +648,7 @@ mod wrapping {
     #[test]
     fn glyphs_come_left_to_right() {
         let ts = text_system();
-        for text in [ENGLISH, PERSIAN, MIXED] {
+        for text in [ENGLISH, PERSIAN, MIXED, HARAKAT] {
             for wrap in [None, Some(150.)] {
                 let line = shape(&ts, text, wrap, None);
                 let mut rows = vec![Vec::new()];
@@ -667,6 +667,50 @@ mod wrapping {
             }
         }
     }
+    /// Marks (harakat) drawn offset from their base letters.
+    const HARAKAT: &str = "مُحَمَّد و عَلِیّ به مَدرِسه رَفتَند و کِتابِ تازه‌ای خَریدَند.";
+
+    /// Where a byte index is drawn and in which font, in Persian and mixed lines on one row,
+    /// whose glyphs are not in byte order: the glyph at that index, as GPUI's helpers assumed
+    /// of left-to-right text (they took the first glyph at or after it, the line's left end).
+    #[test]
+    fn helpers_find_the_glyph_at_an_index_out_of_byte_order() {
+        let ts = text_system();
+        for text in [PERSIAN, MIXED, HARAKAT, ENGLISH] {
+            let layout = ts.layout_line(text, px(14.67), &runs(text), None);
+            let glyphs: Vec<(gpui::FontId, &gpui::ShapedGlyph)> =
+                layout.runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (r.font_id, g))).collect();
+            for (index, _) in text.char_indices() {
+                let Some(&(font, glyph)) = glyphs.iter().filter(|(_, g)| g.index >= index).min_by_key(|(_, g)| g.index) else {
+                    assert_eq!(layout.x_for_index(index), layout.width);
+                    continue;
+                };
+                let first = glyphs.iter().find(|(_, g)| g.index == glyph.index).unwrap();
+                assert_eq!(layout.x_for_index(index), first.1.position.x, "{text:?} at {index}");
+                assert_eq!(layout.font_id_for_index(index), Some(font), "{text:?} at {index}");
+            }
+            assert_eq!(layout.x_for_index(text.len() + 1), layout.width);
+        }
+    }
+
+    /// `split_at` puts every glyph before the byte index on the left and the rest on the
+    /// right, wherever it lies in a right-to-left line.
+    #[test]
+    fn split_at_splits_by_index_out_of_byte_order() {
+        let ts = text_system();
+        for text in [PERSIAN, MIXED, HARAKAT] {
+            let layout = ts.layout_line(text, px(14.67), &runs(text), None);
+            let total: usize = layout.runs.iter().map(|r| r.glyphs.len()).sum();
+            let at = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
+            let (left, right) = layout.split_at(at);
+            let left: Vec<usize> = left.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).collect();
+            let right: Vec<usize> = right.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).collect();
+            assert_eq!(left.len() + right.len(), total, "{text:?}");
+            assert!(left.iter().all(|&i| i < at), "{text:?}: {left:?}");
+            assert!(right.iter().all(|&i| i + at < text.len()), "{text:?}: {right:?}");
+        }
+    }
+
     const EXPECTED: [u64; 15] = [
         13_521_635_816_429_792_155,
         7_530_332_168_993_992_768,
@@ -880,9 +924,10 @@ mod clipped_paint {
     #[test]
     fn a_link_in_a_persian_line_is_underlined_alone() {
         with_canvas(async |window, paint, cx| {
-            let lines: [(&'static str, &'static str, f32); 4] = [
+            let lines: [(&'static str, &'static str, f32); 5] = [
                 ("امروز https://example.org را خواندم و بعد رفتم.", "https://example.org", 600.),
                 ("سلام پیوند فارسی دنیا و باز هم متن.", "پیوند فارسی", 600.),
+                ("این نوشتهٔ مُحَمَّد است و باز هم متن.", "مُحَمَّد", 600.),
                 ("امروز صبح زود از خانه https://example.org/a/long/path را خواندم و بعد رفتم.", "https://example.org/a/long/path", 260.),
                 ("امروز صبح زود از خانه بیرون رفتم و پیوند فارسی بلند در کوچه را دیدم.", "پیوند فارسی بلند در کوچه", 220.),
             ];
@@ -916,7 +961,9 @@ mod clipped_paint {
                     })
                     .unwrap();
                 assert!(!underlines.is_empty(), "{text}: no underline");
-                let rows = |a: &Bounds<gpui::ScaledPixels>, u: &Bounds<gpui::ScaledPixels>| a.top() < u.bottom() && u.top() < a.bottom() + gpui::ScaledPixels(12.);
+                // On one row: rows are 22 px from y 10 (a mark above its letter is still on it).
+                let row = |y: f32| ((y - 10.) / 22.).floor();
+                let rows = |a: &Bounds<gpui::ScaledPixels>, u: &Bounds<gpui::ScaledPixels>| row(a.origin.y.0 + a.size.height.0 / 2.) == row(u.top().0);
                 for u in &underlines {
                     assert!(u.size.width.0 > 0., "{text}: an empty underline {u:?}");
                     for (is_red, g) in &glyphs {
@@ -928,6 +975,69 @@ mod clipped_paint {
                 for (_, g) in glyphs.iter().filter(|g| g.0) {
                     let centre = g.origin.x.0 + g.size.width.0 / 2.;
                     assert!(underlines.iter().any(|u| rows(g, u) && u.left().0 <= centre && centre <= u.right().0), "{text}: the link's glyph {g:?} has no underline: {underlines:?}");
+                }
+            }
+        });
+    }
+
+    /// A background on one word of a Persian line (folder search's mark), on one row and
+    /// wrapped: the backgrounds cover that word's glyphs (red) and no other glyph.
+    /// GPUI's background walk went through the runs once; with glyphs left to right it lost
+    /// the mark in a one-row right-to-left line (vendor/PATCHES.md, "Glyphs left to right").
+    #[test]
+    fn a_marked_word_in_a_persian_line_has_the_background_alone() {
+        with_canvas(async |window, paint, cx| {
+            let lines: [(&'static str, &'static str, f32); 3] = [
+                ("سلام پیوند فارسی دنیا و باز هم متن.", "پیوند", 600.),
+                ("امروز https://example.org را خواندم و بعد رفتم.", "example", 600.),
+                ("امروز صبح زود از خانه بیرون رفتم و پیوند فارسی بلند در کوچه را دیدم.", "پیوند", 220.),
+            ];
+            let mark: gpui::Hsla = gpui::yellow();
+            for (text, word, wrap) in lines {
+                let at = text.find(word).unwrap();
+                let mut runs = Vec::new();
+                for (start, len) in [(0, at), (at, word.len()), (at + word.len(), text.len() - at - word.len())] {
+                    for (piece, persian) in crate::fonts::by_script(&text[start..start + len]) {
+                        let marked = start == at;
+                        runs.push(TextRun {
+                            len: piece,
+                            font: crate::fonts::font(if persian { "Vazirmatn" } else { "Onest" }.into(), gpui::FontWeight::NORMAL),
+                            color: if marked { gpui::red() } else { gpui::black() },
+                            background_color: marked.then_some(mark),
+                            underline: None,
+                            strikethrough: None,
+                        });
+                    }
+                }
+                *paint.borrow_mut() = Box::new(move |window, cx| {
+                    let shaped = window.text_system().shape_text(text.into(), px(14.67), &runs, Some(px(wrap)), None).unwrap().remove(0);
+                    let bounds = Some(Bounds::new(point(px(10.), px(10.)), size(px(wrap), px(500.))));
+                    shaped.paint_background(point(px(10.), px(10.)), px(22.), TextAlign::Right, bounds, window, cx).unwrap();
+                    shaped.paint(point(px(10.), px(10.)), px(22.), TextAlign::Right, bounds, window, cx).unwrap();
+                });
+                let (glyphs, marks) = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let scene = window.rendered_scene();
+                        let red: gpui::Hsla = gpui::red();
+                        let glyphs: Vec<(bool, Bounds<gpui::ScaledPixels>)> = scene.monochrome_sprites.iter().map(|s| (s.color == red, s.bounds)).chain(scene.subpixel_sprites.iter().map(|s| (s.color == red, s.bounds))).collect();
+                        let marks = scene.quads.iter().filter(|q| q.background.as_solid() == Some(mark)).map(|q| q.bounds).collect::<Vec<_>>();
+                        (glyphs, marks)
+                    })
+                    .unwrap();
+                assert!(!marks.is_empty(), "{text}: no background");
+                let on = |g: &Bounds<gpui::ScaledPixels>, m: &Bounds<gpui::ScaledPixels>| {
+                    let (x, y) = (g.origin.x.0 + g.size.width.0 / 2., g.origin.y.0 + g.size.height.0 / 2.);
+                    m.left().0 < x && x < m.right().0 && m.top().0 <= y && y <= m.bottom().0
+                };
+                for m in &marks {
+                    assert!(m.size.width.0 > 0., "{text}: an empty background {m:?}");
+                    for (is_red, g) in &glyphs {
+                        assert!(!on(g, m) || *is_red, "{text}: the background {m:?} runs under an unmarked glyph {g:?}");
+                    }
+                }
+                for (_, g) in glyphs.iter().filter(|g| g.0) {
+                    assert!(marks.iter().any(|m| on(g, m)), "{text}: the marked glyph {g:?} has no background: {marks:?}");
                 }
             }
         });
