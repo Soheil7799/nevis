@@ -226,8 +226,8 @@ pub struct TooltipLayer {
     tip: Option<Tooltip>,
     /// Set by the current element while it is drawn, taken by the overlay in the same frame.
     seen: Rc<Cell<Option<Hitbox>>>,
-    /// The current element's hitbox as last drawn: where a view drawn from its cache still
-    /// has it.
+    /// The current element's hitbox as last drawn (set at `enter` and each frame it is
+    /// drawn): where a view drawn from its cache still has it.
     drawn: Rc<RefCell<Option<Hitbox>>>,
     /// A hoverable tooltip's hitbox this frame, and whether the pointer was on it.
     tip_hitbox: Rc<Cell<Option<HitboxId>>>,
@@ -514,8 +514,13 @@ fn arm(layer: Entity<TooltipLayer>, tooltip: Tooltip, bounds: Bounds<Pixels>, wi
         });
         let tooltip = Rc::new(tooltip);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        if layer.read(cx).machine.current() == Some(&key) {
-            layer.read(cx).seen.set(Some(hitbox.clone()));
+        let current = layer.read(cx);
+        if current.machine.current() == Some(&key) {
+            current.seen.set(Some(hitbox.clone()));
+            // Also where a cached frame keeps it: `seen` is dropped unread while the tooltip
+            // waits (no overlay is drawn), and the hitbox `enter` recorded is gone once the
+            // view is redrawn (a hover style redraws it after the move that entered).
+            *current.drawn.borrow_mut() = Some(hitbox.clone());
         }
         // A click focuses too; only the keyboard's focus is a request for the tooltip.
         let request = match focus {

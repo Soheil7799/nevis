@@ -349,7 +349,9 @@ fn a_hoverable_tooltip_stays_while_the_pointer_is_on_it_and_a_plain_one_does_not
 }
 
 /// A view drawn from its cache (as loom draws its chat and sidebar), holding two elements with
-/// tooltips: `d` for the pointer, `e` focusable.
+/// tooltips: `d` for the pointer, `e` focusable, and `f` for the pointer with a hover style, as
+/// loom's buttons have (its hover redraws the view, so `f` gets a new hitbox after the pointer
+/// came onto it).
 struct Inner {
     layer: Entity<TooltipLayer>,
     focus: FocusHandle,
@@ -358,10 +360,12 @@ struct Inner {
 impl Render for Inner {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let cell = |id: &'static str, x: f32| div().id(id).absolute().left(px(x)).top(px(100.)).w(px(80.)).h(px(30.));
+        let hovered = div().id("f").absolute().left(px(100.)).top(px(200.)).w(px(80.)).h(px(30.)).hover(|s| s.bg(gpui::red()));
         div()
             .size_full()
             .child(cell("d", 100.).with_tooltip(&self.layer, Tooltip::new("Delta")))
             .child(cell("e", 300.).track_focus(&self.focus).with_tooltip(&self.layer, Tooltip::new("Epsilon").focus(&self.focus)))
+            .child(hovered.with_tooltip(&self.layer, Tooltip::new("Phi")))
     }
 }
 
@@ -445,6 +449,29 @@ fn hovering_an_element_in_a_cached_view_shows_its_tooltip_until_the_view_goes() 
         note(cx);
     });
     assert_eq!(seen, [Some("Delta".into()), Some("Delta".into()), None]);
+}
+
+/// As loom does it: one move onto an element with a hover style in a cached view, and nothing
+/// else. Its hover redraws the view (a new hitbox), then the layer's own notify draws frames
+/// that take the view from its cache.
+#[test]
+fn one_move_onto_a_hover_styled_element_in_a_cached_view_shows_its_tooltip() {
+    let seen = with_cached(async |window, cx, note| {
+        let moved = MouseMoveEvent { position: point(px(140.), px(215.)), pressed_button: None, modifiers: Modifiers::none() };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+        })
+        .unwrap();
+        outer_draw(window, cx);
+        cx.background_executor().timer(ms(250)).await;
+        outer_draw(window, cx);
+        note(cx);
+        outer_draw(window, cx);
+        note(cx);
+        remove_inner(window, cx);
+        note(cx);
+    });
+    assert_eq!(seen, [Some("Phi".into()), Some("Phi".into()), None]);
 }
 
 #[test]
