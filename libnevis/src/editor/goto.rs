@@ -129,10 +129,11 @@ impl Editor {
     pub(super) fn show_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.go_to.input.clone();
         window.focus(&input.focus_handle(cx), cx);
+        // Asked for again during a press that took the focus: the bar stays when it ends.
+        self.go_to.leave_after_press = false;
         if self.go_to.is_open() {
             return;
         }
-        self.go_to.leave_after_press = false;
         let reading = self.is_reading();
         // Lines are the source's, as Find's matches.
         self.set_reading(false, cx);

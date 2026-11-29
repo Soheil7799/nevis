@@ -671,3 +671,28 @@ fn a_press_that_closes_the_go_to_bar_keeps_the_text_under_the_pointer() {
             .unwrap();
     });
 }
+
+/// The go-to bar asked for again (Ctrl+I) while a press in the note that took its focus is
+/// held: when the press ends, the bar stays open, the focus in its input.
+#[test]
+fn the_go_to_bar_asked_for_during_a_press_stays_open() {
+    with_editor(numbered(), async move |window, cx| {
+        go_to(window, "", cx);
+        let at = point(px(200.), px(300.));
+        let down = MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 1, first_mouse: false };
+        send(window, PlatformInput::MouseDown(down), cx);
+        // The bar's focus-out, as in an active window (a headless one never is).
+        window.update(cx, |e, _, cx| e.leave_go_to(cx)).unwrap();
+        window.update(cx, |e, w, cx| e.show_go_to(w, cx)).unwrap();
+        draw(window, cx);
+        let up = MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 1 };
+        send(window, PlatformInput::MouseUp(up), cx);
+        draw(window, cx);
+        window
+            .update(cx, |e, w, cx| {
+                assert!(e.go_to.is_open(), "the bar stays open");
+                assert!(e.go_to.input.focus_handle(cx).is_focused(w), "its input has the focus");
+            })
+            .unwrap();
+    });
+}
