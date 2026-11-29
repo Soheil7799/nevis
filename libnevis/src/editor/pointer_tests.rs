@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, AsyncApp, Bounds, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AppContext, EntityInputHandler, AsyncApp, Bounds, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, Point, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
@@ -20,19 +20,16 @@ pub(super) fn with_editor(text: String, test: impl AsyncFnOnce(WindowHandle<Edit
 
 /// `with_editor` for the file at `path` (not read: it shows `text`).
 pub(super) fn with_editor_at(path: PathBuf, text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
-    gpui_platform::headless().run(move |cx| {
+    let open = move |cx: &mut gpui::App| {
         let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(600.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| cx.new(|cx| Editor::new(path, &text, None, style, Options::default(), window, cx)))
-            .unwrap();
-        cx.spawn(async move |cx| {
-            draw(window, cx);
-            test(window, cx).await;
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        cx.open_window(options, |window, cx| cx.new(|cx| Editor::new(path, &text, None, style, Options::default(), window, cx)))
+            .unwrap()
+    };
+    crate::headless(open, async |window, cx| {
+        draw(window, cx);
+        test(window, cx).await;
     });
 }
 
@@ -494,6 +491,145 @@ fn a_frame_that_changes_nothing_shapes_nothing() {
             })
             .unwrap();
         draw(window, cx);
-        assert!(shapings(cx) > first + 3, "{} after {first}", shapings(cx));
+        let mut was = shapings(cx);
+        assert!(was > first + 3, "{was} after {first}");
+        // Each of these changes how a paragraph looks, so it is shaped again.
+        let mut grew = |what: &str, cx: &mut AsyncApp| {
+            draw(window, cx);
+            let now = shapings(cx);
+            assert!(now > was, "{what}: {now} shapings, as many as before");
+            was = now;
+        };
+        // An IME composes (underlined), commits; composes again and is cancelled.
+        window.update(cx, |e, window, cx| e.replace_and_mark_text_in_range(None, "ک", None, window, cx)).unwrap();
+        grew("composing", cx);
+        window.update(cx, |e, window, cx| e.replace_text_in_range(None, "ک", window, cx)).unwrap();
+        grew("committed", cx);
+        window.update(cx, |e, window, cx| e.replace_and_mark_text_in_range(None, "ب", None, window, cx)).unwrap();
+        grew("composing again", cx);
+        window
+            .update(cx, |e, window, cx| {
+                e.replace_and_mark_text_in_range(None, "", None, window, cx);
+                e.unmark_text(window, cx);
+            })
+            .unwrap();
+        grew("cancelled", cx);
+        // A new style (a bigger text size).
+        window
+            .update(cx, |e, _, cx| {
+                let style = e.theme.clone().with_text_size(px(e.font_size + 2.));
+                e.set_style(style, cx);
+            })
+            .unwrap();
+        grew("restyled", cx);
+    });
+}
+
+/// A 4×4 PNG, red.
+const PICTURE: [u8; 75] = [
+    0x89, 0x50, 0x4e, 0x47, 0xd, 0xa, 0x1a, 0xa, 0x0, 0x0, 0x0, 0xd, 0x49, 0x48, 0x44, 0x52, 0x0, 0x0, 0x0, 0x4, 0x0,
+    0x0, 0x0, 0x4, 0x8, 0x6, 0x0, 0x0, 0x0, 0xa9, 0xf1, 0x9e, 0x7e, 0x0, 0x0, 0x0, 0x12, 0x49, 0x44, 0x41, 0x54, 0x78,
+    0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x19, 0x33, 0x90, 0x2e, 0x0, 0x0, 0x3c, 0x40, 0x1f, 0xe1, 0xe0, 0x81, 0x77,
+    0xb4, 0x0, 0x0, 0x0, 0x0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn live_preview_shapes_again_only_what_it_draws_anew() {
+    let folder = std::env::temp_dir().join(format!("nevis-rehide-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.png"), PICTURE).unwrap();
+    // A picture beside the note, `**` hidden away from the caret's line, unrelated lines.
+    let mut lines = vec!["![](a.png)".to_owned(), "**bold** one".to_owned(), "plain".to_owned(), "**more** two".to_owned()];
+    lines.extend((0..20).map(|i| format!("line {i} *of* text")));
+    with_editor_at(folder.join("note.md"), lines.join("\n"), async |window, cx| {
+        let shapings = |cx: &mut AsyncApp| window.read_with(cx, |e, _| e.heights.shapings).unwrap();
+        let shaped = |line: usize, cx: &mut AsyncApp| window.read_with(cx, |e, _| e.heights.shaped(line)).unwrap();
+        let start_of = |line: usize, cx: &mut AsyncApp| window.read_with(cx, |e, _| e.line_start(line)).unwrap();
+        // The caret on "plain"; the picture loads in the background.
+        let at = start_of(2, cx);
+        window.update(cx, |e, _, cx| e.select(at, at, cx)).unwrap();
+        draw(window, cx);
+        let before = shapings(cx);
+        let mut loaded = false;
+        for _ in 0..200 {
+            cx.background_executor().timer(Duration::from_millis(10)).await;
+            draw(window, cx);
+            loaded = window
+                .read_with(cx, |e, _| e.pictures.borrow().values().any(|p| matches!(p, super::Picture::Loaded(_))))
+                .unwrap();
+            if loaded {
+                break;
+            }
+        }
+        assert!(loaded, "the picture never loaded");
+        draw(window, cx);
+        assert!(shapings(cx) > before, "the loaded picture drawn: shaped again");
+        // The caret onto "**bold** one": it and "plain" are shaped again, the others are not.
+        let kept = [shaped(3, cx).expect("line 3 shaped"), shaped(10, cx).expect("line 10 shaped")];
+        let was = shapings(cx);
+        let at = start_of(1, cx);
+        window.update(cx, |e, _, cx| e.select(at, at, cx)).unwrap();
+        draw(window, cx);
+        assert!(shapings(cx) > was, "the caret's new line shows its markup: shaped again");
+        assert!(shapings(cx) <= was + 2, "only the old and new caret lines: {} after {was}", shapings(cx));
+        for (line, kept) in [3, 10].into_iter().zip(kept) {
+            assert!(std::rc::Rc::ptr_eq(&shaped(line, cx).unwrap(), &kept), "line {line} shaped again");
+        }
+    });
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn an_edit_elsewhere_while_composing_drops_the_composed_underline() {
+    with_editor("one\ntwo".into(), async |window, cx| {
+        // Plain text: nothing parsed again after an edit, which would shape everything again.
+        window
+            .update(cx, |e, window, cx| {
+                e.markdown = false;
+                e.syntax = crate::syntax::Highlights::new(std::path::Path::new("a.txt"), 2, false);
+                e.replace_and_mark_text_in_range(None, "ک", None, window, cx);
+            })
+            .unwrap();
+        draw(window, cx);
+        let underlined = window.read_with(cx, |e, _| e.heights.shaped(0)).unwrap().expect("line 0 shaped");
+        // The host replaces text on another line: the composition is gone, and its underline.
+        window
+            .update(cx, |e, _, cx| {
+                let end = e.rope.len_bytes();
+                e.replace(end - 3..end, "six");
+                cx.notify();
+            })
+            .unwrap();
+        draw(window, cx);
+        let now = window.read_with(cx, |e, _| (e.marked.clone(), e.heights.shaped(0))).unwrap();
+        assert_eq!(now.0, None);
+        assert!(!std::rc::Rc::ptr_eq(&now.1.expect("line 0 shaped"), &underlined), "line 0 kept its underline");
+    });
+}
+
+#[test]
+fn a_click_past_a_url_broken_mid_word_puts_the_caret_after_its_row() {
+    let url = format!("https://example.com/{}", "a".repeat(300));
+    with_editor(url, async |window, cx| {
+        let (x, y, end) = window
+            .read_with(cx, |e, _| {
+                let s = &e.shown[0];
+                (e.text_left + e.heights_width - px(0.5), s.top + s.line_height / 2., s.lines.row_range(0).1)
+            })
+            .unwrap();
+        let down = MouseDownEvent { button: MouseButton::Left, position: point(x, y), modifiers: Modifiers::none(), click_count: 1, first_mouse: false };
+        send(window, PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent { button: MouseButton::Left, position: point(x, y), modifiers: Modifiers::none(), click_count: 1 };
+        send(window, PlatformInput::MouseUp(up), cx);
+        draw(window, cx);
+        let (sel, caret, last, top, row) = window
+            .read_with(cx, |e, _| {
+                let at = |i| e.caret_point(i).unwrap().0;
+                (e.sel.clone(), at(e.cursor()), at(end - 1), e.shown[0].top, e.shown[0].line_height)
+            })
+            .unwrap();
+        assert_eq!(sel, end..end, "after the row's last letter");
+        assert!(caret.y < top + row, "drawn on the row clicked: {caret:?}");
+        assert!(caret.x > last.x, "right of its last letter ({last:?}): {caret:?}");
     });
 }

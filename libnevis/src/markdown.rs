@@ -91,17 +91,27 @@ impl Styling {
     }
 
     /// What is hidden while the lines `editing` are edited (the text must still be the one
-    /// parsed).
-    pub fn rehide(&mut self, editing: RangeInclusive<usize>) {
+    /// parsed). Returns the character ranges drawn differently now (hidden or shown, drawn or
+    /// written), so only their lines need shaping again.
+    pub fn rehide(&mut self, editing: RangeInclusive<usize>) -> Vec<Range<usize>> {
         self.editing = editing.clone();
         if !self.live {
-            return;
+            return Vec::new();
         }
-        self.hidden = merged(style::hidden(&self.text, &self.spans, editing.clone()));
-        self.fences = merged(style::fences(&self.text, &self.spans, editing.clone()));
-        self.marks = style::drawn(&self.text, &self.spans, editing.clone());
-        self.blocks = style::blocks(&self.text, &self.spans, editing.clone());
-        self.rows = style::pictures(&self.text, &self.spans, editing);
+        let hidden = merged(style::hidden(&self.text, &self.spans, editing.clone()));
+        let fences = merged(style::fences(&self.text, &self.spans, editing.clone()));
+        let marks = style::drawn(&self.text, &self.spans, editing.clone());
+        let blocks = style::blocks(&self.text, &self.spans, editing.clone());
+        let rows = style::pictures(&self.text, &self.spans, editing);
+        let mut changed = Vec::new();
+        differ(&mut changed, self.hidden.iter(), hidden.iter());
+        differ(&mut changed, self.fences.iter(), fences.iter());
+        differ(&mut changed, self.marks.iter().map(|(r, _)| r), marks.iter().map(|(r, _)| r));
+        differ(&mut changed, self.blocks.iter().map(|(r, _)| r), blocks.iter().map(|(r, _)| r));
+        differ(&mut changed, self.rows.iter().map(|(r, _)| r), rows.iter().map(|(r, _)| r));
+        (self.hidden, self.fences) = (hidden, fences);
+        (self.marks, self.blocks, self.rows) = (marks, blocks, rows);
+        changed
     }
 
     /// Moves every range along an edit: `removed` characters at `at` replaced by `added`.
@@ -280,6 +290,13 @@ fn overlapping(sorted: &[Range<usize>], span: Range<usize>) -> impl Iterator<Ite
     sorted[sorted.partition_point(|r| r.end <= span.start)..]
         .iter()
         .take_while(move |r| r.start < span.end)
+}
+
+/// Pushes onto `changed` the ranges in only one of `old` and `new`.
+fn differ<'a>(changed: &mut Vec<Range<usize>>, old: impl Iterator<Item = &'a Range<usize>>, new: impl Iterator<Item = &'a Range<usize>>) {
+    let old: std::collections::HashSet<&Range<usize>> = old.collect();
+    let new: std::collections::HashSet<&Range<usize>> = new.collect();
+    changed.extend(old.symmetric_difference(&new).map(|r| (*r).clone()));
 }
 
 /// `ranges` sorted, with overlapping or touching ones joined.

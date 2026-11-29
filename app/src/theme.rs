@@ -185,14 +185,28 @@ fn follow_caret_blink(cx: &mut App) {
         if tx.unbounded_send(CaretBlink::from_desktop()).is_err() {
             return;
         }
-        let Ok(mut monitor) = blink_monitor() else { return };
+        let mut monitor = match blink_monitor() {
+            Ok(monitor) => monitor,
+            Err(err) => {
+                eprintln!("nevis-gpui: caret blink changes are not followed: gsettings monitor: {err}");
+                return;
+            }
+        };
         if let Some(out) = monitor.stdout.take() {
             for line in BufReader::new(out).lines() {
                 let Ok(line) = line else { break };
+                if !is_blink_change(&line) {
+                    continue;
+                }
+                // A failed read keeps the blink as it is (not GNOME's defaults).
+                let Some(blink) = CaretBlink::try_from_desktop() else { continue };
                 // The receiver is gone only when the app quits.
-                if is_blink_change(&line) && tx.unbounded_send(CaretBlink::from_desktop()).is_err() {
+                if tx.unbounded_send(blink).is_err() {
                     break;
                 }
+            }
+            if !tx.is_closed() {
+                eprintln!("nevis-gpui: gsettings monitor stopped: caret blink changes are no longer followed");
             }
         }
         monitor.kill().ok();
@@ -222,7 +236,7 @@ fn blink_monitor() -> std::io::Result<Child> {
     // SAFETY: between fork and exec the child calls only prctl, which is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

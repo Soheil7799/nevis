@@ -103,9 +103,16 @@ impl CaretBlink {
     /// A host follows a change by reading it again (nevis: on each `cursor-blink` line of
     /// `gsettings monitor org.gnome.desktop.interface`).
     pub fn from_desktop() -> Self {
+        Self::try_from_desktop().unwrap_or_default()
+    }
+
+    /// As `from_desktop`, but `None` where `gsettings` is missing, fails or hangs: a host
+    /// following changes keeps the blink it has rather than falling back to GNOME's defaults
+    /// on a passing failure.
+    pub fn try_from_desktop() -> Option<Self> {
         let mut gsettings = Command::new("gsettings");
         gsettings.args(["list-recursively", "org.gnome.desktop.interface"]);
-        Self::from_gsettings(&output_within(&mut gsettings, GSETTINGS_TIMEOUT).unwrap_or_default())
+        output_within(&mut gsettings, GSETTINGS_TIMEOUT).map(|listing| Self::from_gsettings(&listing))
     }
 
     /// This one as it applies now: steady under GPUI's reduced motion, every steady spelling
@@ -413,57 +420,53 @@ mod tests {
     }
 
     /// The blink's state machine as it runs, in a headless app (its windows are never active, so
-    /// `Caret::sync` would not start it): what `visible` is at each step.
+    /// `Caret::sync` would not start it): what `visible` is at each step. Phases of 200 ms, each
+    /// look 100 ms or more from a turn, so a loaded machine's late timers do not flip it.
     #[test]
     fn the_blink_turns_pauses_rests_and_stops() {
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let out = seen.clone();
-        gpui_platform::headless().run(move |cx| {
-            let blink = cx.new(Blink::new);
-            cx.spawn(async move |cx| {
-                let wait = async |ms: u64, cx: &mut gpui::AsyncApp| {
-                    cx.background_executor().timer(Duration::from_millis(ms)).await;
-                };
-                let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
-                look(cx);
-                // Typing while not focused shows nothing.
-                blink.update(cx, |b, cx| b.pause(cx));
-                look(cx);
-                let policy = CaretBlink::blinking(Duration::from_millis(100)).with_idle_timeout(Duration::from_secs(1));
-                blink.update(cx, |b, cx| {
-                    b.set_policy(policy, cx);
-                    b.start(cx);
-                });
-                look(cx);
-                // Hidden for its second phase (100..200 ms).
-                wait(150, cx).await;
-                look(cx);
-                // Typed: shown through the pause (300 ms), then hidden for a phase.
-                blink.update(cx, |b, cx| b.pause(cx));
-                look(cx);
-                wait(150, cx).await;
-                look(cx);
-                wait(200, cx).await;
-                look(cx);
-                // Idle past the timeout: shown, and it stays so.
-                wait(850, cx).await;
-                look(cx);
-                wait(250, cx).await;
-                look(cx);
-                // Blurred: hidden, and it stays so.
-                blink.update(cx, |b, cx| b.stop(cx));
-                wait(250, cx).await;
-                look(cx);
-                // Steady: shown, and it stays so.
-                blink.update(cx, |b, cx| {
-                    b.set_policy(CaretBlink::steady(), cx);
-                    b.start(cx);
-                });
-                wait(250, cx).await;
-                look(cx);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+        crate::headless(|cx| cx.new(Blink::new), async move |blink, cx| {
+            let wait = async |ms: u64, cx: &mut gpui::AsyncApp| {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+            };
+            let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
+            look(cx);
+            // Typing while not focused shows nothing.
+            blink.update(cx, |b, cx| b.pause(cx));
+            look(cx);
+            let policy = CaretBlink::blinking(Duration::from_millis(200)).with_idle_timeout(Duration::from_secs(2));
+            blink.update(cx, |b, cx| {
+                b.set_policy(policy, cx);
+                b.start(cx);
+            });
+            look(cx);
+            // Hidden for its second phase (200..400 ms).
+            wait(300, cx).await;
+            look(cx);
+            // Typed: shown through the pause (300 ms), then hidden for a phase (300..500 ms).
+            blink.update(cx, |b, cx| b.pause(cx));
+            look(cx);
+            wait(150, cx).await;
+            look(cx);
+            wait(250, cx).await;
+            look(cx);
+            // Idle past the timeout (2 s from the typing): shown, and it stays so.
+            wait(1800, cx).await;
+            look(cx);
+            wait(250, cx).await;
+            look(cx);
+            // Blurred: hidden, and it stays so.
+            blink.update(cx, |b, cx| b.stop(cx));
+            wait(250, cx).await;
+            look(cx);
+            // Steady: shown, and it stays so.
+            blink.update(cx, |b, cx| {
+                b.set_policy(CaretBlink::steady(), cx);
+                b.start(cx);
+            });
+            wait(250, cx).await;
+            look(cx);
         });
         assert_eq!(*seen.borrow(), [false, false, true, false, true, true, false, true, true, false, true]);
     }
@@ -478,7 +481,7 @@ mod tests {
             use gpui::prelude::*;
             let focus = self.focus.clone();
             // The same state every frame: only a key can pause it.
-            self.caret.sync(&focus, 0, CaretBlink::blinking(Duration::from_millis(100)), window, cx);
+            self.caret.sync(&focus, 0, CaretBlink::blinking(Duration::from_millis(200)), window, cx);
             gpui::div().track_focus(&self.focus).size_full()
         }
     }
@@ -489,47 +492,45 @@ mod tests {
     fn a_key_that_changes_nothing_pauses_the_blink() {
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let out = seen.clone();
-        gpui_platform::headless().run(move |cx| {
-            let window = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|cx| Field { focus: cx.focus_handle(), caret: Caret::new(cx) }))
-                .unwrap();
-            cx.spawn(async move |cx| {
-                let draw = |cx: &mut gpui::AsyncApp| cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-                let key = |cx: &mut gpui::AsyncApp| {
-                    let event = gpui::KeyDownEvent {
-                        keystroke: gpui::Keystroke::parse("right").unwrap(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    };
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
-                    })
-                    .unwrap();
+        let open = |cx: &mut App| {
+            cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|cx| Field { focus: cx.focus_handle(), caret: Caret::new(cx) }))
+                .unwrap()
+        };
+        crate::headless(open, async move |window, cx| {
+            let draw = |cx: &mut gpui::AsyncApp| cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let key = |cx: &mut gpui::AsyncApp| {
+                let event = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("right").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
                 };
-                draw(cx);
-                let blink = window.read_with(cx, |field, _| field.caret.blink.clone()).unwrap();
-                let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
-                // A headless window is never active: start the blink as focus in an active one does.
-                window.update(cx, |field, window, cx| window.focus(&field.focus, cx)).unwrap();
-                blink.update(cx, Blink::start);
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                look(cx);
-                key(cx);
-                look(cx);
-                cx.background_executor().timer(Duration::from_millis(350)).await;
-                look(cx);
-                // Not focused: a key leaves it hidden.
-                window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
-                blink.update(cx, Blink::start);
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                key(cx);
-                look(cx);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
+                })
+                .unwrap();
+            };
+            draw(cx);
+            let blink = window.read_with(cx, |field, _| field.caret.blink.clone()).unwrap();
+            let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
+            // A headless window is never active: start the blink as focus in an active one does.
+            window.update(cx, |field, window, cx| window.focus(&field.focus, cx)).unwrap();
+            blink.update(cx, Blink::start);
+            // Phases of 200 ms; each look 100 ms from a turn.
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            look(cx);
+            key(cx);
+            look(cx);
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            look(cx);
+            // Not focused: a key leaves it hidden.
+            window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+            blink.update(cx, Blink::start);
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            key(cx);
+            look(cx);
         });
-        // Hidden in its second phase, shown by the key; after the pause (300 ms) and a phase,
-        // hidden again; with the view blurred a key does nothing.
+        // Hidden in its second phase, shown by the key; after the pause (300 ms) and into the
+        // next phase, hidden again; with the view blurred a key does nothing.
         assert_eq!(*seen.borrow(), [false, true, false, false]);
     }
 

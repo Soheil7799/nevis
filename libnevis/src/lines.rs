@@ -23,6 +23,9 @@ pub struct Para {
     row_starts: Vec<usize>,
     /// Every cluster start on the line.
     all: Vec<usize>,
+    /// For each row, whether it was broken inside a word (no space before the next row: a
+    /// long URL), so its end is a place of its own, after its last letter.
+    mid_word: Vec<bool>,
 }
 
 /// What a point on the text hits ([`Lines::index_and_side_at`]).
@@ -33,6 +36,10 @@ pub struct Hit {
     /// The start byte of the glyph (cluster) under the point; `None` beside a row's glyphs,
     /// above or below the text.
     pub glyph: Option<usize>,
+    /// Past the end of a row broken inside a word (a long URL): the offset after its last
+    /// letter. `index` is before that letter, as the row's end and the next row's start are
+    /// one offset; a caret placed here is drawn with [`Lines::caret_at_row_end`].
+    pub row_end: Option<usize>,
 }
 
 /// A text's hard lines, laid out to a width.
@@ -94,6 +101,14 @@ impl Lines {
                         }
                     })
                     .collect();
+                let row_starts: Vec<usize> = row_starts;
+                let mid_word = (0..rows.len())
+                    .map(|r| {
+                        row_starts.get(r + 1).is_some_and(|&next| {
+                            line.get(..next).and_then(|before| before.chars().next_back()).is_some_and(|c| !c.is_whitespace())
+                        })
+                    })
+                    .collect();
                 Para {
                     start,
                     len: line.len(),
@@ -101,6 +116,7 @@ impl Lines {
                     all: bidi::cluster_starts(&rows),
                     rows,
                     row_starts,
+                    mid_word,
                 }
             })
             .collect();
@@ -172,6 +188,22 @@ impl Lines {
         point(self.row_left(para, row) + x, y)
     }
 
+    /// The caret at byte `index` drawn at the end of the row before it, where `index` starts a
+    /// row that a word was broken across ([`Hit::row_end`]); elsewhere as [`Lines::caret`].
+    pub fn caret_at_row_end(&self, index: usize) -> Point<Pixels> {
+        let (p, r, y) = self.locate(index);
+        let para = &self.paras[p];
+        let starts_row = r > 0 && para.row_starts[r] == index - para.start;
+        match para.rows.get(r.wrapping_sub(1)) {
+            Some(prev) if starts_row && para.mid_word[r - 1] => {
+                // The row's end in reading order, as `caret` puts a paragraph's end.
+                let x = if para.align == TextAlign::Right { px(0.) } else { prev.width };
+                point(self.row_left(para, prev) + x, y - self.line_height)
+            }
+            _ => self.caret(index),
+        }
+    }
+
     /// The start and end of the wrapped row holding byte `index` (the end is the next row's
     /// start).
     pub fn row_range(&self, index: usize) -> (usize, usize) {
@@ -201,22 +233,24 @@ impl Lines {
                 let Some(row) = para.rows.get(r) else { break };
                 let x = p.x - self.row_left(para, row);
                 let mut local = bidi::index_for_x_in(row, &para.all, para.len, x);
+                let mut row_end = None;
                 if let Some(&next) = para.row_starts.get(r + 1)
                     && local >= next
                 {
                     let start = para.row_starts[r];
                     local = para.all.iter().rev().copied().find(|&c| c < next && c >= start).unwrap_or(start);
+                    row_end = para.mid_word[r].then_some(para.start + next);
                 }
                 let glyph = row
                     .cells
                     .iter()
                     .find(|c| inside && x >= c.left && x < c.right)
                     .map(|c| para.start + c.index);
-                return Hit { index: para.start + local, glyph };
+                return Hit { index: para.start + local, glyph, row_end };
             }
             row_ix -= para.rows.len();
         }
-        Hit { index: 0, glyph: None }
+        Hit { index: 0, glyph: None, row_end: None }
     }
 
     /// The boundary on the row above (`-1`) or below (`1`) nearest to the caret's x; past the
@@ -422,6 +456,28 @@ mod tests {
         // The first glyph of row 2 is boxed on row 2, at its left.
         let w = l.character_bounds()(6..7);
         assert_eq!((w.left(), w.top()), (px(0.), LH));
+        // A row broken at a space has no end of its own.
+        assert_eq!(l.index_and_side_at(point(W, LH * 0.5)).row_end, None);
+    }
+
+    #[test]
+    fn a_click_past_a_url_broken_mid_word_lands_after_its_last_letter() {
+        let url = "https://example.com/a/very/long/path";
+        let mut layout = unwrapped(url);
+        layout.wrap_boundaries = vec![WrapBoundary { run_ix: 0, glyph_ix: 20 }].into();
+        let l = Lines::new(url, [&layout], W, LH);
+        assert_eq!(l.row_count(), 2);
+        let hit = l.index_and_side_at(point(W, LH * 0.5));
+        assert_eq!(hit.row_end, Some(20), "after the '/' that ends row 1");
+        assert_eq!(hit.index, 19, "index_at is unchanged: before it");
+        // Drawn at row 1's end, right of its last letter; the same offset typed to is row 2's start.
+        let end = l.caret_at_row_end(20);
+        assert_eq!(end.y, px(0.));
+        assert!(end.x > l.caret(19).x, "{end:?} after {:?}", l.caret(19));
+        assert_eq!(l.caret(20), point(px(0.), LH));
+        // Elsewhere it is the caret.
+        assert_eq!(l.caret_at_row_end(5), l.caret(5));
+        assert_eq!(l.index_and_side_at(point(W, LH * 1.5)).row_end, None, "the last row: the paragraph's end");
     }
 
     #[test]
@@ -451,15 +507,15 @@ mod tests {
         let dot = (l.caret(3).x, l.caret(4).x);
         let quarter = (dot.1 - dot.0) / 4.;
         // The near half of "." puts the caret before it, the far half after; both hit ".".
-        assert_eq!(l.index_and_side_at(point(dot.0 + quarter, LH / 2.)), Hit { index: 3, glyph: Some(3) });
-        assert_eq!(l.index_and_side_at(point(dot.1 - quarter, LH / 2.)), Hit { index: 4, glyph: Some(3) });
+        assert_eq!(l.index_and_side_at(point(dot.0 + quarter, LH / 2.)), Hit { index: 3, glyph: Some(3), row_end: None });
+        assert_eq!(l.index_and_side_at(point(dot.1 - quarter, LH / 2.)), Hit { index: 4, glyph: Some(3), row_end: None });
         // The far half of the last "o": past it, on the "o".
         let o_end = l.caret(3).x;
-        assert_eq!(l.index_and_side_at(point(o_end - px(0.5), LH / 2.)), Hit { index: 3, glyph: Some(2) });
+        assert_eq!(l.index_and_side_at(point(o_end - px(0.5), LH / 2.)), Hit { index: 3, glyph: Some(2), row_end: None });
         // A Persian letter's near half is its right one.
         let sin = "foo. ".len();
         let right = l.caret(sin).x;
-        assert_eq!(l.index_and_side_at(point(right - px(1.), LH / 2.)), Hit { index: sin, glyph: Some(sin) });
+        assert_eq!(l.index_and_side_at(point(right - px(1.), LH / 2.)), Hit { index: sin, glyph: Some(sin), row_end: None });
         // Beside the glyphs, above and below the text: no glyph.
         assert_eq!(l.index_and_side_at(point(px(-5.), LH / 2.)).glyph, None);
         assert_eq!(l.index_and_side_at(point(px(5.), -LH)).glyph, None);

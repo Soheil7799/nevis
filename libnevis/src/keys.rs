@@ -100,7 +100,10 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("ctrl-y", "libnevis::InputRedo", INPUT),
     key("enter", "libnevis::InputEnter", INPUT),
     key("shift-enter", "libnevis::InputNewline", INPUT),
-    // GTK's emoji chooser key (GtkEntry, GtkTextView; GTK nevis lists it in its help).
+    // GTK's emoji chooser key (GtkEntry, GtkTextView; GTK nevis lists it in its help). Only
+    // macOS has a palette behind it (GPUI's Linux and Windows `show_character_palette` do
+    // nothing), so elsewhere Ctrl+. stays free for the host; the action is there everywhere.
+    #[cfg(target_os = "macos")]
     key("ctrl-.", "libnevis::InputShowCharacterPalette", INPUT),
     // Find: in the note or its bar.
     key("ctrl-f", "libnevis::Find", ANYWHERE),

@@ -352,6 +352,9 @@ pub struct Editor {
     /// The selection, in bytes (empty: the caret).
     pub sel: Range<usize>,
     reversed: bool,
+    /// The caret's offset when a click put it after the last letter of a row broken inside a
+    /// word: drawn at that row's end, not the next row's start (the same offset).
+    row_end: Option<usize>,
     marked: Option<Range<usize>>,
     /// An IME composition under way: where it started, the text it replaced and the selection
     /// before it, so the committed text is one undo step.
@@ -506,6 +509,7 @@ impl Editor {
             rope,
             sel: 0..0,
             reversed: false,
+            row_end: None,
             marked: None,
             compose: None,
             history: History::new(),
@@ -728,6 +732,8 @@ impl Editor {
 
     /// Replaces `range` (bytes) with `text`, the caret after it.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
+        // The composed text's underline goes with `marked`, as in `end_composition`.
+        self.forget_marked();
         let len = self.rope.len_bytes();
         let range = range.start.min(len)..range.end.min(len).max(range.start.min(len));
         let first = self.rope.byte_to_line(range.start);
@@ -764,6 +770,7 @@ impl Editor {
         self.sel = at..at;
         self.reversed = false;
         self.marked = None;
+        self.row_end = None;
         self.goal = None;
         self.reveal = true;
     }
@@ -804,6 +811,7 @@ impl Editor {
 
     /// A caret move: ends the undo step and, unless it is ↑ ↓, forgets the goal x.
     fn moved(&mut self) {
+        self.row_end = None;
         self.history.seal();
         self.auto_closed.keep_around(self.cursor());
         if !std::mem::take(&mut self.keep_goal) {
@@ -928,7 +936,13 @@ impl Editor {
     fn caret_point(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let ix = self.rope.byte_to_line(offset);
         let s = self.laid_out().iter().find(|s| s.line == ix && !s.drawn)?;
-        let p = s.lines.caret(s.view.to_view(offset - s.start));
+        let local = s.view.to_view(offset - s.start);
+        // A caret clicked past a row broken inside a word stays at that row's end.
+        let p = if self.row_end == Some(offset) && self.sel == (offset..offset) {
+            s.lines.caret_at_row_end(local)
+        } else {
+            s.lines.caret(local)
+        };
         Some((point(self.text_left + p.x, s.top + p.y), s.line_height))
     }
 
@@ -958,18 +972,20 @@ impl Editor {
     /// The buffer offset under screen point `p`, from what was last laid out; `None` while
     /// that is stale (the pointer waits for the next frame rather than act somewhere else).
     fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
-        self.hit_at(p).map(|(at, _)| at)
+        self.hit_at(p).map(|hit| hit.index)
     }
 
-    /// As `index_at`, with the buffer offset of the glyph under `p` if it is on one.
-    fn hit_at(&self, p: Point<Pixels>) -> Option<(usize, Option<usize>)> {
+    /// As `index_at`, with the buffer offsets of the glyph under `p` if it is on one, and of
+    /// the row's end past a row broken inside a word.
+    fn hit_at(&self, p: Point<Pixels>) -> Option<crate::lines::Hit> {
         let shown = self.laid_out();
         let (first, last) = (shown.first()?, shown.last()?);
+        let at = |index| crate::lines::Hit { index, glyph: None, row_end: None };
         if p.y < first.top {
-            return Some((first.start, None));
+            return Some(at(first.start));
         }
         if p.y >= last.top + last.height {
-            return Some((last.start + last.len, None));
+            return Some(at(last.start + last.len));
         }
         let s = shown
             .iter()
@@ -978,7 +994,7 @@ impl Editor {
         let local = point(p.x - self.text_left, p.y - s.top);
         let hit = s.lines.index_and_side_at(local);
         let source = |i: usize| s.start + s.view.to_source(i).min(s.len);
-        Some((source(hit.index), hit.glyph.map(source)))
+        Some(crate::lines::Hit { index: source(hit.index), glyph: hit.glyph.map(source), row_end: hit.row_end.map(source) })
     }
 
     /// Paragraph `ix` shaped at `width`, styled as Live Preview shows it now: shaped again
@@ -1292,8 +1308,14 @@ impl Editor {
         if let Some(styled) = &mut self.styled
             && styled.editing != editing
         {
-            styled.rehide(editing);
-            self.heights.forget_all();
+            // Only the lines drawn differently now are shaped again (the old and new
+            // editing lines, and any block or code fence that shows with them).
+            let chars = self.rope.len_chars();
+            for changed in styled.rehide(editing) {
+                let first = self.rope.char_to_line(changed.start.min(chars));
+                let last = self.rope.char_to_line(changed.end.min(chars));
+                self.heights.forget(first..last + 1);
+            }
         }
     }
 
@@ -2662,12 +2684,16 @@ impl Editor {
         {
             return self.follow(at, e.modifiers.control, cx);
         }
-        let Some((at, glyph)) = self.hit_at(e.position) else { return };
+        let Some(hit) = self.hit_at(e.position) else { return };
+        let (at, glyph) = (hit.index, hit.glyph);
         self.selecting = true;
         let unit = e.click_count.clamp(1, 3);
         if unit == 1 {
+            // Past a row broken inside a word: after its last letter, drawn on that row.
+            let at = hit.row_end.unwrap_or(at);
             self.drag = (1, at..at);
             self.move_or_select(at, e.modifiers.shift, cx);
+            self.row_end = hit.row_end.filter(|&end| self.sel == (end..end));
         } else {
             let range = self.unit_at(at, glyph, unit);
             self.drag = (unit, range.clone());
@@ -2780,9 +2806,10 @@ impl Editor {
     /// Redrawn only when it changed, so a drag held still costs no frames.
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let before = (self.sel.clone(), self.reversed);
-        let Some((at, glyph)) = self.hit_at(at) else { return };
+        let Some(hit) = self.hit_at(at) else { return };
+        let (at, glyph) = (hit.index, hit.glyph);
         match &self.drag {
-            (1, _) => self.place(at, true),
+            (1, _) => self.place(hit.row_end.unwrap_or(at), true),
             (unit, first) => {
                 // By whole words or paragraphs, from the first one clicked.
                 let r = self.unit_at(at, glyph, *unit);
@@ -2831,10 +2858,7 @@ impl Editor {
     /// The composition stops as it is (or was cancelled): what it left is one undo step.
     fn end_composition(&mut self) {
         // The composed text's underline goes with it.
-        if let Some(m) = &self.marked {
-            let lines = self.rope.byte_to_line(m.start)..self.rope.byte_to_line(m.end) + 1;
-            self.heights.forget(lines);
-        }
+        self.forget_marked();
         if let Some((start, old, sel_before)) = self.compose.take() {
             let now = self.marked.take().map_or(String::new(), |m| {
                 self.rope.byte_slice(m).to_string()
@@ -2842,6 +2866,15 @@ impl Editor {
             let _ = self.history.record(start, old, now, sel_before, Intent::Atomic);
         }
         self.marked = None;
+    }
+
+    /// The lines of the text being composed are shaped again (without its underline).
+    fn forget_marked(&mut self) {
+        if let Some(m) = &self.marked {
+            let len = self.rope.len_bytes();
+            let lines = self.rope.byte_to_line(m.start.min(len))..self.rope.byte_to_line(m.end.min(len)) + 1;
+            self.heights.forget(lines);
+        }
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {

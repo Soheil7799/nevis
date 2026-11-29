@@ -65,7 +65,7 @@
 //! element rather than the pointer, and adds focus tooltips, Escape and right-to-left
 //! placement. Replaces loom's `ui/src/tooltip.rs` (text in a themed box, `Role::Tooltip`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -228,7 +228,7 @@ pub struct TooltipLayer {
     seen: Rc<Cell<Option<Hitbox>>>,
     /// The current element's hitbox as last drawn: where a view drawn from its cache still
     /// has it.
-    drawn: Rc<Cell<Option<Hitbox>>>,
+    drawn: Rc<RefCell<Option<Hitbox>>>,
     /// A hoverable tooltip's hitbox this frame, and whether the pointer was on it.
     tip_hitbox: Rc<Cell<Option<HitboxId>>>,
     over_tip: Rc<Cell<bool>>,
@@ -309,7 +309,7 @@ impl TooltipLayer {
         let timer = self.machine.enter(key.clone(), now, &self.timing);
         if self.machine.current() == Some(&key) {
             self.tip = Some(tooltip.clone());
-            self.drawn.set(Some(hitbox.clone()));
+            *self.drawn.borrow_mut() = Some(hitbox.clone());
         }
         self.apply(timer, cx);
     }
@@ -331,18 +331,12 @@ impl TooltipLayer {
         let now = cx.background_executor().now();
         let timer = if over {
             self.machine.enter(key, now, &self.timing)
-        } else if self.drawn_hitbox().is_some_and(|hitbox| hitbox.is_hovered(window)) {
+        } else if self.drawn.borrow().as_ref().is_some_and(|hitbox| hitbox.is_hovered(window)) {
             Timer::Keep
         } else {
             self.machine.leave(&key, now, &self.timing)
         };
         self.apply(timer, cx);
-    }
-
-    fn drawn_hitbox(&self) -> Option<Hitbox> {
-        let hitbox = self.drawn.take();
-        self.drawn.set(hitbox.clone());
-        hitbox
     }
 
     /// Whether the current element, not drawn this frame, is still in the window: drawn from
@@ -352,7 +346,7 @@ impl TooltipLayer {
     fn still_there(&self, window: &Window) -> bool {
         let tip = self.tip.as_ref();
         matches!(self.machine.current, Some((_, Phase::Leaving)))
-            || self.drawn_hitbox().is_some_and(|hitbox| hitbox.id.should_handle_scroll(window))
+            || self.drawn.borrow().as_ref().is_some_and(|hitbox| hitbox.id.should_handle_scroll(window))
             || self.tip_hitbox.get().is_some_and(|id| id.should_handle_scroll(window))
             || tip.and_then(|tip| tip.focus.as_ref()).is_some_and(|focus| focus.is_focused(window) && focus.is_rendered(window))
     }
@@ -451,7 +445,7 @@ impl Render for TooltipLayer {
                         return None;
                     }
                 };
-                drawn.set(Some(trigger.clone()));
+                *drawn.borrow_mut() = Some(trigger.clone());
                 let mut tip = tip.into_any_element();
                 let measured = tip.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
                 let origin = place(trigger.bounds, measured, window.viewport_size(), rtl);

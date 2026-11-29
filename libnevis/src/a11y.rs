@@ -215,10 +215,20 @@ impl TextRuns {
     }
 
     /// Where an assistive client's `position` in these runs (as last pushed) is, as a byte
-    /// offset in the text or rope they were built from; `None` for a node not among them.
+    /// offset in the text or rope they were built from; `None` for a node not among them, or
+    /// a character index past its run's end.
+    ///
+    /// The runs' ids are their places (`("text-run", index)`), the same from one version of
+    /// the text to the next so a screen reader keeps its focus. So a position a client took
+    /// from an older version, and sent after the text changed, is read in the current runs:
+    /// one still in range lands at that place in the text as it is now; one out of range is
+    /// rejected rather than clamped.
     pub fn byte_offset(&self, position: accesskit::TextPosition) -> Option<usize> {
         let index = self.ids.borrow().iter().position(|id| *id == position.node)?;
-        let run = &self.runs[index];
+        let run = self.runs.get(index)?;
+        if position.character_index > run.character_lengths.len() {
+            return None;
+        }
         let within: usize = run.character_lengths.iter().take(position.character_index).map(|&l| usize::from(l)).sum();
         Some(self.base + run.byte_start + within)
     }
@@ -561,6 +571,10 @@ mod tests {
         assert_eq!(at(run, index), Some(prefix.len()));
         assert_eq!(at(run, index + 1), Some(prefix.len() + 2));
         assert_eq!(at(runs.runs.len(), 0), None);
+        // Past a run's end (a position from a longer, older version of the text): rejected.
+        let len = runs.runs[run].character_lengths.len();
+        assert!(at(run, len).is_some(), "a run's end is in range");
+        assert_eq!(at(run, len + 1), None);
         // The excerpt's runs, placed, still map to the rope.
         let placed = runs.with_bounds(1., |_| None);
         assert_eq!(placed.base, runs.base);

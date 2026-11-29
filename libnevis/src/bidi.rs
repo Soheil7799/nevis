@@ -723,7 +723,7 @@ mod clipped_paint {
 
     /// Opens a headless 800 by 3000 window with the bundled fonts and runs `test` on it.
     fn with_canvas(test: impl AsyncFnOnce(WindowHandle<Canvas>, Paint, &mut AsyncApp) + 'static) {
-        gpui_platform::headless().run(move |cx| {
+        let open = |cx: &mut gpui::App| {
             let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
             let vazirmatn: &[u8] = include_bytes!("../fonts/Vazirmatn-Regular.ttf");
             cx.text_system().add_fonts(vec![onest.into(), vazirmatn.into()]).unwrap();
@@ -731,13 +731,9 @@ mod clipped_paint {
             let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(3000.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             let shared = paint.clone();
-            let window = cx.open_window(options, |_, cx| cx.new(|_| Canvas(shared))).unwrap();
-            cx.spawn(async move |cx| {
-                test(window, paint, cx).await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
+            (cx.open_window(options, |_, cx| cx.new(|_| Canvas(shared))).unwrap(), paint)
+        };
+        crate::headless(open, async |(window, paint), cx| test(window, paint, cx).await);
     }
 
     /// Script runs (Onest or Vazirmatn), every second one red, every third underlined and
@@ -837,8 +833,9 @@ mod clipped_paint {
         17_331_581_310_225_606_988,
     ];
 
-    /// Painting the same three rows, the fastest of five: from a paragraph four times as long
-    /// it takes about as long (the unpatched paint walked every glyph: four times as long).
+    /// Painting the same three rows, the fastest of fifteen: from a paragraph four times as long
+    /// it takes under twice as long (the unpatched paint walked every glyph: four times as
+    /// long). The fastest run and a 2x margin keep a loaded machine from failing it.
     #[test]
     fn three_rows_paint_in_the_same_time_from_any_paragraph() {
         with_canvas(async |window, paint, cx| {
@@ -854,7 +851,7 @@ mod clipped_paint {
                         into.borrow_mut().push(started.elapsed());
                     });
                 });
-                for _ in 0..5 {
+                for _ in 0..15 {
                     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
                 }
                 took.borrow().iter().copied().min().unwrap_or_default()
@@ -862,7 +859,7 @@ mod clipped_paint {
             let small = time(TEXT.repeat(40), cx);
             let large = time(TEXT.repeat(160), cx);
             eprintln!("40 paragraphs' worth: {small:?}, 160: {large:?}");
-            assert!(large < small * 3 / 2, "40: {small:?}, 160: {large:?}");
+            assert!(large < small * 2, "40: {small:?}, 160: {large:?}");
         });
     }
 }

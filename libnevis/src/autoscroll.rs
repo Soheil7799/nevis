@@ -174,62 +174,67 @@ mod tests {
         cx.background_executor().timer(TICK * ticks + Duration::from_millis(5)).await;
     }
 
+    /// Waits until `done` holds, up to 2 s (ticks come late on a loaded machine); whether it did.
+    async fn until(cx: &mut AsyncApp, done: impl Fn() -> bool) -> bool {
+        for _ in 0..400 {
+            if done() {
+                return true;
+            }
+            cx.background_executor().timer(Duration::from_millis(5)).await;
+        }
+        done()
+    }
+
     #[test]
     fn ticks_while_held_at_an_edge_and_stops_when_moved_away_or_told() {
         // The view the ticks scroll: 100 px tall from y = 100.
         let view = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(100.)));
-        let log: Rc<RefCell<Vec<(Pixels, Pixels)>>> = Rc::default();
-        let done = Rc::new(Cell::new(false));
-        let (seen, finished) = (log.clone(), done.clone());
-        gpui_platform::headless().run(move |cx| {
+        let open = move |cx: &mut gpui::App| {
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(view)), ..Default::default() };
-            let window = cx.open_window(options, |_, cx| cx.new(|_| Empty)).unwrap();
-            cx.spawn(async move |cx| {
-                let scroll = Rc::new(RefCell::new(Autoscroll::default()));
-                // A move to `y`; its ticks say stop once `stop_after` are logged.
-                let update = |y: f32, stop_after: usize, cx: &mut AsyncApp| {
-                    let (log, scroll) = (seen.clone(), scroll.clone());
-                    window
-                        .update(cx, |_, window, cx| {
-                            scroll.borrow_mut().update(point(px(10.), px(y)), view, window, cx, move |delta, at, _, _| {
-                                log.borrow_mut().push((delta.round(), at.y));
-                                log.borrow().len() < stop_after
-                            });
-                        })
-                        .unwrap();
-                };
-                // Past the bottom edge: ticks downward, at the pointer's latest point.
-                update(230., usize::MAX, cx);
-                assert!(scroll.borrow().is_running());
-                wait(cx, 2).await;
-                update(300., usize::MAX, cx);
-                wait(cx, 2).await;
-                // Back in the middle: stopped.
-                update(150., usize::MAX, cx);
-                assert!(!scroll.borrow().is_running());
-                let ticks = seen.borrow().len();
-                assert!(ticks >= 2, "{:?}", seen.borrow());
-                assert!(seen.borrow().iter().all(|(d, _)| *d > px(0.)));
-                assert_eq!(seen.borrow().last().copied(), Some((px(64.), px(300.))));
-                wait(cx, 3).await;
-                assert_eq!(seen.borrow().len(), ticks, "no tick after moving away");
-                // Above the top: upward, until a tick says nothing is left to scroll.
-                seen.borrow_mut().clear();
-                update(90., 2, cx);
-                wait(cx, 5).await;
-                assert_eq!(seen.borrow().len(), 2);
-                assert!(seen.borrow().iter().all(|(d, _)| *d < px(0.)));
-                assert!(!scroll.borrow().is_running());
-                // Started again, then stopped by the host.
-                update(90., usize::MAX, cx);
-                scroll.borrow_mut().stop();
-                wait(cx, 3).await;
-                assert_eq!(seen.borrow().len(), 2);
-                finished.set(true);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+            cx.open_window(options, |_, cx| cx.new(|_| Empty)).unwrap()
+        };
+        crate::headless(open, async move |window, cx| {
+            let seen: Rc<RefCell<Vec<(Pixels, Pixels)>>> = Rc::default();
+            let scroll = Rc::new(RefCell::new(Autoscroll::default()));
+            // A move to `y`; its ticks say stop once `stop_after` are logged.
+            let update = |y: f32, stop_after: usize, cx: &mut AsyncApp| {
+                let (log, scroll) = (seen.clone(), scroll.clone());
+                window
+                    .update(cx, |_, window, cx| {
+                        scroll.borrow_mut().update(point(px(10.), px(y)), view, window, cx, move |delta, at, _, _| {
+                            log.borrow_mut().push((delta.round(), at.y));
+                            log.borrow().len() < stop_after
+                        });
+                    })
+                    .unwrap();
+            };
+            // Past the bottom edge: ticks downward, at the pointer's latest point.
+            update(230., usize::MAX, cx);
+            assert!(scroll.borrow().is_running());
+            assert!(until(cx, || !seen.borrow().is_empty()).await, "no tick at the edge");
+            update(300., usize::MAX, cx);
+            assert!(until(cx, || seen.borrow().last().is_some_and(|(_, y)| *y == px(300.))).await, "no tick at the new point");
+            // Back in the middle: stopped.
+            update(150., usize::MAX, cx);
+            assert!(!scroll.borrow().is_running());
+            let ticks = seen.borrow().len();
+            assert!(ticks >= 2, "{:?}", seen.borrow());
+            assert!(seen.borrow().iter().all(|(d, _)| *d > px(0.)));
+            assert_eq!(seen.borrow().last().copied(), Some((px(64.), px(300.))));
+            wait(cx, 3).await;
+            assert_eq!(seen.borrow().len(), ticks, "no tick after moving away");
+            // Above the top: upward, until a tick says nothing is left to scroll.
+            seen.borrow_mut().clear();
+            update(90., 2, cx);
+            assert!(until(cx, || !scroll.borrow().is_running()).await, "still ticking after told to stop");
+            wait(cx, 3).await;
+            assert_eq!(seen.borrow().len(), 2);
+            assert!(seen.borrow().iter().all(|(d, _)| *d < px(0.)));
+            // Started again, then stopped by the host.
+            update(90., usize::MAX, cx);
+            scroll.borrow_mut().stop();
+            wait(cx, 3).await;
+            assert_eq!(seen.borrow().len(), 2);
         });
-        assert!(done.get(), "the test ran to its end");
     }
 }

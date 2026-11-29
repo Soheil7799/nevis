@@ -31,26 +31,23 @@ fn with_input(
     build: impl FnOnce(Input) -> Input + 'static,
     test: impl AsyncFnOnce(WindowHandle<Host>, &mut AsyncApp) + 'static,
 ) {
-    gpui_platform::headless().run(move |cx| {
+    let open = move |cx: &mut gpui::App| {
         crate::bind_default_keys(cx, "Editor").unwrap();
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(400.), px(400.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                let input = cx.new(|cx| build(Input::new(cx)));
-                let events: Rc<RefCell<Vec<InputEvent>>> = Rc::default();
-                let heard = events.clone();
-                cx.subscribe(&input, move |_, e: &InputEvent, _| heard.borrow_mut().push(e.clone())).detach();
-                input.update(cx, |i, cx| i.focus(window, cx));
-                cx.new(|_| Host { input, events })
-            })
-            .unwrap();
-        cx.spawn(async move |cx| {
-            draw(window, cx);
-            test(window, cx).await;
-            cx.update(|cx| cx.quit());
+        cx.open_window(options, |window, cx| {
+            let input = cx.new(|cx| build(Input::new(cx)));
+            let events: Rc<RefCell<Vec<InputEvent>>> = Rc::default();
+            let heard = events.clone();
+            cx.subscribe(&input, move |_, e: &InputEvent, _| heard.borrow_mut().push(e.clone())).detach();
+            input.update(cx, |i, cx| i.focus(window, cx));
+            cx.new(|_| Host { input, events })
         })
-        .detach();
+        .unwrap()
+    };
+    crate::headless(open, async |window, cx| {
+        draw(window, cx);
+        test(window, cx).await;
     });
 }
 
@@ -281,7 +278,9 @@ fn ctrl_period_asks_for_the_character_palette_and_types_nothing() {
             })
             .unwrap();
         let strokes = bound.map(|b| b.keystrokes().iter().map(|k| (k.key().to_owned(), *k.modifiers())).collect::<Vec<_>>());
-        assert_eq!(strokes, Some(vec![(".".to_owned(), Modifiers::control())]));
+        // Bound on macOS only, where a palette answers it.
+        let want = cfg!(target_os = "macos").then(|| vec![(".".to_owned(), Modifiers::control())]);
+        assert_eq!(strokes, want);
         // The headless platform has no palette: the action reaches it and nothing breaks.
         keys(window, "ctrl-.", cx);
         assert_eq!(read(window, cx, |i| i.text().to_owned()), "a");

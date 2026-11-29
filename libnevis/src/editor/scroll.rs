@@ -102,14 +102,16 @@ impl Heights {
 
     /// Every line's height and shaping is out of date (a restyle, new fonts, another width).
     pub(super) fn forget_all(&mut self) {
-        self.lines.iter_mut().for_each(|m| m.now = None);
+        for m in &mut self.lines {
+            m.now = None;
+        }
         self.shaped.clear();
     }
 
     /// Lines `range`'s heights and shapings are out of date (new code colours there).
     pub(super) fn forget(&mut self, range: Range<usize>) {
-        if let Some(lines) = self.lines.get_mut(range.clone()) {
-            lines.iter_mut().for_each(|m| m.now = None);
+        for m in self.lines.get_mut(range.clone()).unwrap_or_default() {
+            m.now = None;
         }
         self.shaped.retain(|(line, _)| !range.contains(line));
     }
@@ -167,16 +169,31 @@ impl Heights {
             }
         }
         self.per_row = if rows > 0. { (chars / rows).max(1.) } else { per_row_guess.max(1.) };
-        let (mut measured, mut estimate) = (px(0.), px(0.));
-        for m in &self.lines {
-            if let Some(h) = m.last {
-                measured += h;
-                estimate += self.rows(m.chars);
+        // One more pass: the measured heights, and the rows estimated for the measured lines
+        // (for `scale`) and the others, in all and above the anchor's line.
+        #[derive(Default, Clone, Copy)]
+        struct Sums {
+            measured: Pixels,
+            measured_rows: Pixels,
+            unmeasured_rows: Pixels,
+        }
+        let (mut above, mut all) = (Sums::default(), Sums::default());
+        for (ix, m) in self.lines.iter().enumerate() {
+            if ix == top_line {
+                above = all;
+            }
+            let rows = self.rows(m.chars);
+            match m.last {
+                Some(h) => (all.measured, all.measured_rows) = (all.measured + h, all.measured_rows + rows),
+                None => all.unmeasured_rows += rows,
             }
         }
-        self.scale = if estimate > px(0.) { measured / estimate } else { 1. };
-        let above: Pixels = self.lines[..top_line.min(self.lines.len())].iter().map(|m| self.estimated(m)).sum();
-        let total: Pixels = self.lines.iter().map(|m| self.estimated(m)).sum();
+        if top_line >= self.lines.len() {
+            above = all;
+        }
+        self.scale = if all.measured_rows > px(0.) { all.measured / all.measured_rows } else { 1. };
+        let height = |s: Sums| s.measured + s.unmeasured_rows * self.scale;
+        let (above, total) = (height(above), height(all));
         (above + top_offset, total)
     }
 
@@ -301,11 +318,6 @@ mod tests {
             worst = worst.max(((total - truth) / truth).abs());
         }
         assert!(worst < 0.03, "the note's height is off by {:.1}% at worst", worst * 100.);
-        // The average of the measured, as before: off by half from the first screen.
-        let first: Pixels = heights[..30].iter().copied().sum();
-        let by_average = first / 30. * lengths.len() as f32;
-        eprintln!("off by {:.1}% at worst; by the average, {:.1}% at first", worst * 100., ((by_average - truth) / truth).abs() * 100.);
-        assert!(((by_average - truth) / truth).abs() > 0.3);
     }
 
     #[test]

@@ -173,26 +173,23 @@ impl Render for Probe {
 }
 
 fn with_probe(test: impl AsyncFnOnce(WindowHandle<Probe>, &mut AsyncApp) + 'static) {
-    gpui_platform::headless().run(move |cx| {
+    let open = |cx: &mut gpui::App| {
         let bounds = bounds(0., 0., 600., 400.);
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
-                let layer = cx.new(|cx| {
-                    let mut layer = TooltipLayer::new(style, window, cx);
-                    layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
-                    layer
-                });
-                cx.new(|cx| Probe { layer, focus: cx.focus_handle(), show_a: true, built: Default::default() })
-            })
-            .unwrap();
-        cx.spawn(async move |cx| {
-            draw(window, cx);
-            test(window, cx).await;
-            cx.update(|cx| cx.quit());
+        cx.open_window(options, |window, cx| {
+            let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
+            let layer = cx.new(|cx| {
+                let mut layer = TooltipLayer::new(style, window, cx);
+                layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
+                layer
+            });
+            cx.new(|cx| Probe { layer, focus: cx.focus_handle(), show_a: true, built: Default::default() })
         })
-        .detach();
+        .unwrap()
+    };
+    crate::headless(open, async |window, cx| {
+        draw(window, cx);
+        test(window, cx).await;
     });
 }
 
@@ -387,30 +384,27 @@ impl Render for Outer {
 fn with_cached(test: impl AsyncFnOnce(WindowHandle<Outer>, &mut AsyncApp, &dyn Fn(&mut AsyncApp)) + 'static) -> Vec<Option<String>> {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = seen.clone();
-    gpui_platform::headless().run(move |cx| {
+    let open = |cx: &mut gpui::App| {
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(0., 0., 600., 400.))), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
-                let layer = cx.new(|cx| {
-                    let mut layer = TooltipLayer::new(style, window, cx);
-                    layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
-                    layer
-                });
-                let inner = cx.new(|cx| Inner { layer: layer.clone(), focus: cx.focus_handle() });
-                cx.new(|_| Outer { layer, inner, show: true })
-            })
-            .unwrap();
-        cx.spawn(async move |cx| {
-            outer_draw(window, cx);
-            let note = move |cx: &mut AsyncApp| {
-                let shown = window.read_with(cx, |outer, cx| outer.layer.read(cx).shown().map(|s| s.to_string())).unwrap();
-                log.borrow_mut().push(shown);
-            };
-            test(window, cx, &note).await;
-            cx.update(|cx| cx.quit());
+        cx.open_window(options, |window, cx| {
+            let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
+            let layer = cx.new(|cx| {
+                let mut layer = TooltipLayer::new(style, window, cx);
+                layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
+                layer
+            });
+            let inner = cx.new(|cx| Inner { layer: layer.clone(), focus: cx.focus_handle() });
+            cx.new(|_| Outer { layer, inner, show: true })
         })
-        .detach();
+        .unwrap()
+    };
+    crate::headless(open, async move |window, cx| {
+        outer_draw(window, cx);
+        let note = move |cx: &mut AsyncApp| {
+            let shown = window.read_with(cx, |outer, cx| outer.layer.read(cx).shown().map(|s| s.to_string())).unwrap();
+            log.borrow_mut().push(shown);
+        };
+        test(window, cx, &note).await;
     });
     seen.take()
 }

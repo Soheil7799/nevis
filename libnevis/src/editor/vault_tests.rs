@@ -39,19 +39,14 @@ impl Vault for Fake {
 
 /// Runs `test` on an editor of a new note in a headless window, then quits.
 fn with_editor(test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
-    gpui_platform::headless().run(move |cx| {
+    let open = |cx: &mut gpui::App| {
         let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(600.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| cx.new(|cx| Editor::new(PathBuf::new(), "", None, style, Options::default(), window, cx)))
-            .unwrap();
-        cx.spawn(async move |cx| {
-            test(window, cx).await;
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+        cx.open_window(options, |window, cx| cx.new(|cx| Editor::new(PathBuf::new(), "", None, style, Options::default(), window, cx)))
+            .unwrap()
+    };
+    crate::headless(open, test);
 }
 
 /// `text` typed in, the caret at its end; what completes there, once the vault has answered.

@@ -115,12 +115,15 @@ pub fn matches_in(text: &str, query: &str, options: Options, limit: usize, withi
         .then(|| {
             let syntax = regex_automata::util::syntax::Config::new().case_insensitive(!options.case).multi_line(true);
             let config = DFA::config().match_kind(MatchKind::All).unicode_word_boundary(true);
-            DFA::builder().configure(config).syntax(syntax).build(&pattern).ok()
+            let dfa = DFA::builder().configure(config).syntax(syntax).build(&pattern).ok()?;
+            // The longest any match can be (`foo|foobar`: 6 bytes), so the scan stops there.
+            let longest = regex_automata::util::syntax::parse_with(&pattern, &syntax).ok().and_then(|hir| hir.properties().maximum_len());
+            Some((dfa, longest))
         })
         .flatten()
-        .map(|dfa| {
+        .map(|(dfa, longest)| {
             let cache = dfa.create_cache();
-            (dfa, cache)
+            (dfa, cache, longest)
         });
     let after = |i: usize| i + text[i..].chars().next().map_or(1, char::len_utf8);
     let mut out = Vec::new();
@@ -134,7 +137,7 @@ pub fn matches_in(text: &str, query: &str, options: Options, limit: usize, withi
             Some(b) if !m.is_empty() && b[m.end()] => Some(m.range()),
             Some(b) => ends
                 .as_mut()
-                .and_then(|(dfa, cache)| last_bound_end(dfa, cache, text, m.range(), b))
+                .and_then(|(dfa, cache, longest)| last_bound_end(dfa, cache, text, m.range(), *longest, b))
                 .map(|end| m.start()..end),
         };
         if let Some(range) = whole.filter(|r| r.end <= within.end) {
@@ -149,17 +152,21 @@ pub fn matches_in(text: &str, query: &str, options: Options, limit: usize, withi
 }
 
 /// How far past the regular expression's own match a whole-word match running on into later
-/// words is looked for, in bytes: each start that fails scans at most this much more, so a
-/// whole-word search stays linear on a long line.
+/// words is looked for, in bytes, when its matches have no longest length (`fo+ end`): each
+/// start that fails scans at most this much more, so a whole-word search stays linear on a
+/// long line. A match running on further than that is not found. Most patterns have a longest
+/// length (`foo|foobar`, `\d{4}`) and scan only that far from the start.
 const LONGER_MATCH: usize = 1024;
 
 /// The last end on a word bound (`bounds`) of any match of `dfa` starting where `found` (the
-/// regular expression's own match) does, none empty, up to the first bound [`LONGER_MATCH`]
-/// bytes past `found`'s end (so the longest such match, which may run into later words); the
-/// last one reached when the lazy DFA gives up (a `\b` next to non-ASCII text).
-fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, found: Range<usize>, bounds: &[bool]) -> Option<usize> {
+/// regular expression's own match) does, none empty, up to the first bound past the longest a
+/// match can be (`longest` bytes from the start), or [`LONGER_MATCH`] bytes past `found`'s end
+/// when unbounded (so the longest such match, which may run into later words); the last one
+/// reached when the lazy DFA gives up (a `\b` next to non-ASCII text).
+fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, found: Range<usize>, longest: Option<usize>, bounds: &[bool]) -> Option<usize> {
     let start = found.start;
-    let reach = (found.end + LONGER_MATCH).min(text.len()).max(start + 1);
+    let reach = longest.map_or(found.end + LONGER_MATCH, |n| (start + n).min(found.end + LONGER_MATCH));
+    let reach = reach.min(text.len()).max(start + 1);
     let limit = (reach..=text.len()).find(|&i| bounds[i])?;
     // Look-around still sees the text past `limit`, as the range leaves the haystack whole.
     let input = Input::new(text).range(start..limit).anchored(Anchored::Yes);

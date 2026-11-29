@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn an_empty_end_adds_no_separator_but_an_empty_middle_is_a_line() {
-        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 != b.0 { "\n\n" } else { "\n" };
+        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 == b.0 { "\n" } else { "\n\n" };
         let segs = [((0, 0), "one"), ((1, 0), ""), ((2, 0), "three")];
         let at = |seg, byte| Pos { seg, byte };
         // Pressed past the end of "one", dragged into "three": "one" adds nothing, the empty
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn an_empty_message_keeps_its_place_through_an_empty_segment() {
-        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 != b.0 { "\n\n" } else { "\n" };
+        let sep = |a: &(usize, usize), b: &(usize, usize)| if a.0 == b.0 { "\n" } else { "\n\n" };
         let at = |seg, byte| Pos { seg, byte };
         let s = Selection { anchor: at((0, 0), 0), head: at((2, 0), 1) };
         // Message 1 has no segments: skipped.

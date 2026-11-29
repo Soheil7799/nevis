@@ -55,3 +55,36 @@ pub use keys::{bind_default_keys, init};
 pub use options::{MenuItem, Options};
 pub use theme::Style;
 pub use vault::Vault;
+
+/// Runs `test` in a headless GPUI app on what `open` made in it (a window, an entity), then
+/// quits. Fails when the app quit before `test` ran to its end, and aborts the test binary
+/// when it has not quit within 60 s (a missed quit would otherwise hang every test after it).
+#[cfg(test)]
+pub(crate) fn headless<T: 'static>(
+    open: impl FnOnce(&mut gpui::App) -> T + 'static,
+    test: impl AsyncFnOnce(T, &mut gpui::AsyncApp) + 'static,
+) {
+    use std::sync::mpsc;
+    let (alive, watched) = mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        // Disconnected once the app has quit (or the test panicked): nothing to do.
+        if watched.recv_timeout(std::time::Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("libnevis test: the headless app did not quit within 60 s");
+            std::process::abort();
+        }
+    });
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let to_end = ran.clone();
+    gpui_platform::headless().run(move |cx| {
+        let opened = open(cx);
+        cx.spawn(async move |cx| {
+            test(opened, cx).await;
+            to_end.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    drop(alive);
+    watchdog.join().ok();
+    assert!(ran.get(), "the headless app quit before the test ran to its end");
+}
