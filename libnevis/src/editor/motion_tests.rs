@@ -6,8 +6,8 @@
 use gpui::{Action, AsyncApp, EntityInputHandler, Focusable, WindowHandle};
 
 use super::complete::CompleteAccept;
-use super::pointer_tests::{draw, with_editor};
-use super::{Backspace, Down, Editor, End, Home, Undo, Up};
+use super::pointer_tests::{draw, with_editor, with_editor_at};
+use super::{Backspace, Down, Editor, End, Enter, Home, Redo, Undo, Up};
 
 /// The editor focused, then `setup` run on it.
 fn set(window: WindowHandle<Editor>, cx: &mut AsyncApp, setup: impl FnOnce(&mut Editor, &mut gpui::Context<Editor>)) {
@@ -104,6 +104,38 @@ fn a_bracket_pair_is_typed_stepped_over_and_undone_as_one_step() {
         set(window, cx, |e, _| e.options = e.options.clone().with_auto_close(false));
         typed(window, "(", cx);
         assert_eq!(text(window, cx), "f(");
+    });
+}
+
+#[test]
+fn a_pair_undone_and_redone_is_still_stepped_over() {
+    with_editor(String::new(), async move |window, cx| {
+        set(window, cx, |_, _| {});
+        typed(window, "(", cx);
+        press(window, Undo, cx);
+        assert_eq!(press(window, Redo, cx), 1, "redo puts the caret back in the pair");
+        typed(window, ")", cx);
+        assert_eq!(text(window, cx), "()", "the closer auto-close typed is stepped over");
+        // Undo puts back the pair tracked before a step: the x undone, ")" still steps over.
+        set(window, cx, |e, _| {
+            let end = e.rope.len_bytes();
+            e.apply(0..end, "", false);
+        });
+        typed(window, "(", cx);
+        typed(window, "x", cx);
+        press(window, Undo, cx);
+        typed(window, ")", cx);
+        assert_eq!(text(window, cx), "()");
+    });
+}
+
+#[test]
+fn enter_in_a_file_with_no_extension_does_not_split_brackets_before_its_language_is_known() {
+    // Laid out once, the lookup only started: nothing says it is code yet.
+    with_editor_at("/nonexistent/notes".into(), "f()".to_owned(), async move |window, cx| {
+        set(window, cx, |e, _| e.place(2, false));
+        press(window, Enter, cx);
+        assert_eq!(text(window, cx), "f(\n)");
     });
 }
 

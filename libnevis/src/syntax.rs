@@ -288,9 +288,16 @@ impl Highlights {
         self.stale_from = self.stale_from.min(first);
     }
 
-    /// A code file (its lines get tokens), not plain text.
+    /// A code file (its lines get tokens), not plain text; also while its language is being
+    /// looked up, so spell checking waits for the tokens.
     pub fn is_code(&self) -> bool {
         !matches!(self.language, Language::None)
+    }
+
+    /// A code file whose language is known: an untitled file or one with no extension is not
+    /// code for smart Enter until the lookup says so.
+    pub fn is_known_code(&self) -> bool {
+        matches!(self.language, Language::Some(_))
     }
 
     /// Line `ix`'s tokens, from its last parse (none if it was never parsed, or has no language).
@@ -500,6 +507,11 @@ impl Highlights {
 
     /// Never code: every file is plain text.
     pub fn is_code(&self) -> bool {
+        false
+    }
+
+    /// Never code.
+    pub fn is_known_code(&self) -> bool {
         false
     }
 

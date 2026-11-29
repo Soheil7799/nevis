@@ -114,6 +114,7 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("alt-c", "libnevis::ToggleCase", BAR),
     key("alt-w", "libnevis::ToggleWholeWords", BAR),
     key("alt-r", "libnevis::ToggleRegex", BAR),
+    key("alt-l", "libnevis::ToggleInSelection", BAR),
     key("tab", "libnevis::SwitchField", BAR),
     key("shift-tab", "libnevis::SwitchField", BAR),
     // Go to Line: Ctrl+I as gedit and GNOME Text Editor (Ctrl+G is Find Next).

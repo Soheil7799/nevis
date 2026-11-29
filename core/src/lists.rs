@@ -33,6 +33,74 @@ pub fn is_item(line: &str) -> bool {
     Start::read(line).is_some_and(|start| start.quote.is_empty() && start.item.is_some())
 }
 
+/// The ordered items whose numbers change once line `ix` of `lines` (a block of lines with no
+/// blank one) moved from an indent `was` columns wide to its own, as Tab and Shift+Tab move an
+/// item: it follows the item before it at its new level (or is 1 there, the first), the items
+/// after it there follow it, and those after it at the old level close the gap it left (as
+/// Obsidian and Typora renumber). Each as (line, its new text); none when `ix` is no
+/// numbered item.
+pub fn renumber(lines: &[&str], ix: usize, was: usize) -> Vec<(usize, String)> {
+    let Some((_, old_number, delimiter)) = lines.get(ix).and_then(|line| Numbered::read(line)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let before = siblings(lines, ix, width(lines[ix]), delimiter, true).next();
+    let first = before.and_then(|i| Numbered::read(lines[i])).map_or(1, |(_, n, _)| n + 1);
+    number(lines, std::iter::once(ix).chain(siblings(lines, ix, width(lines[ix]), delimiter, false)), first, &mut out);
+    if was != width(lines[ix]) {
+        // The items after it at its old level, which it no longer counts among.
+        let left = (ix + 1..lines.len()).find(|&i| width(lines[i]) <= was);
+        if let Some(next) = left.filter(|&i| width(lines[i]) == was && Numbered::read(lines[i]).is_some_and(|(_, _, d)| d == delimiter)) {
+            let before = siblings(lines, next, was, delimiter, true).next();
+            let first = before.and_then(|i| Numbered::read(lines[i])).map_or(old_number, |(_, n, _)| n + 1);
+            number(lines, std::iter::once(next).chain(siblings(lines, next, was, delimiter, false)), first, &mut out);
+        }
+    }
+    out.sort_by_key(|&(i, _)| i);
+    out
+}
+
+/// The items `run` numbered from `first` on, those that change pushed to `out`.
+fn number(lines: &[&str], run: impl Iterator<Item = usize>, first: u64, out: &mut Vec<(usize, String)>) {
+    for (k, i) in run.enumerate() {
+        let Some((digits, number, _)) = Numbered::read(lines[i]) else { break };
+        let wanted = first + k as u64;
+        if number != wanted {
+            let indent = lines[i].len() - lines[i].trim_start_matches([' ', '\t']).len();
+            out.push((i, format!("{}{wanted}{}", &lines[i][..indent], &lines[i][indent + digits..])));
+        }
+    }
+}
+
+/// The numbered items at indent `depth` with `delimiter` next to line `from` (up when `up`,
+/// nearest first), past deeper lines, up to a shallower line or another kind of item.
+fn siblings<'a>(lines: &'a [&str], from: usize, depth: usize, delimiter: char, up: bool) -> impl Iterator<Item = usize> + 'a {
+    let order: Box<dyn Iterator<Item = usize>> = if up { Box::new((0..from).rev()) } else { Box::new(from + 1..lines.len()) };
+    order
+        .filter(move |&i| width(lines[i]) <= depth)
+        .map_while(move |i| (width(lines[i]) == depth && Numbered::read(lines[i]).is_some_and(|(_, _, d)| d == delimiter)).then_some(i))
+}
+
+/// How wide a line's indent is, a tab to the next stop of 4.
+fn width(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .fold(0, |col, c| if c == '\t' { col + 4 - col % 4 } else { col + 1 })
+}
+
+/// A numbered item's marker: how many digits, the number, the delimiter ('.' or ')').
+struct Numbered;
+
+impl Numbered {
+    fn read(line: &str) -> Option<(usize, u64, char)> {
+        let start = Start::read(line)?;
+        let item = start.item.as_ref().filter(|_| start.quote.is_empty())?;
+        let delimiter = item.marker.chars().last().filter(|c| matches!(c, '.' | ')'))?;
+        let digits = item.marker.len() - 1;
+        Some((digits, item.marker[..digits].parse().ok()?, delimiter))
+    }
+}
+
 /// `indent` one level less: a tab or up to four spaces fewer.
 fn outdent(indent: &str) -> &str {
     match indent.strip_prefix('\t') {
@@ -127,6 +195,34 @@ mod tests {
         for other in ["-a", "> - quoted", "text", ""] {
             assert!(!is_item(other), "{other}");
         }
+    }
+
+    fn renumbered(lines: &[&str], ix: usize, was: usize) -> Vec<String> {
+        let mut out: Vec<String> = lines.iter().map(|&l| l.to_owned()).collect();
+        for (i, text) in renumber(lines, ix, was) {
+            out[i] = text;
+        }
+        out
+    }
+
+    #[test]
+    fn an_item_nested_or_taken_out_is_numbered_again() {
+        // Tab on "3. c": the first of a new level is 1, the next one at the top closes the gap.
+        assert_eq!(renumbered(&["1. a", "2. b", "    3. c", "4. d"], 2, 0), ["1. a", "2. b", "    1. c", "3. d"]);
+        // Nested under a level that has items: it follows them, and the ones after it follow it.
+        assert_eq!(
+            renumbered(&["1. a", "    1. x", "    2. b", "    2. y"], 2, 0),
+            ["1. a", "    1. x", "    2. b", "    3. y"]
+        );
+        // Shift+Tab: back among the top items, the rest of its old level from where it was.
+        assert_eq!(
+            renumbered(&["1. a", "1. b", "    2. c", "2. d"], 1, 4),
+            ["1. a", "2. b", "    1. c", "3. d"]
+        );
+        assert_eq!(renumbered(&["1. a", "\t1. b", "2. c"], 1, 0), ["1. a", "\t1. b", "2. c"]);
+        // Other kinds of item and bullets are left alone; Persian text after the marker kept.
+        assert_eq!(renumbered(&["1) a", "    5. ب", "2) c"], 1, 0), ["1) a", "    1. ب", "2) c"]);
+        assert!(renumber(&["- a", "    - b"], 1, 0).is_empty());
     }
 
     fn continues(before: &str) -> Option<Enter> {

@@ -369,6 +369,8 @@ pub struct Editor {
     reveal: bool,
     /// With `reveal`: the caret's row centred in the view (Go to Line).
     center: bool,
+    /// With `reveal`: rows kept around the caret's (a match found).
+    reveal_padded: bool,
     /// Page Up/Down: the screen point the caret goes to once the page has scrolled, and whether
     /// it selects, and whether it goes down.
     page_caret: Option<(Point<Pixels>, bool, bool)>,
@@ -393,6 +395,8 @@ pub struct Editor {
     /// A drag held near or past the top or bottom edge: the point it selects to, the scroll
     /// per tick, and the timer scrolling.
     autoscroll: Option<(Point<Pixels>, Pixels, Task<()>)>,
+    /// The point an autoscroll tick selects to once the layout has scrolled (as `page_caret`).
+    drag_after_layout: Option<Point<Pixels>>,
     /// The caret on screen as the IME was last told it (kept while scrolled away). `None`
     /// until focused.
     ime_caret: Option<Bounds<Pixels>>,
@@ -501,6 +505,7 @@ impl Editor {
             reveal: false,
             center: false,
             page_caret: None,
+            reveal_padded: false,
             view_height: px(0.),
             view_bottom: px(0.),
             heights: vec![None; lines],
@@ -514,6 +519,7 @@ impl Editor {
             text_left: px(0.),
             selecting: false,
             autoscroll: None,
+            drag_after_layout: None,
             ime_caret: None,
             caret: caret::CaretState::new(cx),
             drag: (1, 0..0),
@@ -718,7 +724,9 @@ impl Editor {
             self.rope.byte_to_char(range.end),
         );
         let start = self.rope.char_to_byte(from);
-        self.auto_closed.adjust(&(start..self.rope.char_to_byte(to)), text.len());
+        let edit = start..self.rope.char_to_byte(to);
+        self.auto_closed.adjust(&edit, text.len());
+        self.find.follow_edit(&edit, text.len());
         self.rope.remove(from..to);
         self.rope.insert(from, text);
         self.keep_layout_through(first, last, range.end - start, text);
@@ -763,7 +771,11 @@ impl Editor {
             _ => Intent::Atomic,
         };
         let recorded = self.history.record(range.start, old, text.to_owned(), self.selection(), intent);
+        let pairs = recorded.then(|| self.auto_closed.clone());
         self.replace(range, text);
+        if let Some(before) = pairs {
+            self.history.set_pairs(before, self.auto_closed.clone());
+        }
         recorded
     }
 
@@ -1327,14 +1339,22 @@ impl Editor {
             let lines = self.kept.lines(&shaped.view.text, &shaped.line, width, shaped.line_height);
             let row_top = lines.caret(shaped.view.to_view(caret - start)).y;
             let row_bottom = row_top + shaped.line_height;
+            // A match found is shown with rows around it (gpui-kit `ScrollPadding::SurroundingLines`,
+            // `cursor_surrounding_padding`: 3 rows, 1 in a view under 24 rows, at most half of it).
+            let pad = if std::mem::take(&mut self.reveal_padded) {
+                let row = shaped.line_height;
+                let rows = (view_height / row).floor();
+                let pad = if rows < 24. { row } else { row * 3. };
+                pad.min(row * rows / 2.)
+            } else {
+                px(0.)
+            };
             if std::mem::take(&mut self.center) {
                 self.top_line = caret_line;
                 self.top_offset = row_top + shaped.line_height / 2. - view_height / 2.;
-            } else if caret_line < self.top_line
-                || (caret_line == self.top_line && row_top < self.top_offset)
-            {
+            } else if caret_line < self.top_line {
                 self.top_line = caret_line;
-                self.top_offset = row_top;
+                self.top_offset = row_top - pad;
             } else {
                 // From the view's top down to the caret paragraph, or past the view's bottom.
                 let mut y = -self.top_offset;
@@ -1343,13 +1363,15 @@ impl Editor {
                     y += self.height(ix, width, window);
                     ix += 1;
                 }
-                if ix == caret_line && y + row_bottom <= view_height {
+                if ix == caret_line && y + row_top < pad {
+                    self.top_offset -= pad - y - row_top;
+                } else if ix == caret_line && y + row_bottom + pad <= view_height {
                     // In view already.
                 } else if ix == caret_line {
-                    self.top_offset += y + row_bottom - view_height;
+                    self.top_offset += y + row_bottom + pad - view_height;
                 } else {
                     self.top_line = caret_line;
-                    self.top_offset = row_bottom - view_height;
+                    self.top_offset = row_bottom + pad - view_height;
                 }
             }
             self.normalize(width, window);
@@ -1485,6 +1507,13 @@ impl Editor {
             self.place(to, select);
             self.reveal = false;
             cx.notify();
+        }
+        // A drag that scrolled: it selects in the text as it is now laid out, not a tick behind.
+        if let Some(at) = self.drag_after_layout.take()
+            && self.selecting
+        {
+            self.drag_to(at, cx);
+            self.reveal = false;
         }
         let caret = self.cursor();
 
@@ -2426,7 +2455,7 @@ impl Editor {
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         let lists = self.options.continue_lists();
-        let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, self.syntax.is_code(), lists);
+        let change = aids::enter(&self.rope, self.sel.clone(), self.cursor(), self.markdown, self.syntax.is_known_code(), lists);
         self.aid(change, window, cx);
     }
 
@@ -2482,6 +2511,7 @@ impl Editor {
         };
         self.replace(e.start..e.start + e.new.len(), &e.old);
         self.restore(&e.before);
+        self.auto_closed = e.pairs_before.unwrap_or_default();
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2495,6 +2525,7 @@ impl Editor {
         };
         self.replace(e.start..e.start + e.old.len(), &e.new);
         self.restore(&e.after);
+        self.auto_closed = e.pairs_after.unwrap_or_default();
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2623,6 +2654,7 @@ impl Editor {
     /// release went elsewhere), on focus leaving.
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = None;
+        self.drag_after_layout = None;
         if std::mem::take(&mut self.selecting) {
             self.own_primary(cx);
             // The markup of the lines now being edited shows.
@@ -2653,6 +2685,9 @@ impl Editor {
         }
         let at = point(e.position.x, e.position.y.min(bounds.bottom() - px(1.)).max(bounds.top()));
         self.drag_to(at, cx);
+        if self.drag_after_layout.is_some() {
+            self.drag_after_layout = Some(at);
+        }
         let Some(delta) = autoscroll::delta(e.position.y, bounds) else {
             self.autoscroll = None;
             return;
@@ -2668,11 +2703,13 @@ impl Editor {
                     let Some((at, delta, _)) = &editor.autoscroll else { return false };
                     let (at, delta) = (*at, *delta);
                     let step = editor.autoscroll_step(delta);
-                    // At the point held, in the text as the last frame laid it out.
-                    editor.drag_to(at, cx);
                     if step != px(0.) {
+                        // At the point held, in the text as the next layout scrolls it.
                         editor.pending_scroll += step;
+                        editor.drag_after_layout = Some(at);
                         cx.notify();
+                    } else if editor.drag_after_layout.is_none() {
+                        editor.drag_to(at, cx);
                     }
                     true
                 });
@@ -2992,8 +3029,14 @@ impl EntityInputHandler for Editor {
             && let Some(change) = aids::auto_close(&self.rope, range.clone(), text, self.markdown, &self.auto_closed)
         {
             let (range, text) = (change.range.clone(), change.text.clone());
+            let version = self.version;
             self.type_aid(change, window, cx);
-            return self.auto_closed.record(&range, &text);
+            self.auto_closed.record(&range, &text);
+            if self.version != version {
+                // Redo tracks the pair typed too.
+                self.history.set_pairs_after(self.auto_closed.clone());
+            }
+            return;
         }
         // A key typed (one character) may join the typing before it.
         let single = text.chars().count() == 1;

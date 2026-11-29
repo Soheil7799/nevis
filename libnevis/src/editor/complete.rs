@@ -209,9 +209,7 @@ impl Editor {
             Typed::Callout(_) => (offer.text, if next_is("]") { caret + 1 } else { caret }),
             Typed::Tag(_) => (offer.text, caret),
         };
-        self.history.seal();
         self.edit(start..end, &text, false, window, cx);
-        self.history.seal();
         self.complete.offers.clear();
     }
 

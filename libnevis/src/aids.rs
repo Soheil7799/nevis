@@ -246,7 +246,59 @@ fn rewrite_lines(
 /// with the caret in a list item nests it; else Shift+Tab takes one indent off the lines, and
 /// Tab indents the lines of a selection that holds whole lines or more than one, or puts
 /// spaces to the next tab stop.
+///
+/// A numbered item nested or taken out at the caret is numbered again, with the items around
+/// it (`lists::renumber`).
 pub fn tab(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back: bool) -> Option<Change> {
+    let caret = if reversed { sel.start } else { sel.end };
+    let ix = rope.byte_to_line(caret);
+    let item = markdown && sel.is_empty() && lists::is_item(&line_text(rope, ix)) && !in_code(rope, ix);
+    let change = tab_lines(rope, sel, reversed, markdown, back)?;
+    let (start, text) = line(rope, ix);
+    if item && change.range == (start..start + text.len()) {
+        return Some(renumbered(rope, change, ix));
+    }
+    Some(change)
+}
+
+/// `change`, which indented or outdented list item `ix`, with the numbered items it
+/// renumbers; the caret follows a number that grew or shrank.
+///
+/// shortcut: looks only within the lines around `ix` up to a blank one, so a loose list (blank
+/// lines between items) is renumbered up to its first blank line; scan further if missed.
+fn renumbered(rope: &Rope, change: Change, ix: usize) -> Change {
+    let was = columns(leading_space(&line_text(rope, ix)));
+    let blank = |i: usize| line_text(rope, i).trim().is_empty();
+    let (mut low, mut high) = (ix, ix);
+    while low > 0 && !blank(low - 1) {
+        low -= 1;
+    }
+    while high + 1 < rope.len_lines() && !blank(high + 1) {
+        high += 1;
+    }
+    let mut texts: Vec<String> = (low..=high).map(|i| line_text(rope, i)).collect();
+    texts[ix - low].clone_from(&change.text);
+    let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let changed = lists::renumber(&lines, ix - low, was);
+    // Every line renumbered is `ix` or after it.
+    let Some(last) = changed.last().map(|&(i, _)| low + i) else {
+        return change;
+    };
+    for (i, text) in changed {
+        texts[i] = text;
+    }
+    let start = rope.line_to_byte(ix);
+    let marker_end = start + leading_space(&change.text).len() + change.text.trim_start_matches([' ', '\t']).bytes().take_while(u8::is_ascii_digit).count();
+    let now = &texts[ix - low];
+    let delta = now.len() as isize - change.text.len() as isize;
+    let follow = |p: usize| if p >= marker_end { p.saturating_add_signed(delta) } else { p.min(start + now.len()) };
+    let range = start..rope.line_to_byte(last) + line_text(rope, last).len();
+    let sel = follow(change.sel.start)..follow(change.sel.end);
+    Change { range, text: texts[ix - low..=last - low].join("\n"), sel, reversed: change.reversed }
+}
+
+/// `tab` without the renumbering.
+fn tab_lines(rope: &Rope, sel: Range<usize>, reversed: bool, markdown: bool, back: bool) -> Option<Change> {
     let caret = if reversed { sel.start } else { sel.end };
     if markdown && !in_code(rope, rope.byte_to_line(caret)) {
         let how = if back { tables::Edit::Previous } else { tables::Edit::Next };
@@ -396,7 +448,7 @@ fn escaped(rope: &Rope, at: usize) -> bool {
 // Version 2.0.
 /// The pairs auto-close typed (opener and closer, bytes), followed through edits: only their
 /// closers are stepped over by a closer typed, so one typed by hand stays typed.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AutoClosed {
     pairs: Vec<(Range<usize>, Range<usize>)>,
 }
@@ -667,7 +719,11 @@ mod tests {
             after(&rope, tab(&rope, sel, false, markdown, false).unwrap())
         };
         assert_eq!(nest("- a\n- b^", true), "- a\n    - b^");
-        assert_eq!(nest("1. one\n2. ^", true), "1. one\n    2. ^");
+        // A numbered item is numbered again where it went, and the ones after it close the gap.
+        assert_eq!(nest("1. one\n2. ^", true), "1. one\n    1. ^");
+        assert_eq!(nest("1. a\n2. b^\n3. c", true), "1. a\n    1. b^\n2. c");
+        let ten = (1..=11).map(|n| format!("{n}. x")).collect::<Vec<_>>().join("\n").replace("10. x", "10. x^");
+        assert!(nest(&ten, true).ends_with("9. x\n    1. x^\n10. x"), "the caret follows a shorter number");
         assert_eq!(nest("  - [ ] t^ask", true), "      - [ ] t^ask");
         // Not in a code file, a code block or a quote, and not for plain text: spaces.
         assert_eq!(nest("- b^", false), "- b ^");
@@ -676,6 +732,13 @@ mod tests {
         assert_eq!(nest("text^", true), "text    ^");
         // A tab-indented item nests by a tab.
         assert_eq!(nest("- a\n\t- b^", true), "- a\n\t\t- b^");
+    }
+
+    #[test]
+    fn shift_tab_on_a_numbered_item_numbers_it_again() {
+        let (rope, sel) = at("1. a\n    1. b^\n    2. c\n2. d");
+        let change = tab(&rope, sel, false, true, true).unwrap();
+        assert_eq!(after(&rope, change), "1. a\n2. b^\n    1. c\n3. d");
     }
 
     #[test]
