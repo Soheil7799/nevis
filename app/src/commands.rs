@@ -126,6 +126,7 @@ const NAMES: &[(&str, &str, Section)] = &[
     ("libnevis::ToggleCase", "Match case", FindBar),
     ("libnevis::ToggleWholeWords", "Whole words", FindBar),
     ("libnevis::ToggleRegex", "Regular expression", FindBar),
+    ("libnevis::ToggleInSelection", "In selection", FindBar),
     ("libnevis::SwitchField", "Find field ⇄ replace field", FindBar),
     ("libnevis::CloseFind", "Close the find bar", FindBar),
     ("commands::ShowHelp", "This cheat sheet", Help),

@@ -15,12 +15,17 @@ use crate::{Options, Style};
 
 /// Opens `text` in an 800×600 headless window, drawn once, and runs `test` on it.
 pub(super) fn with_editor(text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
+    with_editor_at(PathBuf::new(), text, test);
+}
+
+/// `with_editor` for the file at `path` (not read: it shows `text`).
+pub(super) fn with_editor_at(path: PathBuf, text: String, test: impl AsyncFnOnce(WindowHandle<Editor>, &mut AsyncApp) + 'static) {
     gpui_platform::headless().run(move |cx| {
         let style = Style::from_colors(gpui::white(), gpui::black(), gpui::blue());
         let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(600.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let window = cx
-            .open_window(options, |window, cx| cx.new(|cx| Editor::new(PathBuf::new(), &text, None, style, Options::default(), window, cx)))
+            .open_window(options, |window, cx| cx.new(|cx| Editor::new(path, &text, None, style, Options::default(), window, cx)))
             .unwrap();
         cx.spawn(async move |cx| {
             draw(window, cx);
@@ -123,6 +128,32 @@ fn a_drag_out_of_the_editor_scrolls_to_the_ends_and_no_further() {
         drag(window, point(px(400.), px(700.)), cx);
         hold(window, 10, cx).await;
         assert_eq!(scroll(cx), (0, 0.), "a move after the release scrolls nothing");
+    });
+}
+
+#[test]
+fn an_autoscrolling_drag_selects_in_the_text_as_it_is_drawn() {
+    with_editor((0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"), async move |window, cx| {
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(400.), px(100.)),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        send(window, PlatformInput::MouseDown(down), cx);
+        drag(window, point(px(400.), px(700.)), cx);
+        for frame in 0..20 {
+            hold(window, 1, cx).await;
+            window
+                .read_with(cx, |e, _| {
+                    // The point held: the view's last pixel row, at the pointer's x.
+                    let held = point(px(400.), e.view_bottom - px(1.));
+                    assert_eq!(Some(e.sel.end), e.index_at(held), "frame {frame}: the selection ends under the pointer");
+                })
+                .unwrap();
+        }
+        assert!(window.read_with(cx, |e, _| e.top_line).unwrap() > 0, "it scrolled");
     });
 }
 

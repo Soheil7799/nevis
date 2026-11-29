@@ -76,9 +76,7 @@ impl Editor {
         let (_, line_end) = self.line_bounds(end);
         let before = if start == line_start { "" } else { "\n" };
         let after = if end == line_end { "" } else { "\n" };
-        self.history.seal();
         self.change(start..end, &format!("{before}{}{after}", links.join("\n")), false, window, cx);
-        self.history.seal();
     }
 
     /// Ctrl+V of an image with no text in a Markdown note: saved and linked. Whether it was one.
@@ -187,9 +185,7 @@ impl Editor {
             return;
         }
         let sel = self.sel.clone();
-        self.history.seal();
         self.change(start..old_end, &new[start..new_end], false, window, cx);
-        self.history.seal();
         let shift = |at: usize| {
             if at <= start {
                 at

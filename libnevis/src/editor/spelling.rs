@@ -548,9 +548,7 @@ impl Editor {
                 let Some((range, word)) = menu.word else { return };
                 // Only if the word is still there as it was.
                 if range.end <= self.rope.len_bytes() && self.rope.byte_slice(range.clone()) == word.as_str() {
-                    self.history.seal();
                     self.edit(range, &with, false, window, cx);
-                    self.history.seal();
                 }
             }
             Item::Add | Item::Ignore => {

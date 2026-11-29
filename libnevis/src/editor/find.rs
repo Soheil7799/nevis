@@ -8,9 +8,9 @@
 //! The search runs off the UI thread on a copy of the rope (O(1) to clone) and is run again
 //! after every change to the text or the query. Replace and Replace All check against the text
 //! as it is now, on the UI thread, so they never act on stale matches; Replace All is one undo
-//! step.
-//! shortcut: the replacement is literal (no `$1` / `\1` group references with regular
-//! expressions); add `regex::Captures::expand` if they're missed.
+//! step. With regular expressions the replacement takes the match's groups: `$1`, `${name}`
+//! (`$$` is a `$`), as `regex::Captures::expand`. In selection (Alt+L) limits the search to the
+//! selection made when it was turned on, followed through edits.
 
 use std::ops::Range;
 
@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext, Context, Entity, Focusable, MouseButton, SharedString,
     Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use regex::RegexBuilder;
+use regex::{Regex, RegexBuilder};
 use regex_automata::hybrid::dfa::{Cache, DFA, OverlappingState};
 use regex_automata::{Anchored, Input, MatchKind};
 use unicode_segmentation::UnicodeSegmentation;
@@ -51,6 +51,8 @@ actions!(
         ToggleWholeWords,
         /// Turns regular expressions on or off.
         ToggleRegex,
+        /// Limits the search to the selection, or to the whole note again.
+        ToggleInSelection,
         /// Between the find field and the replace field.
         SwitchField,
     ]
@@ -61,6 +63,8 @@ pub struct Options {
     pub case: bool,
     pub word: bool,
     pub regex: bool,
+    /// Only in the selection made when it was turned on.
+    pub in_selection: bool,
 }
 
 /// More matches than this are counted as "N+" and not all highlighted (Replace All still
@@ -69,19 +73,31 @@ const SHOWN_MATCHES: usize = 100_000;
 
 /// Every match of `query` in `text` (byte ranges, in order, none empty), at most `limit`; an
 /// invalid regular expression is an error to show.
+#[cfg(test)]
 pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Result<Vec<Range<usize>>, String> {
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pattern = if options.regex { query.to_owned() } else { regex::escape(query) };
-    let re = RegexBuilder::new(&pattern)
+    matches_in(text, query, options, limit, 0..text.len())
+}
+
+/// `pattern` compiled with `options`' case; an error to show.
+fn compile(pattern: &str, options: Options) -> Result<Regex, String> {
+    RegexBuilder::new(pattern)
         .case_insensitive(!options.case)
         .multi_line(true)
         .build()
         .map_err(|err| match err {
             regex::Error::Syntax(text) => text.lines().last().unwrap_or("not a regular expression").to_owned(),
             other => other.to_string(),
-        })?;
+        })
+}
+
+/// `matches`, only those inside `within` (a selection); the text around it still counts for
+/// `^`, `\b` and whole words.
+pub fn matches_in(text: &str, query: &str, options: Options, limit: usize, within: Range<usize>) -> Result<Vec<Range<usize>>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pattern = if options.regex { query.to_owned() } else { regex::escape(query) };
+    let re = compile(&pattern, options)?;
     // Whole words end on Unicode word bounds (UAX #29, as double-click and Ctrl+arrows), so a
     // Persian word with a zero-width non-joiner is one word and "don" is not found in "don't".
     let bounds = options.word.then(|| {
@@ -108,9 +124,10 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
         });
     let after = |i: usize| i + text[i..].chars().next().map_or(1, char::len_utf8);
     let mut out = Vec::new();
-    let mut from = 0;
+    let within = within.start.min(text.len())..within.end.min(text.len());
+    let mut from = within.start;
     while out.len() < limit && from <= text.len() {
-        let Some(m) = re.find_at(text, from) else { break };
+        let Some(m) = re.find_at(text, from).filter(|m| m.start() < within.end) else { break };
         let whole = match &bounds {
             None => (!m.is_empty()).then(|| m.range()),
             Some(b) if !b[m.start()] => None,
@@ -120,26 +137,30 @@ pub fn matches(text: &str, query: &str, options: Options, limit: usize) -> Resul
                 .and_then(|(dfa, cache)| last_bound_end(dfa, cache, text, m.range(), b))
                 .map(|end| m.start()..end),
         };
-        if let Some(range) = whole {
+        if let Some(range) = whole.filter(|r| r.end <= within.end) {
             from = range.end;
             out.push(range);
         } else {
-            // Not a whole word (or empty): look again one character on.
+            // Not a whole word (or empty, or past the selection): look again one character on.
             from = after(m.start());
         }
     }
     Ok(out)
 }
 
+/// How far past the regular expression's own match a whole-word match running on into later
+/// words is looked for, in bytes: each start that fails scans at most this much more, so a
+/// whole-word search stays linear on a long line.
+const LONGER_MATCH: usize = 1024;
+
 /// The last end on a word bound (`bounds`) of any match of `dfa` starting where `found` (the
-/// regular expression's own match) does, none empty, up to the first bound past `found`'s end;
-/// the last one reached when the lazy DFA gives up (a `\b` next to non-ASCII text).
-///
-/// shortcut: a longer match running on past that bound into later words is not looked for, so
-/// a whole-word search stays linear on a long line; scan further if that is ever missed.
+/// regular expression's own match) does, none empty, up to the first bound [`LONGER_MATCH`]
+/// bytes past `found`'s end (so the longest such match, which may run into later words); the
+/// last one reached when the lazy DFA gives up (a `\b` next to non-ASCII text).
 fn last_bound_end(dfa: &DFA, cache: &mut Cache, text: &str, found: Range<usize>, bounds: &[bool]) -> Option<usize> {
     let start = found.start;
-    let limit = (found.end.max(start + 1)..=text.len()).find(|&i| bounds[i])?;
+    let reach = (found.end + LONGER_MATCH).min(text.len()).max(start + 1);
+    let limit = (reach..=text.len()).find(|&i| bounds[i])?;
     // Look-around still sees the text past `limit`, as the range leaves the haystack whole.
     let input = Input::new(text).range(start..limit).anchored(Anchored::Yes);
     let mut state = OverlappingState::start();
@@ -186,22 +207,71 @@ pub fn bar_after(open: bool, replacing: bool, replace: bool) -> (bool, bool) {
     if open && replace { (!replacing, !replacing) } else { (replace, false) }
 }
 
+/// What replaces a match: the replacement as written, or with regular expressions, with the
+/// match's groups (`$1`, `${name}`) filled in.
+pub struct Replacer {
+    with: String,
+    /// The regular expression, and the same held to a whole match (`\A(?:…)\z`), for the groups
+    /// of a whole-word match that ends past the regular expression's own.
+    regex: Option<(Regex, Regex)>,
+}
+
+impl Replacer {
+    /// `with` for matches of `query` with `options`.
+    pub fn new(query: &str, options: Options, with: &str) -> Self {
+        let regex = options
+            .regex
+            .then(|| Some((compile(query, options).ok()?, compile(&format!(r"\A(?:{query})\z"), options).ok()?)))
+            .flatten();
+        Replacer { with: with.to_owned(), regex }
+    }
+
+    /// What replaces `range`, a match in `text`.
+    pub fn replacement(&self, text: &str, range: Range<usize>) -> String {
+        let Some((re, whole)) = &self.regex else {
+            return self.with.clone();
+        };
+        let mut out = String::new();
+        let caps = re
+            .captures_at(text, range.start)
+            .filter(|c| c.get(0).is_some_and(|m| m.range() == range))
+            .or_else(|| whole.captures(&text[range]));
+        if let Some(caps) = caps {
+            caps.expand(&self.with, &mut out);
+        }
+        out
+    }
+}
+
 /// Replace All as one edit: the range from the first match's start to the last one's end, and
 /// what it becomes.
-pub fn replace_all(text: &str, matches: &[Range<usize>], with: &str) -> Option<(Range<usize>, String)> {
+pub fn replace_all(text: &str, matches: &[Range<usize>], with: &Replacer) -> Option<(Range<usize>, String)> {
     let span = matches.first()?.start..matches.last()?.end;
     let mut out = String::with_capacity(span.len());
     let mut at = span.start;
     for m in matches {
         out.push_str(&text[at..m.start]);
-        out.push_str(with);
+        out.push_str(&with.replacement(text, m.clone()));
         at = m.end;
     }
     Some((span, out))
 }
 
-/// What a search was run for: the text's version, the query and the options.
-type Key = (u64, String, Options);
+/// `scope` once `edit` became `new_len` bytes: text put at its start or replaced in it is in
+/// it, text put at its end is not.
+fn followed(scope: Range<usize>, edit: &Range<usize>, new_len: usize) -> Range<usize> {
+    let delta = new_len as isize - edit.len() as isize;
+    let follow = |p: usize| match p {
+        p if p <= edit.start => p,
+        p if p >= edit.end => p.saturating_add_signed(delta),
+        _ => edit.start + new_len,
+    };
+    follow(scope.start)..follow(scope.end)
+}
+
+/// What a search was run for: the text's version, the query, the options and the selection
+/// searched in.
+type Key = (u64, String, Options, Option<Range<usize>>);
 
 pub struct FindState {
     pub open: bool,
@@ -222,6 +292,8 @@ pub struct FindState {
     select_from: Option<usize>,
     /// The window's tooltips, for the buttons (`Editor::set_tooltips`).
     tooltips: Option<Entity<TooltipLayer>>,
+    /// The selection In selection searches, followed through edits.
+    scope: Option<Range<usize>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -251,7 +323,15 @@ impl FindState {
             task: None,
             select_from: None,
             tooltips: None,
+            scope: None,
             _subscriptions: vec![typed],
+        }
+    }
+
+    /// `edit` became `new_len` bytes: the selection searched in follows it.
+    pub(super) fn follow_edit(&mut self, edit: &Range<usize>, new_len: usize) {
+        if let Some(scope) = self.scope.take() {
+            self.scope = Some(followed(scope, edit, new_len));
         }
     }
 
@@ -281,7 +361,8 @@ impl Editor {
     }
 
     fn find_key(&self, cx: &App) -> Key {
-        (self.version, self.find.query.read(cx).text().to_owned(), self.find.options)
+        let scope = self.find.scope.clone().filter(|_| self.find.options.in_selection);
+        (self.version, self.find.query.read(cx).text().to_owned(), self.find.options, scope)
     }
 
     /// Starts a search for the current query unless one for it is done or under way.
@@ -293,10 +374,10 @@ impl Editor {
             return;
         }
         let rope = self.rope.clone();
-        let (_, query, options) = key.clone();
+        let (_, query, options, scope) = key.clone();
         let task = cx.spawn(async move |editor, cx| {
             let found = cx
-                .background_spawn(async move { matches(&rope.to_string(), &query, options, SHOWN_MATCHES + 1) })
+                .background_spawn(async move { search_text(&rope.to_string(), &query, options, scope, SHOWN_MATCHES + 1) })
                 .await;
             // Gone with the editor: nothing to show.
             editor.update(cx, |editor, cx| editor.searched(found, cx)).ok();
@@ -332,7 +413,7 @@ impl Editor {
         if self.find.task.is_none() && self.find.found.as_ref() == Some(&key) {
             return;
         }
-        let found = matches(&self.rope.to_string(), &key.1, key.2, SHOWN_MATCHES + 1);
+        let found = search_text(&self.rope.to_string(), &key.1, key.2, key.3.clone(), SHOWN_MATCHES + 1);
         self.find.task = Some((key, Task::ready(())));
         self.searched(found, cx);
     }
@@ -343,16 +424,23 @@ impl Editor {
         if !self.find.capped {
             return self.find.matches.clone();
         }
-        let (_, query, options) = self.find_key(cx);
-        matches(&self.rope.to_string(), &query, options, usize::MAX).unwrap_or_default()
+        let (_, query, options, scope) = self.find_key(cx);
+        search_text(&self.rope.to_string(), &query, options, scope, usize::MAX).unwrap_or_default()
     }
 
+    /// Selects match `ix`, shown with rows around it.
     fn select_match(&mut self, ix: usize) {
         if let Some(m) = self.find.matches.get(ix) {
             self.sel = m.clone();
             self.reversed = false;
             self.moved();
+            self.reveal_padded = true;
         }
+    }
+
+    /// The replacer for the query, options and replacement as they are.
+    fn replacer(&self, cx: &App) -> Replacer {
+        Replacer::new(self.find.query.read(cx).text(), self.find.options, self.find.with.read(cx).text())
     }
 
     /// Re-runs the search after the text changed (called on render; cheap when nothing did).
@@ -387,6 +475,8 @@ impl Editor {
 
     fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = false;
+        self.find.options.in_selection = false;
+        self.find.scope = None;
         self.find.task = None;
         self.find.select_from = None;
         window.focus(&self.focus, cx);
@@ -412,28 +502,28 @@ impl Editor {
 
     fn replace_one(&mut self, _: &ReplaceOne, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_matches(cx);
+        let mut recorded = false;
         if found.binary_search_by(|m| m.start.cmp(&self.sel.start)).is_ok_and(|ix| found[ix] == self.sel) {
-            let with = self.find.with.read(cx).text().to_owned();
-            self.history.seal();
-            self.edit(self.sel.clone(), &with, false, window, cx);
-            self.history.seal();
+            let with = self.replacer(cx).replacement(&self.rope.to_string(), self.sel.clone());
+            recorded = self.edit(self.sel.clone(), &with, false, window, cx);
         }
-        // Then on to the next match, from the caret, once the text is searched again.
+        // Then on to the next match, from the caret, the text searched again here.
         self.find.select_from = Some(self.sel.end);
-        self.search(cx);
+        self.settle(cx);
+        if recorded {
+            // Redo comes back to it, as Replace left it.
+            self.history.set_after(self.selection());
+        }
         cx.notify();
     }
 
     fn replace_everywhere(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_matches(cx);
-        let with = self.find.with.read(cx).text().to_owned();
         let text = self.rope.to_string();
-        let Some((range, new)) = replace_all(&text, &found, &with) else {
+        let Some((range, new)) = replace_all(&text, &found, &self.replacer(cx)) else {
             return window.play_system_bell();
         };
-        self.history.seal();
         self.edit(range, &new, false, window, cx);
-        self.history.seal();
         self.search(cx);
     }
 
@@ -443,6 +533,18 @@ impl Editor {
         self.find.select_from = Some(anchor(self.sel.start, self.view_range()));
         self.search(cx);
         cx.notify();
+    }
+
+    /// In selection on, for the selection as it is now (a bell when nothing is selected), or off.
+    fn toggle_in_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.options.in_selection {
+            self.find.scope = None;
+        } else if self.sel.is_empty() {
+            return window.play_system_bell();
+        } else {
+            self.find.scope = Some(self.sel.clone());
+        }
+        self.toggle(|o| &mut o.in_selection, cx);
     }
 
     fn switch_field(&mut self, _: &SwitchField, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,9 +601,14 @@ impl Editor {
         // The keys bound where the field would get them, as hard-coded until a frame has drawn.
         let (query, with) = (self.find.query.focus_handle(cx), self.find.with.focus_handle(cx));
         let keymap = cx.key_bindings();
+        let bar_context = if in_replacement { "FindBar Replacement" } else { "FindBar" };
+        let contexts: Vec<gpui::KeyContext> = [self.options().key_context(), bar_context]
+            .into_iter()
+            .filter_map(|c| gpui::KeyContext::parse(c).ok())
+            .collect();
         let shortcut = |action: &dyn gpui::Action, field: &gpui::FocusHandle, fallback: &str| {
             let mut bound = window.bindings_for_action_in(action, field);
-            bound.extend(handed_on(&keymap.borrow(), action, &bound));
+            bound.extend(handed_on(&keymap.borrow(), action, &bound, &contexts));
             let keys = |text: fn(&[gpui::KeyBinding], &str) -> SharedString| text(&bound, fallback);
             Some((keys(crate::keys::shortcut_text), keys(crate::keys::shortcut_aria)))
         };
@@ -548,6 +655,7 @@ impl Editor {
             .child(toggle("find-case", "Aa", "Match case", shortcut(&ToggleCase, &query, "Alt+C"), o.case).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.case, cx))))
             .child(toggle("find-word", "ab", "Whole words", shortcut(&ToggleWholeWords, &query, "Alt+W"), o.word).underline().on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.word, cx))))
             .child(toggle("find-regex", ".*", "Regular expression", shortcut(&ToggleRegex, &query, "Alt+R"), o.regex).on_click(cx.listener(|e, _, _, cx| e.toggle(|o| &mut o.regex, cx))))
+            .child(toggle("find-in-selection", "Sel", "In selection", shortcut(&ToggleInSelection, &query, "Alt+L"), o.in_selection).on_click(cx.listener(|e, _, w, cx| e.toggle_in_selection(w, cx))))
             .child(button("find-close", "✕", "Close", shortcut(&CloseFind, &query, "Escape")).on_click(cx.listener(|e, _, w, cx| e.close_find(&CloseFind, w, cx))));
         let replace_row = self.find.replacing.then(|| {
             row()
@@ -560,7 +668,7 @@ impl Editor {
             .id("find-bar")
             .role(gpui::Role::Search)
             .aria_label("Find in the note")
-            .key_context(if in_replacement { "FindBar Replacement" } else { "FindBar" })
+            .key_context(bar_context)
             .flex()
             .flex_col()
             .gap_1()
@@ -582,25 +690,33 @@ impl Editor {
             .on_action(cx.listener(|e, _: &ToggleCase, _, cx| e.toggle(|o| &mut o.case, cx)))
             .on_action(cx.listener(|e, _: &ToggleWholeWords, _, cx| e.toggle(|o| &mut o.word, cx)))
             .on_action(cx.listener(|e, _: &ToggleRegex, _, cx| e.toggle(|o| &mut o.regex, cx)))
+            .on_action(cx.listener(|e, _: &ToggleInSelection, w, cx| e.toggle_in_selection(w, cx)))
             .child(find_row)
             .children(replace_row)
     }
 }
 
-/// The keymap's Enter and Shift+Enter for `action` not in `bound`: a one-line `Input` binds
-/// them itself, which hides the bar's from `bindings_for_action_in`, but hands them on.
-// shortcut: takes the binding in any context, not only the bar's; check the predicate against
-// the bar's context stack if a host ever binds Enter to these actions elsewhere.
-fn handed_on(keymap: &gpui::Keymap, action: &dyn gpui::Action, bound: &[gpui::KeyBinding]) -> Vec<gpui::KeyBinding> {
+/// The search `matches_in` runs: in `scope` when there is one, else in the whole text.
+fn search_text(text: &str, query: &str, options: Options, scope: Option<Range<usize>>, limit: usize) -> Result<Vec<Range<usize>>, String> {
+    matches_in(text, query, options, limit, scope.unwrap_or(0..text.len()))
+}
+
+/// The keymap's Enter and Shift+Enter for `action` not in `bound` that work in the bar
+/// (`contexts`, the editor's and the bar's): a one-line `Input` binds them itself, which hides
+/// the bar's from `bindings_for_action_in`, but hands them on.
+fn handed_on(keymap: &gpui::Keymap, action: &dyn gpui::Action, bound: &[gpui::KeyBinding], contexts: &[gpui::KeyContext]) -> Vec<gpui::KeyBinding> {
     let enter = |binding: &&gpui::KeyBinding| match binding.keystrokes() {
         [stroke] => stroke.key() == "enter" && (!stroke.modifiers().modified() || *stroke.modifiers() == gpui::Modifiers::shift()),
         _ => false,
     };
     let fresh = |binding: &&gpui::KeyBinding| !bound.iter().any(|b| b.keystrokes() == binding.keystrokes());
-    keymap.bindings_for_action(action).filter(enter).filter(fresh).cloned().collect()
+    let here = |binding: &&gpui::KeyBinding| binding.predicate().is_none_or(|p| p.eval(contexts));
+    keymap.bindings_for_action(action).filter(enter).filter(fresh).filter(here).cloned().collect()
 }
 
 #[cfg(test)]
+// A list of one match is a list of byte ranges, not a range to collect.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use crate::history::{History, Intent, Selection};
@@ -656,9 +772,12 @@ mod tests {
         // The lazy DFA gives up at the Persian letter after "foo b": the bound end it reached
         // ("foo") is kept.
         assert_eq!(found("foo bس", r"foo b|foo\b", re), ["foo"]);
-        // An end is looked for only up to the first bound past the regex's own match ("fo"),
-        // so "foo bar" is not scanned on to.
-        assert_eq!(found("foo bar", "fo|foo|foo bar", re), ["foo"]);
+        // The longest whole-word match from that start, running on into later words.
+        assert_eq!(found("foo bar", "fo|foo|foo bar", re), ["foo bar"]);
+        assert_eq!(found("foo bar baz qux", "f|foo bar baz", re), ["foo bar baz"]);
+        // Not further than `LONGER_MATCH` bytes past the regex's own match.
+        let far = format!("fo{} end", "o".repeat(LONGER_MATCH + 10));
+        assert!(found(&far, "f|fo+ end", re).is_empty());
         assert_eq!(found("FooBar", "foo|foobar", re), ["FooBar"]);
         assert_eq!(found("کتابخانه کتاب", "کتاب|کتابخانه", re), ["کتابخانه", "کتاب"]);
         assert!(found("foobarx", "foo|foobar", re).is_empty());
@@ -716,7 +835,7 @@ mod tests {
     fn replace_all_is_one_undo_step() {
         let text = "سلام a سلام b سلام";
         let found = matches(text, "سلام", Options::default(), usize::MAX).unwrap();
-        let (range, new) = replace_all(text, &found, "درود").unwrap();
+        let (range, new) = replace_all(text, &found, &Replacer::new("سلام", Options::default(), "درود")).unwrap();
         let old = text[range.clone()].to_owned();
         let mut after = text.to_owned();
         after.replace_range(range.clone(), &new);
@@ -731,20 +850,129 @@ mod tests {
     }
 
     #[test]
+    fn regular_expression_replacements_take_the_groups() {
+        let re = Options { regex: true, ..Options::default() };
+        let text = "2026-11-29 and 2025-01-02";
+        let found = matches(text, r"(\d+)-(?<month>\d+)-(\d+)", re, usize::MAX).unwrap();
+        let with = Replacer::new(r"(\d+)-(?<month>\d+)-(\d+)", re, "$3.${month}.$1 $$");
+        let (range, new) = replace_all(text, &found, &with).unwrap();
+        assert_eq!(new, "29.11.2026 $ and 02.01.2025 $");
+        assert_eq!(range, 0..text.len());
+        // Persian groups; literal search keeps `$1` as written.
+        assert_eq!(Replacer::new("(کتاب)", re, "${1}‌ها").replacement("کتاب", 0.."کتاب".len()), "کتاب‌ها");
+        assert_eq!(Replacer::new("a", Options::default(), "$1").replacement("a", 0..1), "$1");
+        // A whole-word match ending past the regex's own: its groups from the match alone.
+        let word = Options { word: true, ..re };
+        let text = "foobar";
+        let m = matches(text, "(foo)|(foo)(bar)", word, 9).unwrap();
+        assert_eq!(m, [0..6]);
+        assert_eq!(Replacer::new("(foo)|(foo)(bar)", word, "$3$2").replacement(text, m[0].clone()), "barfoo");
+    }
+
+    #[test]
+    fn in_selection_finds_only_inside_it_and_follows_edits() {
+        let o = Options::default();
+        let text = "one two one two one";
+        assert_eq!(matches_in(text, "one", o, usize::MAX, 4..15).unwrap(), [8..11]);
+        // A match running past the selection's end is not in it.
+        assert!(matches_in(text, "one", o, usize::MAX, 4..10).unwrap().is_empty());
+        // Whole words still see the text around the selection: "ne" in "one" is no word.
+        assert!(matches_in(text, "ne", Options { word: true, ..o }, 9, 1..3).unwrap().is_empty());
+        let state = [(0..0, 3), (8..11, 5), (20..30, 0)].map(|(edit, len)| followed(4..15, &edit, len));
+        // Text put before it moves it; a match inside it replaced grows it; after it, nothing.
+        assert_eq!(state, [7..18, 4..17, 4..15]);
+    }
+
+    #[test]
     fn the_enter_keys_the_field_hands_on_are_named() {
         let keymap = gpui::Keymap::new(vec![
             gpui::KeyBinding::new("f3", FindNext, None),
-            gpui::KeyBinding::new("enter", FindNext, Some("FindBar")),
+            gpui::KeyBinding::new("enter", FindNext, Some("Editor > FindBar")),
             gpui::KeyBinding::new("ctrl-enter", FindNext, None),
             gpui::KeyBinding::new("shift-enter", FindPrevious, Some("FindBar")),
+            // Enter for the action somewhere else (a host's terminal): not the bar's.
+            gpui::KeyBinding::new("enter", FindPrevious, Some("Terminal")),
         ]);
+        let bar = ["Editor", "FindBar"].map(|c| gpui::KeyContext::parse(c).unwrap());
         let f3 = [gpui::KeyBinding::new("f3", FindNext, None)];
         let typed = |found: Vec<gpui::KeyBinding>| crate::keys::shortcut_text(&found, "");
-        assert_eq!(typed(handed_on(&keymap, &FindNext, &f3)), "Enter");
-        assert_eq!(typed(handed_on(&keymap, &FindPrevious, &[])), "Shift+Enter");
+        assert_eq!(typed(handed_on(&keymap, &FindNext, &f3, &bar)), "Enter");
+        assert_eq!(typed(handed_on(&keymap, &FindPrevious, &[], &bar)), "Shift+Enter");
         // Not twice when the field's own bindings list it.
         let both = [f3[0].clone(), gpui::KeyBinding::new("enter", FindNext, None)];
-        assert!(handed_on(&keymap, &FindNext, &both).is_empty());
+        assert!(handed_on(&keymap, &FindNext, &both, &bar).is_empty());
+    }
+
+    /// The bar open on `query` (and `with` to replace with), its search settled.
+    fn find_in(e: &mut Editor, query: &str, with: &str, window: &mut gpui::Window, cx: &mut gpui::Context<Editor>) {
+        e.show_find(!with.is_empty(), window, cx);
+        e.find.query.update(cx, |f, cx| f.set_text(query, cx));
+        e.find.with.update(cx, |f, cx| f.set_text(with, cx));
+        e.settle(cx);
+    }
+
+    #[test]
+    fn redo_after_replace_puts_back_the_next_match_selected() {
+        crate::editor::pointer_tests::with_editor("a x a x a".to_owned(), async move |window, cx| {
+            window
+                .update(cx, |e, window, cx| {
+                    find_in(e, "a", "bb", window, cx);
+                    e.select_match(0);
+                    e.replace_one(&ReplaceOne, window, cx);
+                    assert_eq!((e.text().as_str(), e.sel.clone()), ("bb x a x a", 5..6), "on to the next match");
+                    e.undo(&super::super::Undo, window, cx);
+                    assert_eq!((e.text().as_str(), e.sel.clone()), ("a x a x a", 0..1));
+                    e.redo(&super::super::Redo, window, cx);
+                    assert_eq!((e.text().as_str(), e.sel.clone()), ("bb x a x a", 5..6), "as Replace left it");
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn in_selection_searches_the_selection_it_was_turned_on_with() {
+        crate::editor::pointer_tests::with_editor("one two one two one".to_owned(), async move |window, cx| {
+            window
+                .update(cx, |e, window, cx| {
+                    e.select(4, 15, cx);
+                    find_in(e, "one", "1", window, cx);
+                    e.toggle_in_selection(window, cx);
+                    e.settle(cx);
+                    assert_eq!(e.find.matches, [8..11]);
+                    assert_eq!(e.sel, 8..11, "its first match selected");
+                    // Replace All replaces only there; the selection searched follows the edit.
+                    e.replace_everywhere(&ReplaceAll, window, cx);
+                    assert_eq!(e.text(), "one two 1 two one");
+                    assert_eq!(e.find.scope, Some(4..13));
+                    // Off: the whole note again.
+                    e.toggle_in_selection(window, cx);
+                    e.settle(cx);
+                    assert_eq!(e.find.matches, [0..3, 14..17]);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_match_found_below_shows_with_rows_under_it() {
+        let lines: Vec<String> = (0..300).map(|i| format!("line {i}")).collect();
+        crate::editor::pointer_tests::with_editor(lines.join("\n"), async move |window, cx| {
+            window
+                .update(cx, |e, _, _| {
+                    let at = e.line_start(150);
+                    e.find.matches = vec![at..at + 4];
+                    e.select_match(0);
+                })
+                .unwrap();
+            crate::editor::pointer_tests::draw(window, cx);
+            window
+                .read_with(cx, |e, _| {
+                    let shown = e.laid_out().iter().find(|s| s.line == 150).expect("line 150 drawn");
+                    let below = e.view_bottom - (shown.top + shown.height);
+                    assert!(below >= shown.line_height - px(0.5), "a row under the match: {below:?}");
+                })
+                .unwrap();
+        });
     }
 
     #[test]

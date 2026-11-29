@@ -8,18 +8,23 @@
 //! paste, a deleted selection, an IME commit) is a step of its own that nothing joins. Moving
 //! the caret, undo, redo, saving and an edit that changes nothing end a step. A step keeps the
 //! selection before it (put back by undo) and after it (put back by redo), with the end the
-//! caret is on. At most [`MAX_STEPS`] steps are kept, each joining at most
-//! [`MAX_KEYS_PER_STEP`] keys.
+//! caret is on, and the auto-closed pairs tracked before and after it (gpui-kit
+//! `auto_closed_pairs_before` / `_after`), so a closer typed after undo or redo still steps
+//! over. At most [`MAX_STEPS`] steps and [`MAX_BYTES`] of text are kept, each step joining at
+//! most [`MAX_KEYS_PER_STEP`] keys.
 //!
 //! Positions are byte offsets in the buffer; the editor applies what `undo` and `redo` return.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use crate::aids::AutoClosed;
+
 /// How many steps undo keeps; the oldest go first (gpui-kit `MAX_UNDO_TRANSACTIONS`).
-// shortcut: counts steps, not bytes (1000 pastes of a 1 MB note keep 1 GB); add a byte
-// budget if large notes get pasted over often.
 pub const MAX_STEPS: usize = 1000;
+/// How much text (old and new, undo and redo) the steps keep; the oldest go first past it,
+/// though the newest step always stays.
+pub const MAX_BYTES: usize = 64 << 20;
 /// How many keys one step joins before the next starts a new step (gpui-kit
 /// `MAX_CHANGES_PER_TRANSACTION`).
 pub const MAX_KEYS_PER_STEP: usize = 1000;
@@ -67,6 +72,10 @@ pub struct Edit {
     pub before: Selection,
     /// The selection after it, put back by redo.
     pub after: Selection,
+    /// The auto-closed pairs tracked before the step, put back by undo (`None`: none).
+    pub pairs_before: Option<AutoClosed>,
+    /// The ones tracked after it, put back by redo.
+    pub pairs_after: Option<AutoClosed>,
     intent: Intent,
     /// How many edits the step holds.
     keys: usize,
@@ -81,6 +90,8 @@ pub struct History {
     saved: Option<usize>,
     /// The next edit starts a new step (gpui-kit `coalescing_boundary`).
     sealed: bool,
+    /// The text the undo and redo steps hold, in bytes.
+    bytes: usize,
 }
 
 fn spaces(text: &str) -> bool {
@@ -96,6 +107,10 @@ fn starts_with_space(text: &str) -> bool {
 }
 
 impl Edit {
+    fn bytes(&self) -> usize {
+        self.old.len() + self.new.len()
+    }
+
     /// Takes in `old` at `start` becoming `new`, an edit of this step's intent, when it
     /// continues the step (gpui-kit `is_adjacent`); says whether it did.
     fn join(&mut self, start: usize, old: &str, new: &str) -> bool {
@@ -152,7 +167,7 @@ impl History {
             self.seal();
             return false;
         }
-        self.redo.clear();
+        self.bytes -= self.redo.drain(..).map(|e| e.bytes()).sum::<usize>();
         if self.saved.is_some_and(|depth| depth > self.undo.len()) {
             self.saved = None;
         }
@@ -162,17 +177,45 @@ impl History {
                 .undo
                 .back_mut()
                 .is_some_and(|last| last.intent == intent && last.join(start, &old, &new));
+        self.bytes += old.len() + new.len();
         if !joined {
             if self.undo.len() >= MAX_STEPS {
-                self.undo.pop_front();
-                // The saved depth moves down with the steps; at 0 it goes with the step dropped.
-                self.saved = self.saved.and_then(|depth| depth.checked_sub(1));
+                self.drop_oldest();
             }
             let after = Selection::caret(start + new.len());
-            self.undo.push_back(Edit { start, old, new, before, after, intent, keys: 1 });
+            let (pairs_before, pairs_after) = (None, None);
+            self.undo.push_back(Edit { start, old, new, before, after, pairs_before, pairs_after, intent, keys: 1 });
+        }
+        while self.bytes > MAX_BYTES && self.undo.len() > 1 {
+            self.drop_oldest();
         }
         self.sealed = intent == Intent::Atomic;
         true
+    }
+
+    /// The oldest undo step goes.
+    fn drop_oldest(&mut self) {
+        if let Some(edit) = self.undo.pop_front() {
+            self.bytes -= edit.bytes();
+            // The saved depth moves down with the steps; at 0 it goes with the step dropped.
+            self.saved = self.saved.and_then(|depth| depth.checked_sub(1));
+        }
+    }
+
+    /// The step just recorded had `before` tracked before it (kept when it joined earlier
+    /// edits) and leaves `after` (gpui-kit `record_auto_closed_pairs`).
+    pub fn set_pairs(&mut self, before: AutoClosed, after: AutoClosed) {
+        if let Some(last) = self.undo.back_mut() {
+            last.pairs_before.get_or_insert(before);
+            last.pairs_after = Some(after);
+        }
+    }
+
+    /// The step just recorded leaves `after` tracked (gpui-kit `record_auto_closed_pairs_after`).
+    pub fn set_pairs_after(&mut self, after: AutoClosed) {
+        if let Some(last) = self.undo.back_mut() {
+            last.pairs_after = Some(after);
+        }
     }
 
     /// The step just recorded leaves `after` selected, which redo puts back.
@@ -456,6 +499,44 @@ mod tests {
         }
         while h.undo().is_some() {}
         assert!(h.is_modified());
+    }
+
+    #[test]
+    fn the_oldest_steps_go_past_the_byte_budget_and_the_saved_depth_follows() {
+        let mut h = History::new();
+        let big = || "x".repeat(MAX_BYTES / 2);
+        h.record(0, String::new(), big(), Selection::caret(0), Intent::Atomic);
+        h.mark_saved();
+        h.record(0, String::new(), big(), Selection::caret(0), Intent::Atomic);
+        assert_eq!(h.undo.len(), 2, "at the budget, both kept");
+        h.record(0, String::new(), "y".into(), Selection::caret(0), Intent::Atomic);
+        assert_eq!(h.undo.len(), 2, "past it, the oldest goes");
+        assert_eq!(h.bytes, MAX_BYTES / 2 + 1);
+        // The saved depth moved down with it: both steps undone, the text is the saved one.
+        while h.undo().is_some() {}
+        assert!(!h.is_modified());
+        // Redo keeps its bytes counted until a new edit drops them; one step over the budget
+        // on its own stays.
+        h.record(0, String::new(), "x".repeat(MAX_BYTES + 1), Selection::caret(0), Intent::Atomic);
+        assert_eq!((h.undo.len(), h.bytes), (1, MAX_BYTES + 1));
+    }
+
+    #[test]
+    fn a_step_keeps_the_pairs_before_its_first_edit_and_after_its_last() {
+        let (mut h, mut text) = (History::new(), String::new());
+        let pairs = |n: usize| {
+            let mut p = AutoClosed::default();
+            for _ in 0..n {
+                p.record(&(0..0), "()");
+            }
+            p
+        };
+        type_in(&mut h, &mut text, "a");
+        h.set_pairs(pairs(1), pairs(2));
+        type_in(&mut h, &mut text, "b");
+        h.set_pairs(pairs(2), pairs(3));
+        let e = h.undo().unwrap();
+        assert_eq!((e.pairs_before, e.pairs_after), (Some(pairs(1)), Some(pairs(3))));
     }
 
     #[test]
