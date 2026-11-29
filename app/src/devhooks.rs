@@ -9,7 +9,7 @@
 //! - `NEVIS_CONTROL=/path/cmds`: every 300 ms, if that file exists, its lines are run in order
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
 //!   and in debug and timing (`--features bench`) builds input as if from the user:
-//!   `keys:ctrl-z shift-left …` (GPUI keystrokes),
+//!   `keys:ctrl-z shift-left …` (GPUI keystrokes, each pressed and released),
 //!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2[,1 held[,count]]`
 //!   (held: no release until `release:x,y`; count 2 or 3: a double- or triple-click drag),
 //!   `middle:x,y`, `right:x,y`, `move:x,y` (the pointer moved there, no button held: hover) and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
@@ -300,7 +300,9 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
         .update(cx, move |_, window, cx| {
             for key in &keys {
                 let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).map_err(|e| format!("{key}: {e}"))?;
-                window.dispatch_keystroke(keystroke, cx);
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                // Released too, as a keyboard does: a focused button is pressed on the release.
+                window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
             }
             for event in events {
                 window.dispatch_event(event, cx);

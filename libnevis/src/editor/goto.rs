@@ -80,6 +80,8 @@ pub struct GoTo {
     pub(super) invalid: bool,
     /// The input's emptying on opening is yet to be heard.
     opening: bool,
+    /// Focus left for a press in the note: the bar closes when the press ends.
+    leave_after_press: bool,
     _typed: Subscription,
     _left: Subscription,
 }
@@ -105,7 +107,7 @@ impl GoTo {
                 editor.leave_go_to(cx);
             }
         });
-        GoTo { input, before: None, invalid: false, opening: false, _typed: typed, _left: left }
+        GoTo { input, before: None, invalid: false, opening: false, leave_after_press: false, _typed: typed, _left: left }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -130,6 +132,7 @@ impl Editor {
         if self.go_to.is_open() {
             return;
         }
+        self.go_to.leave_after_press = false;
         let reading = self.is_reading();
         // Lines are the source's, as Find's matches.
         self.set_reading(false, cx);
@@ -198,8 +201,14 @@ impl Editor {
         cx.notify();
     }
 
-    /// The focus went elsewhere in the window: the bar closes, the caret where it is now.
+    /// The focus went elsewhere in the window: the bar closes, the caret where it is now. For a
+    /// press in the note, once it ends: closing moves the note up, and a drag it starts would
+    /// select in text that moved under the pointer.
     pub(super) fn leave_go_to(&mut self, cx: &mut Context<Self>) {
+        if self.selecting {
+            self.go_to.leave_after_press = true;
+            return;
+        }
         if self.go_to.before.take().is_some() {
             cx.notify();
         }
@@ -224,6 +233,13 @@ impl Editor {
         }
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// A press in the note ended: the bar closes if the press took its focus.
+    pub(super) fn pressed_go_to(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.go_to.leave_after_press) {
+            self.leave_go_to(cx);
+        }
     }
 
     /// The input draws in `style` from now on.

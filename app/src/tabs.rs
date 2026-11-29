@@ -55,6 +55,11 @@ actions!(
         CloseTab,
         /// Opens the file of the tab closed last.
         ReopenTab,
+        /// The keyboard focus to the window's next control (Tab in the tab bar and the sidebar,
+        /// F6 anywhere: from the note, whose Tab indents).
+        NextControl,
+        /// The keyboard focus to the window's previous control (Shift+Tab, Shift+F6).
+        PreviousControl,
         NextTab,
         PrevTab,
         MoveTabLeft,
@@ -90,8 +95,12 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> Vec<KeyBinding> {
     let context = Some("Tabs");
-    cx.bind_keys([
+    vec![
         KeyBinding::new("ctrl-t", NewTab, context),
         KeyBinding::new("ctrl-n", NewNote, context),
         KeyBinding::new("ctrl-d", DailyNote, context),
@@ -121,7 +130,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-7", Tab7, context),
         KeyBinding::new("alt-8", Tab8, context),
         KeyBinding::new("alt-9", Tab9, context),
-    ]);
+        // As GNOME's F6 between a window's parts: Tab is the note's own, and Ctrl+Tab switches tabs.
+        KeyBinding::new("f6", NextControl, context),
+        KeyBinding::new("shift-f6", PreviousControl, context),
+        KeyBinding::new("tab", NextControl, Some("TabBar")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("TabBar")),
+        KeyBinding::new("tab", NextControl, Some("Sidebar")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Sidebar")),
+        // A focused button takes Enter and Space as a press (GPUI's keyboard click), not as the
+        // sidebar's Activate around it.
+        KeyBinding::new("enter", gpui::NoAction, Some("Button")),
+        KeyBinding::new("space", gpui::NoAction, Some("Button")),
+    ]
 }
 
 /// Where a file opens.
@@ -147,6 +167,8 @@ struct Tab {
     drafted: Option<u64>,
     /// Side by side: the rendered half (`views.rs`). The rendered view alone is the editor's.
     mirror: Option<views::Mirror>,
+    /// Its close button's.
+    close_focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -181,6 +203,9 @@ pub struct Tabs {
     command_popup: palette::Host,
     /// The window's tooltips (the tab bar's and the sidebar's).
     tooltips: Entity<TooltipLayer>,
+    /// The focus of the new-tab and Settings buttons.
+    new_tab_focus: FocusHandle,
+    settings_focus: FocusHandle,
     /// Follows the theme and the settings (the text size): every editor gets the new look.
     _restyle: [Subscription; 2],
 }
@@ -215,6 +240,8 @@ impl Tabs {
             store_due: None,
             command_popup: palette::Host::default(),
             tooltips: cx.new(|cx| TooltipLayer::new(style, window, cx)),
+            new_tab_focus: cx.focus_handle().tab_stop(true),
+            settings_focus: cx.focus_handle().tab_stop(true),
             _restyle: [
                 cx.observe_global::<crate::theme::Theme>(Self::restyle),
                 cx.observe_global::<crate::prefs::Current>(Self::restyle),
@@ -287,6 +314,7 @@ impl Tabs {
             draft,
             drafted,
             mirror: None,
+            close_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         });
         self.store_soon(cx);
@@ -773,6 +801,7 @@ impl Tabs {
         let font = fonts::font(theme.body.clone(), FontWeight::NORMAL);
         let body = theme.body.clone();
         let count = self.tabs.len();
+        let ring = accent.opacity(0.7);
         let chips = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let editor = tab.editor.read(cx);
             let id = tab.editor.entity_id();
@@ -880,18 +909,18 @@ impl Tabs {
                         .child(name),
                 )
                 .child(
-                    div()
-                        .id(("close", id.as_u64()))
+                    crate::theme::focus_button(div().id(("close", id.as_u64())), &tab.close_focus, ring)
                         .role(Role::Button)
                         // Ctrl+W closes the front tab only, so only its button names it.
                         .with_tooltip_label(&self.tooltips, match front {
                             true => Tooltip::new("Close tab").keys(close_keys.0.clone()),
                             false => Tooltip::new("Close tab"),
-                        })
+                        }.focus(&tab.close_focus))
                         .when(front, |d| d.aria_keyshortcuts(close_keys.1.clone()))
                         .min_w(px(10.))
-                        .px(px(6.))
-                        .my(px(4.))
+                        // The focus ring's 2 px inside the room it had.
+                        .px(px(4.))
+                        .my(px(2.))
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_color(if dot {
@@ -903,23 +932,25 @@ impl Tabs {
                         })
                         .when(dot, |d| d.text_size(px(9.)))
                         .hover(|s| s.text_color(text).bg(text.opacity(0.1)))
+                        // A background tab's ×, unseen until hovered, shows while focused (this
+                        // replaces `focus_button`'s ring, so the ring again).
+                        .focus_visible(move |s| s.text_color(text).border_color(ring))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.close(id, window, cx)),
                         )
                         .child(if dot { "●" } else { "×" }),
                 )
         });
-        let new_tab = div()
-            .id("new-tab")
+        let new_tab = crate::theme::focus_button(div().id("new-tab"), &self.new_tab_focus, ring)
             .role(Role::Button)
-            .with_tooltip_label(&self.tooltips, Tooltip::new("New tab").keys(new_keys.0))
+            .with_tooltip_label(&self.tooltips, Tooltip::new("New tab").keys(new_keys.0).focus(&self.new_tab_focus))
             // After the tooltip's, which reads its text: chords left out.
             .aria_keyshortcuts(new_keys.1)
             .flex_none()
             .my(px(2.))
             .ml(px(2.))
-            .px(px(10.))
-            .py(px(3.))
+            .px(px(8.))
+            .py(px(1.))
             .rounded(px(8.))
             .text_color(muted)
             .cursor_pointer()
@@ -928,6 +959,7 @@ impl Tabs {
             .child("+");
         div()
             .id("tab-bar")
+            .key_context("TabBar")
             .role(Role::TabList)
             .flex()
             .flex_none()
@@ -949,7 +981,7 @@ impl Tabs {
                     .children(chips)
                     .child(new_tab),
             )
-            .child(gear(&self.tooltips, settings_keys, muted, text))
+            .child(gear(&self.tooltips, &self.settings_focus, settings_keys, (muted, text, ring)))
     }
 }
 
@@ -959,11 +991,15 @@ use crate::theme::PAGE_RADIUS;
 
 /// The Settings gear: drawn, not a glyph ("⚙" may come out as a colour emoji), in the colour
 /// of the "+" beside it.
-fn gear(tooltips: &Entity<TooltipLayer>, (keys, aria): (gpui::SharedString, gpui::SharedString), muted: gpui::Hsla, text: gpui::Hsla) -> impl IntoElement {
-    div()
-        .id("settings")
+fn gear(
+    tooltips: &Entity<TooltipLayer>,
+    focus: &FocusHandle,
+    (keys, aria): (gpui::SharedString, gpui::SharedString),
+    (muted, text, ring): (gpui::Hsla, gpui::Hsla, gpui::Hsla),
+) -> impl IntoElement {
+    crate::theme::focus_button(div().id("settings"), focus, ring)
         .role(Role::Button)
-        .with_tooltip_label(tooltips, Tooltip::new("Settings").keys(keys))
+        .with_tooltip_label(tooltips, Tooltip::new("Settings").keys(keys).focus(focus))
         .aria_keyshortcuts(aria)
         .cursor_pointer()
         .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))
@@ -972,8 +1008,8 @@ fn gear(tooltips: &Entity<TooltipLayer>, (keys, aria): (gpui::SharedString, gpui
         .mb(px(2.))
         .mr(px(8.))
         .ml(px(4.))
-        .px(px(8.))
-        .py(px(4.))
+        .px(px(6.))
+        .py(px(2.))
         .rounded(px(8.))
         .text_color(muted)
         .hover(|s| s.text_color(text).bg(text.opacity(0.08)))
@@ -1414,6 +1450,8 @@ impl Render for Tabs {
                 }
             }))
             .on_action(cx.listener(|this, _: &ReopenTab, w, cx| this.reopen(w, cx)))
+            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step(-1, w, cx)))
             .on_action(cx.listener(|this, _: &MoveTabLeft, w, cx| this.move_current(-1, w, cx)))
@@ -1510,6 +1548,31 @@ impl Focusable for Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `keys` does with the focus in `contexts` (outermost first): the action's name.
+    fn bound(keys: &'static str, contexts: &[&str]) -> Option<&'static str> {
+        let mut bindings = bindings();
+        bindings.extend(crate::sidebar::bindings());
+        bindings.push(KeyBinding::new("tab", libnevis::editor::Tab, Some("Text")));
+        let keymap = gpui::Keymap::new(bindings);
+        let stack: Vec<gpui::KeyContext> = contexts.iter().map(|c| gpui::KeyContext::parse(c).unwrap()).collect();
+        let (found, _) = keymap.bindings_for_input(&[gpui::Keystroke::parse(keys).unwrap()], &stack);
+        found.first().map(|b| b.action().name())
+    }
+
+    #[test]
+    fn tab_and_f6_reach_the_buttons_and_enter_presses_one() {
+        assert_eq!(bound("tab", &["Tabs", "TabBar"]), Some("tabs::NextControl"));
+        assert_eq!(bound("shift-tab", &["Tabs", "Sidebar"]), Some("tabs::PreviousControl"));
+        // The note keeps Tab (it indents); F6 leaves it.
+        assert_eq!(bound("tab", &["Tabs", "Editor", "Text"]), Some("libnevis::Tab"));
+        assert_eq!(bound("f6", &["Tabs", "Editor", "Text"]), Some("tabs::NextControl"));
+        assert_eq!(bound("shift-f6", &["Tabs", "Editor", "Text"]), Some("tabs::PreviousControl"));
+        // A focused button takes Enter and Space itself, as a click, not the sidebar's Activate.
+        assert_eq!(bound("enter", &["Tabs", "Sidebar"]), Some("sidebar::Activate"));
+        assert_eq!(bound("enter", &["Tabs", "Sidebar", "Button"]), None);
+        assert_eq!(bound("space", &["Tabs", "TabBar", "Button"]), None);
+    }
 
     /// The draft name, and what was written and removed, after each step.
     fn run(

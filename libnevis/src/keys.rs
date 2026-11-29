@@ -7,6 +7,7 @@
 //!
 //! - `Text`: the note's text, where typing and the caret's keys work;
 //! - `FindBar`, with `Replacement` while the replace field has the focus;
+//! - `Button`: a find bar button with the focus (Enter and Space press it);
 //! - `GoToBar`: the go-to-line bar;
 //! - `SpellMenu` and `Complete`, on `Text` while the note's menu or the completion shows;
 //! - `Input`: a text input (`input::Input`: the find bar's fields, or one the host shows itself).
@@ -38,7 +39,7 @@ pub enum Scope {
 pub struct DefaultKey {
     /// As GPUI writes keystrokes: `"ctrl-shift-z"`.
     pub keys: &'static str,
-    /// The action's full name: `"libnevis::Undo"`.
+    /// The action's full name: `"libnevis::Undo"`, or `"zed::NoAction"` for a key taken away.
     pub action: &'static str,
     /// Where it works.
     pub scope: Scope,
@@ -120,8 +121,10 @@ pub const DEFAULT_KEYS: &[DefaultKey] = &[
     key("alt-w", "libnevis::ToggleWholeWords", BAR),
     key("alt-r", "libnevis::ToggleRegex", BAR),
     key("alt-l", "libnevis::ToggleInSelection", BAR),
-    key("tab", "libnevis::SwitchField", BAR),
-    key("shift-tab", "libnevis::SwitchField", BAR),
+    key("tab", "libnevis::NextControl", BAR),
+    key("shift-tab", "libnevis::PreviousControl", BAR),
+    // A focused button takes Enter as a press (GPUI's keyboard click), not as Find Next.
+    key("enter", "zed::NoAction", Scope::Editor("Button")),
     // Go to Line: Ctrl+I as gedit and GNOME Text Editor (Ctrl+G is Find Next).
     key("ctrl-i", "libnevis::GoToLine", ANYWHERE),
     key("enter", "libnevis::ConfirmGoToLine", Scope::Editor("GoToBar")),
@@ -333,7 +336,8 @@ mod tests {
     #[test]
     fn every_default_is_a_libnevis_action_under_the_hosts_context() {
         for row in DEFAULT_KEYS {
-            assert!(row.action.starts_with("libnevis::"), "{}", row.action);
+            // Or GPUI's `NoAction`, taking a key away from a part of the editor.
+            assert!(row.action.starts_with("libnevis::") || row.action == "zed::NoAction", "{}", row.action);
             if let Scope::Editor(_) = row.scope {
                 assert!(predicate("Host", row.scope).starts_with("Host"), "{}", row.action);
             }
