@@ -85,6 +85,22 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   the digests recorded with the unpatched code; a wrapped Persian paragraph reads from its first
   row; and 160 KB wraps in under 8 times the time of 40 KB (14 times before, 4 after). Carry it
   to loom; fold it into #67098 or upstream it only with Soheil's OK.
+- Painting the rows in view (wave 4 of the gpui-kit pass, 2026-11-29: Soheil's "fix everything").
+  `gpui/src/text_system/line.rs` `paint_line` walked every glyph of a wrapped paragraph each
+  frame, culling each one against the content mask only when it came to paint it: scrolling a
+  one-paragraph 1 MB note walked the whole megabyte every frame. It now starts at the wrap
+  boundary before the first row inside the content mask (less one row, for glyphs reaching
+  past their own) and stops at the one after the last; the boundary code it starts on puts the
+  origin on its row, and a decoration that comes from rows above starts at the first glyph
+  walked (where the old walk resumed it too). With no row height it walks everything, as
+  before. What shows is the same, glyph for glyph: `libnevis` `bidi::clipped_paint` digests the
+  glyph sprites and underlines meeting their mask (English, Persian and mixed rows, colours,
+  underlines, strikes, left and right aligned, five masks), recorded with the unpatched code.
+  To read the scene, `gpui/Cargo.toml` gains a `rendered-scene` feature (no dependencies) that
+  turns on `Window::rendered_scene` as `bench-support` does; only `libnevis`'s tests use it.
+  Numbers: painting three rows of a 14 KB paragraph took 3.6 ms and of a 56 KB one 8.2 ms
+  (debug build, fastest of five), and now 0.49 ms and 0.30 ms. Carry it to loom; upstream it
+  only with Soheil's OK.
 
 ## cosmic-text 0.19.0, vendored with two local fixes (nevis only)
 

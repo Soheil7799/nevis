@@ -569,10 +569,32 @@ fn paint_line(
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        for (run_ix, run) in layout.runs.iter().enumerate() {
+        // nevis: only the rows inside the content mask are walked, and one more on each side
+        // for glyphs reaching past their row; a long paragraph walked every glyph each frame.
+        // The walk starts at the wrap boundary before the first of them, so the boundary
+        // code below puts the origin on its row, and stops at the one after the last.
+        let rows = wrap_boundaries.len() + 1;
+        let (first_row, last_row) = if line_height > px(0.) {
+            let mask = window.content_mask().bounds;
+            let first = ((mask.top() - origin.y) / line_height).floor() - 1.;
+            let last = ((mask.bottom() - origin.y) / line_height).ceil() + 1.;
+            (first.clamp(0., (rows - 1) as f32) as usize, last.max(0.) as usize)
+        } else {
+            (0, usize::MAX)
+        };
+        let (mut row, mut start_run, mut start_glyph) = (0, 0, 0);
+        if first_row > 0 {
+            let boundary = &wrap_boundaries[first_row - 1];
+            (row, start_run, start_glyph) = (first_row - 1, boundary.run_ix, boundary.glyph_ix);
+            prev_glyph_position = layout.runs[start_run].glyphs[start_glyph].position;
+            wraps = wrap_boundaries[first_row - 1..].iter().peekable();
+            glyph_origin.y = origin.y + line_height * row as f32;
+        }
+        'runs: for (run_ix, run) in layout.runs.iter().enumerate().skip(start_run) {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
-            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            let skip = if run_ix == start_run { start_glyph } else { 0 };
+            for (glyph_ix, glyph) in run.glyphs.iter().enumerate().skip(skip) {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
@@ -628,6 +650,13 @@ fn paint_line(
 
                     glyph_origin.x = next_line_x;
                     glyph_origin.y += line_height;
+                    // nevis: past the rows in view; what goes on below them is not drawn.
+                    row += 1;
+                    if row > last_row {
+                        current_underline = None;
+                        current_strikethrough = None;
+                        break 'runs;
+                    }
                 }
                 prev_glyph_position = glyph.position;
 

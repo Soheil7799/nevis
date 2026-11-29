@@ -49,6 +49,8 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 spellbook = { version = "0.4", optional = true }
 
 [dev-dependencies]
+# The paint tests read the scene a frame painted (bidi.rs `clipped_paint`).
+gpui = { path = "../vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11", "rendered-scene"] }
 # Shaping tests call the vendored cosmic-text directly (bidi.rs `many_spans`).
 cosmic-text = "0.19"
 gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }
