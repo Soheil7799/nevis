@@ -92,8 +92,9 @@ impl CaretBlink {
         if value("cursor-blink") == Some("false") {
             return Self::steady();
         }
-        // `cursor-blink-time` is a whole cycle: one shown and one hidden phase.
-        let cycle = value("cursor-blink-time").and_then(|v| v.parse::<u64>().ok()).unwrap_or(1200);
+        // `cursor-blink-time` is a whole cycle: one shown and one hidden phase, held to GNOME's
+        // schema range (a 2 ms cycle would redraw every caret 1000 times a second).
+        let cycle = value("cursor-blink-time").and_then(|v| v.parse::<u64>().ok()).map_or(1200, |ms| ms.clamp(100, 2500));
         let timeout = value("cursor-blink-timeout").and_then(|v| v.parse::<u64>().ok()).unwrap_or(10);
         Self::blinking(Duration::from_millis(cycle / 2)).with_idle_timeout(Duration::from_secs(timeout))
     }
@@ -110,7 +111,13 @@ impl CaretBlink {
     /// following changes keeps the blink it has rather than falling back to GNOME's defaults
     /// on a passing failure.
     pub fn try_from_desktop() -> Option<Self> {
-        let mut gsettings = Command::new("gsettings");
+        Self::try_from_gsettings_at("gsettings")
+    }
+
+    /// As `try_from_desktop`, with `gsettings` run from `program` (a path, or a name looked up
+    /// on `PATH`).
+    pub fn try_from_gsettings_at(program: impl AsRef<std::ffi::OsStr>) -> Option<Self> {
+        let mut gsettings = Command::new(program);
         gsettings.args(["list-recursively", "org.gnome.desktop.interface"]);
         output_within(&mut gsettings, GSETTINGS_TIMEOUT).map(|listing| Self::from_gsettings(&listing))
     }
@@ -379,6 +386,10 @@ mod tests {
         assert_eq!(blink.idle_timeout(), Some(Duration::from_secs(5)));
         let off = CaretBlink::from_gsettings("org.gnome.desktop.interface cursor-blink false\n");
         assert_eq!(off, CaretBlink::steady());
+        // Held to the schema's 100..=2500 ms cycle.
+        let time = |ms: &str| CaretBlink::from_gsettings(&format!("org.gnome.desktop.interface cursor-blink-time {ms}\n")).interval();
+        assert_eq!(time("2"), Some(Duration::from_millis(50)));
+        assert_eq!(time("99999"), Some(Duration::from_millis(1250)));
         assert_eq!(CaretBlink::default().interval(), Some(HALF));
         assert_eq!(CaretBlink::default().idle_timeout(), Some(Duration::from_secs(10)));
     }

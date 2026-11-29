@@ -7,6 +7,7 @@
 //! renamed into place (matugen does that) recolours the windows. A watcher instead of polling
 //! on a timer keeps an idle window at zero wakeups (ticket 01's idle gate).
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -180,38 +181,10 @@ pub fn init(cx: &mut App) {
 /// editors are restyled each time. Without `gsettings` it stays at GNOME's defaults.
 fn follow_caret_blink(cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    let spawned = std::thread::Builder::new().name("nevis-caret-blink".into()).spawn(move || {
-        // Each read gives up after 2 s (`from_desktop`), so a hung gsettings stalls no one.
-        if tx.unbounded_send(CaretBlink::from_desktop()).is_err() {
-            return;
-        }
-        let mut monitor = match blink_monitor() {
-            Ok(monitor) => monitor,
-            Err(err) => {
-                eprintln!("nevis-gpui: caret blink changes are not followed: gsettings monitor: {err}");
-                return;
-            }
-        };
-        if let Some(out) = monitor.stdout.take() {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else { break };
-                if !is_blink_change(&line) {
-                    continue;
-                }
-                // A failed read keeps the blink as it is (not GNOME's defaults).
-                let Some(blink) = CaretBlink::try_from_desktop() else { continue };
-                // The receiver is gone only when the app quits.
-                if tx.unbounded_send(blink).is_err() {
-                    break;
-                }
-            }
-            if !tx.is_closed() {
-                eprintln!("nevis-gpui: gsettings monitor stopped: caret blink changes are no longer followed");
-            }
-        }
-        monitor.kill().ok();
-        monitor.wait().ok();
-    });
+    let spawned = std::thread::Builder::new()
+        .name("nevis-caret-blink".into())
+        // The receiver is gone only when the app quits.
+        .spawn(move || follow_blink(OsStr::new("gsettings"), |blink| tx.unbounded_send(blink).is_ok()));
     if let Err(err) = spawned {
         eprintln!("nevis-gpui: the caret blink is not followed: {err}");
         return;
@@ -224,20 +197,71 @@ fn follow_caret_blink(cx: &mut App) {
     .detach();
 }
 
-/// `gsettings monitor` on GNOME's interface keys, killed when the thread that started it ends
-/// (so nevis quitting leaves none behind).
-fn blink_monitor() -> std::io::Result<Child> {
-    let mut command = Command::new("gsettings");
+/// The caret blink, read with `gsettings` (`program`), then again on each change: each one
+/// handed to `send` until it returns false or the monitor stops.
+fn follow_blink(program: &OsStr, mut send: impl FnMut(CaretBlink) -> bool) {
+    // The monitor first, so a change during the first read is seen (the pipe keeps its line).
+    let monitor = blink_monitor(program);
+    // Each read gives up after 2 s, so a hung gsettings stalls no one.
+    if !send(CaretBlink::try_from_gsettings_at(program).unwrap_or_default()) {
+        if let Ok(mut monitor) = monitor {
+            monitor.kill().ok();
+            monitor.wait().ok();
+        }
+        return;
+    }
+    let mut monitor = match monitor {
+        Ok(monitor) => monitor,
+        Err(err) => {
+            eprintln!("nevis-gpui: caret blink changes are not followed: gsettings monitor: {err}");
+            return;
+        }
+    };
+    if let Some(out) = monitor.stdout.take() {
+        let mut stopped = false;
+        // Bytes, not `lines`: a line that is not UTF-8 (another key's odd value) is skipped,
+        // not the end of following.
+        for line in BufReader::new(out).split(b'\n') {
+            let Ok(line) = line else { break };
+            let Ok(line) = std::str::from_utf8(&line) else { continue };
+            if !is_blink_change(line) {
+                continue;
+            }
+            // A failed read keeps the blink as it is (not GNOME's defaults).
+            let Some(blink) = CaretBlink::try_from_gsettings_at(program) else { continue };
+            if !send(blink) {
+                stopped = true;
+                break;
+            }
+        }
+        if !stopped {
+            eprintln!("nevis-gpui: gsettings monitor stopped: caret blink changes are no longer followed");
+        }
+    }
+    monitor.kill().ok();
+    monitor.wait().ok();
+}
+
+/// `gsettings monitor` (`program`) on GNOME's interface keys, killed when the thread that
+/// started it ends (so nevis quitting leaves none behind).
+fn blink_monitor(program: &OsStr) -> std::io::Result<Child> {
+    let parent = std::process::id();
+    let mut command = Command::new(program);
     command
         .args(["monitor", "org.gnome.desktop.interface"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // SAFETY: between fork and exec the child calls only prctl, which is async-signal-safe.
+    // SAFETY: between fork and exec the child calls only prctl and getppid, which are
+    // async-signal-safe, and reads errno.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
                 return Err(std::io::Error::last_os_error());
+            }
+            // nevis died before the prctl took: no one would ever stop this monitor.
+            if libc::getppid() as u32 != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
             }
             Ok(())
         });
@@ -336,6 +360,45 @@ mod tests {
         assert!(is_blink_change("cursor-blink-timeout: 5"));
         assert!(!is_blink_change("cursor-size: 24"));
         assert!(!is_blink_change("color-scheme: 'prefer-dark'"));
+    }
+
+    /// A fake `gsettings` (no dconf touched): `monitor` logs that it started, prints a line
+    /// that is not UTF-8, then a blink change, and exits; `list-recursively` waits up to 1 s
+    /// for the monitor to have started and answers 800 ms if it had, 2000 ms if not.
+    #[test]
+    fn the_blink_is_followed_from_before_the_first_read_past_odd_lines() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = config(&[]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("gsettings");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+log="$(dirname "$0")/log"
+case "$1" in
+monitor)
+    echo monitor >> "$log"
+    printf 'gtk-theme: \377\n'
+    echo "cursor-blink-time: 800"
+    ;;
+list-recursively)
+    for _ in $(seq 50); do grep -q monitor "$log" 2>/dev/null && break; sleep 0.02; done
+    if grep -q monitor "$log" 2>/dev/null; then ms=800; else ms=2000; fi
+    echo "org.gnome.desktop.interface cursor-blink-time $ms"
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut sent = Vec::new();
+        follow_blink(script.as_os_str(), |blink| {
+            sent.push(blink.interval());
+            true
+        });
+        let phase = Some(Duration::from_millis(400));
+        assert_eq!(sent, [phase, phase], "the monitor started first, and outlived the odd line");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

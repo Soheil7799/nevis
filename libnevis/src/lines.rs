@@ -50,6 +50,9 @@ pub struct Lines {
     pub width: Pixels,
     /// Each row's height.
     pub line_height: Pixels,
+    /// Every glyph's start byte and box, by byte: gathered the first time
+    /// [`Lines::character_bounds`] is asked, then kept with the shaping.
+    glyphs: std::cell::OnceCell<Vec<(usize, Bounds<Pixels>)>>,
 }
 
 /// The hard lines of `text` with their start bytes.
@@ -124,6 +127,7 @@ impl Lines {
             paras,
             width,
             line_height,
+            glyphs: std::cell::OnceCell::new(),
         }
     }
 
@@ -238,7 +242,8 @@ impl Lines {
                     && local >= next
                 {
                     let start = para.row_starts[r];
-                    local = para.all.iter().rev().copied().find(|&c| c < next && c >= start).unwrap_or(start);
+                    let before = para.all.partition_point(|&c| c < next);
+                    local = para.all[..before].last().copied().filter(|&c| c >= start).unwrap_or(start);
                     row_end = para.mid_word[r].then_some(para.start + next);
                 }
                 let glyph = row
@@ -276,20 +281,23 @@ impl Lines {
     /// character places ([`crate::a11y::TextRuns::with_bounds`]): around the glyphs that start
     /// in it, right-to-left ones where they are drawn; where none does (a line break, a
     /// character inside a ligature, an empty range), a zero-width box at its caret. The glyphs
-    /// are gathered once, so ask the returned function for every character.
+    /// are gathered on the first call and kept (change `paras` before it, not after).
     pub fn character_bounds(&self) -> impl Fn(std::ops::Range<usize>) -> Bounds<Pixels> + '_ {
-        let mut glyphs = Vec::new();
-        let mut y = px(0.);
-        for para in &self.paras {
-            for row in &para.rows {
-                let left = self.row_left(para, row);
-                glyphs.extend(row.cells.iter().map(|c| {
-                    (para.start + c.index, Bounds::from_corners(point(left + c.left, y), point(left + c.right, y + self.line_height)))
-                }));
-                y += self.line_height;
+        let glyphs = self.glyphs.get_or_init(|| {
+            let mut glyphs = Vec::new();
+            let mut y = px(0.);
+            for para in &self.paras {
+                for row in &para.rows {
+                    let left = self.row_left(para, row);
+                    glyphs.extend(row.cells.iter().map(|c| {
+                        (para.start + c.index, Bounds::from_corners(point(left + c.left, y), point(left + c.right, y + self.line_height)))
+                    }));
+                    y += self.line_height;
+                }
             }
-        }
-        glyphs.sort_by_key(|(index, _)| *index);
+            glyphs.sort_by_key(|(index, _)| *index);
+            glyphs
+        });
         move |range| {
             let first = glyphs.partition_point(|(index, _)| *index < range.start);
             glyphs[first..]
@@ -484,6 +492,7 @@ mod tests {
     fn character_boxes_sit_where_drawn() {
         let (_, l) = lines(MIXED);
         let bounds = l.character_bounds();
+        assert!(l.glyphs.get().is_some(), "the glyphs kept for the next frame's runs");
         let h = bounds(0..1);
         assert_eq!((h.left(), h.top(), h.size.height), (px(0.), px(0.), LH));
         assert!(h.size.width > px(0.));

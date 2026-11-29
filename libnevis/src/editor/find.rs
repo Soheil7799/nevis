@@ -219,8 +219,9 @@ pub fn bar_after(open: bool, replacing: bool, replace: bool) -> (bool, bool) {
 pub struct Replacer {
     with: String,
     /// The regular expression, and the same held to a whole match (`\A(?:…)\z`), for the groups
-    /// of a whole-word match that ends past the regular expression's own.
-    regex: Option<(Regex, Regex)>,
+    /// of a whole-word match that ends past the regular expression's own. That copy is `None`
+    /// where it does not compile (a `(?x)` comment would swallow the closing `)`).
+    regex: Option<(Regex, Option<Regex>)>,
 }
 
 impl Replacer {
@@ -228,24 +229,26 @@ impl Replacer {
     pub fn new(query: &str, options: Options, with: &str) -> Self {
         let regex = options
             .regex
-            .then(|| Some((compile(query, options).ok()?, compile(&format!(r"\A(?:{query})\z"), options).ok()?)))
+            .then(|| Some((compile(query, options).ok()?, compile(&format!(r"\A(?:{query})\z"), options).ok())))
             .flatten();
         Replacer { with: with.to_owned(), regex }
     }
 
-    /// What replaces `range`, a match in `text`.
+    /// What replaces `range`, a match in `text`: itself (the match left as it is) when its
+    /// groups cannot be found, never nothing.
     pub fn replacement(&self, text: &str, range: Range<usize>) -> String {
         let Some((re, whole)) = &self.regex else {
             return self.with.clone();
         };
-        let mut out = String::new();
         let caps = re
             .captures_at(text, range.start)
             .filter(|c| c.get(0).is_some_and(|m| m.range() == range))
-            .or_else(|| whole.captures(&text[range]));
-        if let Some(caps) = caps {
-            caps.expand(&self.with, &mut out);
-        }
+            .or_else(|| whole.as_ref()?.captures(&text[range.clone()]));
+        let Some(caps) = caps else {
+            return text[range].to_owned();
+        };
+        let mut out = String::new();
+        caps.expand(&self.with, &mut out);
         out
     }
 }
@@ -301,6 +304,13 @@ pub struct FindState {
     tooltips: Option<Entity<TooltipLayer>>,
     /// The selection In selection searches, followed through edits.
     scope: Option<Range<usize>>,
+    /// The selection when the bar was opened, followed through edits: what In selection
+    /// searches while the selection is a match the bar selected (typing selects one).
+    opened_on: Option<Range<usize>>,
+    /// The match the bar last selected.
+    selected: Option<Range<usize>>,
+    /// Replace's step gets the selection the background search picks, for Redo.
+    redo_after_search: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -331,6 +341,9 @@ impl FindState {
             select_from: None,
             tooltips: None,
             scope: None,
+            opened_on: None,
+            selected: None,
+            redo_after_search: false,
             _subscriptions: vec![typed],
         }
     }
@@ -340,6 +353,13 @@ impl FindState {
         if let Some(scope) = self.scope.take() {
             self.scope = Some(followed(scope, edit, new_len));
         }
+        if let Some(opened_on) = self.opened_on.take() {
+            self.opened_on = Some(followed(opened_on, edit, new_len));
+        }
+        self.selected = None;
+        // Another edit (an Undo) is the last step now, its selection to keep.
+        self.redo_after_search = false;
+        self.select_from = None;
     }
 
     /// The fields draw in `style` from now on.
@@ -410,6 +430,10 @@ impl Editor {
         {
             self.select_match(ix);
         }
+        if std::mem::take(&mut self.find.redo_after_search) {
+            // Redo comes back to it, as Replace left it.
+            self.history.set_after(self.selection());
+        }
         cx.notify();
     }
 
@@ -438,6 +462,7 @@ impl Editor {
     /// Selects match `ix`, shown with rows around it.
     fn select_match(&mut self, ix: usize) {
         if let Some(m) = self.find.matches.get(ix) {
+            self.find.selected = Some(m.clone());
             self.sel = m.clone();
             self.reversed = false;
             self.moved();
@@ -460,6 +485,9 @@ impl Editor {
     fn show_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Find works on the source, as in GTK nevis.
         self.set_reading(false, cx);
+        if self.find.selected.as_ref() != Some(&self.sel) {
+            self.find.opened_on = Some(self.sel.clone());
+        }
         let query = self.find.query.clone();
         // Ctrl+H in an open bar only shows or hides the replace row.
         if !(self.find.open && replacing) {
@@ -484,6 +512,8 @@ impl Editor {
         self.find.open = false;
         self.find.options.in_selection = false;
         self.find.scope = None;
+        self.find.opened_on = None;
+        self.find.selected = None;
         self.find.task = None;
         self.find.select_from = None;
         window.focus(&self.focus, cx);
@@ -514,12 +544,14 @@ impl Editor {
             let with = self.replacer(cx).replacement(&self.rope.to_string(), self.sel.clone());
             recorded = self.edit(self.sel.clone(), &with, false, window, cx);
         }
-        // Then on to the next match, from the caret, the text searched again here.
-        self.find.select_from = Some(self.sel.end);
-        self.settle(cx);
         if recorded {
-            // Redo comes back to it, as Replace left it.
-            self.history.set_after(self.selection());
+            // Then on to the next match, from the caret, once the text is searched again.
+            self.find.select_from = Some(self.sel.end);
+            self.find.redo_after_search = true;
+            self.search(cx);
+        } else if let Some(ix) = next(&self.find.matches, self.sel.end) {
+            // Nothing replaced (not on a match, or the match left as it is): on to the next.
+            self.select_match(ix);
         }
         cx.notify();
     }
@@ -543,13 +575,18 @@ impl Editor {
     }
 
     /// In selection on, for the selection as it is now (a bell when nothing is selected), or off.
+    /// A match the bar selected stands for the selection the bar was opened on.
     fn toggle_in_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sel = match &self.find.opened_on {
+            Some(opened_on) if self.find.selected.as_ref() == Some(&self.sel) => opened_on.clone(),
+            _ => self.sel.clone(),
+        };
         if self.find.options.in_selection {
             self.find.scope = None;
-        } else if self.sel.is_empty() {
+        } else if sel.is_empty() {
             return window.play_system_bell();
         } else {
-            self.find.scope = Some(self.sel.clone());
+            self.find.scope = Some(sel);
         }
         self.toggle(|o| &mut o.in_selection, cx);
     }
@@ -874,6 +911,10 @@ mod tests {
         let m = matches(text, "(foo)|(foo)(bar)", word, 9).unwrap();
         assert_eq!(m, [0..6]);
         assert_eq!(Replacer::new("(foo)|(foo)(bar)", word, "$3$2").replacement(text, m[0].clone()), "barfoo");
+        // A `(?x)` comment swallows the whole-match copy's `)`: the groups still fill in, and a
+        // match whose groups are not found stays as it is, never emptied.
+        assert_eq!(Replacer::new("(?x) (f)oo # a comment", re, "${1}x").replacement("foo", 0..3), "fx");
+        assert_eq!(Replacer::new("(?x) (foo)|(foo)(bar) # c", word, "$3$2").replacement(text, 0..6), "foobar");
     }
 
     #[test]
@@ -926,6 +967,8 @@ mod tests {
                     find_in(e, "a", "bb", window, cx);
                     e.select_match(0);
                     e.replace_one(&ReplaceOne, window, cx);
+                    assert!(e.find.task.is_some(), "the text searched again in the background");
+                    e.settle(cx);
                     assert_eq!((e.text().as_str(), e.sel.clone()), ("bb x a x a", 5..6), "on to the next match");
                     e.undo(&super::super::Undo, window, cx);
                     assert_eq!((e.text().as_str(), e.sel.clone()), ("a x a x a", 0..1));
@@ -955,6 +998,33 @@ mod tests {
                     e.toggle_in_selection(window, cx);
                     e.settle(cx);
                     assert_eq!(e.find.matches, [0..3, 14..17]);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn in_selection_after_typing_searches_the_selection_the_bar_opened_on() {
+        crate::editor::pointer_tests::with_editor("one two one two one".to_owned(), async move |window, cx| {
+            window
+                .update(cx, |e, window, cx| {
+                    e.select(4, 15, cx);
+                    e.show_find(false, window, cx);
+                    e.find.query.update(cx, |f, cx| f.set_text("one", cx));
+                })
+                .unwrap();
+            // Typing (the field's change, heard once the update ends) selected its first match.
+            window
+                .update(cx, |e, window, cx| {
+                    e.settle(cx);
+                    assert_eq!(e.sel, 8..11, "typing selected a match");
+                    e.toggle_in_selection(window, cx);
+                    assert_eq!(e.find.scope, Some(4..15), "the selection from before typing");
+                    // A selection made since is the one searched.
+                    e.toggle_in_selection(window, cx);
+                    e.select(0, 7, cx);
+                    e.toggle_in_selection(window, cx);
+                    assert_eq!(e.find.scope, Some(0..7));
                 })
                 .unwrap();
         });

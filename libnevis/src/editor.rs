@@ -199,6 +199,8 @@ struct Shown {
     line_height: Pixels,
     view: Rc<View>,
     lines: Rc<Lines>,
+    /// GPUI's shaping it was laid out from: one while its glyphs stay where they are.
+    shaped: Arc<gpui::LineLayout>,
     /// In a block drawn whole: no text shows.
     drawn: bool,
 }
@@ -1496,6 +1498,7 @@ impl Editor {
                 line_height: shaped.line_height,
                 view: shaped.view.clone(),
                 lines,
+                shaped: shaped.line.unwrapped_layout.clone(),
                 drawn: shaped.drawn,
             });
             y += height;
@@ -2559,7 +2562,10 @@ impl Editor {
         };
         self.replace(e.start..e.start + e.new.len(), &e.old);
         self.restore(&e.before);
-        self.auto_closed = e.pairs_before.unwrap_or_default();
+        // A step without pairs (an IME's) keeps them as `replace` moved them.
+        if let Some(pairs) = e.pairs_before {
+            self.auto_closed = pairs;
+        }
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -2573,7 +2579,10 @@ impl Editor {
         };
         self.replace(e.start..e.start + e.old.len(), &e.new);
         self.restore(&e.after);
-        self.auto_closed = e.pairs_after.unwrap_or_default();
+        // A step without pairs (an IME's) keeps them as `replace` moved them.
+        if let Some(pairs) = e.pairs_after {
+            self.auto_closed = pairs;
+        }
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }

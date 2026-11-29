@@ -113,3 +113,59 @@ fn selects_across_segments_in_both_directions_and_finds_links() {
         None => panic!("the checks never ran"),
     }
 }
+
+const URL: &str = "https://example.com/a/very/long/path/that/wraps";
+
+/// One segment, a URL too long for its 150 px: broken inside a word.
+struct Wrapped {
+    shared: SharedSelection<usize>,
+}
+
+impl Render for Wrapped {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.shared.borrow_mut().begin_frame();
+        let url = SelectableText::new(SharedString::from(URL), vec![run(URL.len())], Vec::new(), 0, self.shared.clone(), gpui::blue());
+        div().w(px(150.)).text_size(px(16.)).child(url)
+    }
+}
+
+#[test]
+fn a_drag_past_a_row_broken_inside_a_word_takes_its_last_letter() {
+    let shared: SharedSelection<usize> = Rc::default();
+    let checked: Rc<RefCell<Option<std::thread::Result<()>>>> = Rc::default();
+    let (view_shared, done) = (shared.clone(), checked.clone());
+    gpui_platform::headless().run(move |cx| {
+        libnevis::fonts::load(cx);
+        let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(300.), px(300.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let window = cx.open_window(options, |_, cx| cx.new(|_| Wrapped { shared: view_shared })).unwrap();
+        let outcome = done.clone();
+        cx.spawn(async move |cx| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut sel = shared.borrow_mut();
+                let painted = sel.painted(&0).expect("painted");
+                let b = painted.bounds();
+                let first_row = painted.highlight(0..1)[0];
+                // The first byte drawn on the second row.
+                let next = (1..URL.len())
+                    .find(|&i| painted.highlight(i..i + 1)[0].top() > first_row.top())
+                    .expect("the URL wraps");
+                let past = point(b.right() - px(1.), first_row.top() + first_row.size.height / 2.);
+                assert_eq!(painted.index_at(past), next, "after the first row's last letter");
+                assert!(sel.press_at(point(b.left() + px(0.5), first_row.center().y), 1, false));
+                assert!(sel.drag_at(past));
+                let s = sel.selection().unwrap();
+                assert_eq!(selected_text(&s, [(0, URL)], |_, _| "\n"), &URL[..next], "the copy keeps the row's last letter");
+            }));
+            *outcome.borrow_mut() = Some(checked);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    match checked.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => panic!("the checks never ran"),
+    }
+}

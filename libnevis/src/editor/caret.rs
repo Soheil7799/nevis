@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gpui::{App, Bounds, Context, SharedString, Stateful, Div, Window, accesskit, point, prelude::*};
+use gpui::{App, Bounds, Context, Div, LineLayout, SharedString, Stateful, Window, accesskit, point, prelude::*};
 
 use super::Editor;
 use crate::a11y::TextRuns;
@@ -29,8 +30,9 @@ pub(super) struct CaretState {
     /// The last runs built and the whole text as a value (none above the limit, nor in the
     /// rendered view), kept while the text and selection stay (a blink redraws the editor).
     runs: Option<(Key, Rc<TextRuns>, Option<SharedString>)>,
-    /// The runs placed on screen, and the hash of the layout they were placed for.
-    placed: Option<(u64, Rc<TextRuns>)>,
+    /// The runs placed on screen, the hash of the layout they were placed for, and its
+    /// paragraphs' shapings (held, so no new shaping reuses an address that hash took).
+    placed: Option<(u64, Rc<TextRuns>, Vec<Arc<LineLayout>>)>,
     pushed: Pushed,
     /// How many times runs were built or placed (a blink frame builds none).
     #[cfg(test)]
@@ -119,11 +121,12 @@ impl Editor {
         (scale.to_bits(), f32::from(self.text_left).to_bits(), self.font_size.to_bits()).hash(&mut hasher);
         (&self.theme.body, &self.theme.mono).hash(&mut hasher);
         for s in self.laid_out() {
-            (s.line, s.start, s.len, s.drawn).hash(&mut hasher);
+            // The shaping too: a paragraph shaped again (another font) draws elsewhere.
+            (s.line, s.start, s.len, s.drawn, Arc::as_ptr(&s.shaped)).hash(&mut hasher);
             [s.top, s.height, s.line_height, s.lines.width].map(|p| f32::from(p).to_bits()).hash(&mut hasher);
         }
         let layout = hasher.finish();
-        if let Some((built, placed)) = &self.caret.placed
+        if let Some((built, placed, _)) = &self.caret.placed
             && *built == layout
         {
             return placed.clone();
@@ -144,7 +147,8 @@ impl Editor {
         {
             self.caret.builds += 1;
         }
-        self.caret.placed = Some((layout, placed.clone()));
+        let shapings = self.laid_out().iter().map(|s| s.shaped.clone()).collect();
+        self.caret.placed = Some((layout, placed.clone(), shapings));
         placed
     }
 
@@ -225,6 +229,10 @@ mod tests {
             window.update(cx, |e, _, _| e.pending_scroll = px(30.)).unwrap();
             draw(window, cx);
             let (scrolled, after_scroll) = place(cx);
+            // Shaped again in place (a word turned bold, its rows as they were): placed again.
+            window.update(cx, |e, _, _| e.shown[0].shaped = Default::default()).unwrap();
+            let (_, after_reshape) = place(cx);
+            draw(window, cx);
             window.update(cx, |e, window, cx| e.edit(0..0, "x", false, window, cx)).unwrap();
             draw(window, cx);
             let (_, after_edit) = place(cx);
@@ -234,13 +242,15 @@ mod tests {
                 after_frames - built,
                 usize::from(Rc::ptr_eq(&first, &scrolled)),
                 after_scroll - after_frames,
-                after_edit - after_scroll,
+                after_reshape - after_scroll,
+                after_edit - after_reshape,
                 usize::from(placed > 5),
                 usize::from(first.run_bounds().last().is_some_and(Option::is_none)),
             ]);
         });
         // Built and placed once; the same through the frames; placed again when scrolled, built
-        // and placed again on an edit; the first lines on screen have places, the last none.
-        assert_eq!(*out.borrow(), [2, 1, 0, 0, 1, 2, 1, 1]);
+        // and placed again on an edit; placed again when shaped again; the first lines on screen
+        // have places, the last none.
+        assert_eq!(*out.borrow(), [2, 1, 0, 0, 1, 1, 2, 1, 1]);
     }
 }

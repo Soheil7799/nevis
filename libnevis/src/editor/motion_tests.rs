@@ -163,6 +163,22 @@ fn a_closer_typed_by_hand_or_left_by_the_caret_is_typed_not_stepped_over() {
 }
 
 #[test]
+fn a_pair_outlives_undoing_an_ime_step_inside_it() {
+    with_editor(String::new(), async move |window, cx| {
+        set(window, cx, |_, _| {});
+        typed(window, "(", cx);
+        // An IME composes and commits a Persian letter in the pair: a step with no pairs.
+        window.update(cx, |e, window, cx| e.replace_and_mark_text_in_range(None, "ک", None, window, cx)).unwrap();
+        typed(window, "ک", cx);
+        assert_eq!(text(window, cx), "(ک)");
+        assert_eq!(press(window, Undo, cx), 1);
+        assert_eq!(text(window, cx), "()");
+        typed(window, ")", cx);
+        assert_eq!(text(window, cx), "()", "the closer is still stepped over");
+    });
+}
+
+#[test]
 fn a_callout_completed_in_an_auto_closed_bracket_is_closed_once() {
     with_editor(String::new(), async move |window, cx| {
         set(window, cx, |_, _| {});

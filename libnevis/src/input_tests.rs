@@ -425,3 +425,31 @@ fn a_double_click_on_a_dot_after_a_word_takes_the_dot() {
         }
     });
 }
+
+#[test]
+fn a_click_past_a_row_broken_inside_a_word_lands_after_its_last_letter() {
+    with_input(|i| i.multi_line(true), async |window, cx| {
+        type_in(window, "https://example.com/a/very/long/path/that/wraps/onto/the/next/row", cx);
+        draw(window, cx);
+        let lh = line_height(window, cx);
+        let (origin, next) = read(window, cx, |i| {
+            let laid = i.laid.as_ref().unwrap();
+            let next = (1..i.text().len()).find(|&n| laid.lines.caret(n).y > px(0.)).expect("the URL wraps");
+            (laid.origin, next)
+        });
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: origin + point(px(290.), lh / 2.),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        })
+        .unwrap();
+        assert_eq!(read(window, cx, |i| i.cursor()), next, "after the first row's last letter");
+        // Drawn at the first row's end.
+        assert_eq!(read(window, cx, |i| i.row_end), Some(next));
+    });
+}

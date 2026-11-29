@@ -272,10 +272,12 @@ impl Painted {
         self.lines().spans(range.start, range.end).into_iter().map(|b| Bounds::new(b.origin + origin, b.size)).collect()
     }
 
-    /// The caret position nearest to `p` (window coordinates, anywhere: clamped to the text).
+    /// The caret position nearest to `p` (window coordinates, anywhere: clamped to the text);
+    /// past a row broken inside a word, after its last letter (as the editor's).
     pub fn index_at(&self, p: Point<Pixels>) -> usize {
+        let hit = self.lines().index_and_side_at(p - self.bounds().origin);
         // A truncated row's layout can index past its own text, into the ellipsis.
-        floor_boundary(&self.text, self.lines().index_at(p - self.bounds().origin))
+        floor_boundary(&self.text, hit.row_end.unwrap_or(hit.index))
     }
 
     /// The byte of the glyph under `p`, if `p` is on one (not the nearest caret position, which
@@ -565,9 +567,6 @@ impl<K: Copy + Ord + Hash + 'static> SelectableText<K> {
 fn a11y_part<K: Copy + Ord>(selection: Selection<K>, key: &K, text: &str) -> Option<(usize, usize)> {
     let range = selection.range_in(key, text).filter(|r| !r.is_empty())?;
     Some(if selection.head < selection.anchor { (range.end, range.start) } else { (range.start, range.end) })
-}
-
-impl<K: Copy + Ord + Hash + 'static> SelectableText<K> {
 }
 
 impl<K: Copy + Ord + Hash + 'static> Element for SelectableText<K> {

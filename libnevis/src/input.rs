@@ -260,6 +260,9 @@ pub struct Input {
     keep_goal: bool,
     selecting: bool,
     drag: (Unit, Range<usize>),
+    /// A click past a row broken inside a word put the caret here, after its last letter: drawn
+    /// at that row's end, not the next row's start (as the editor's).
+    row_end: Option<usize>,
 
     /// Bumped whenever what shows changes (the text, the composition, the style or the
     /// placeholder): it keys the shaped lines, the rope and the last layout.
@@ -321,6 +324,7 @@ impl Input {
             keep_goal: false,
             selecting: false,
             drag: (Unit::Char, 0..0),
+            row_end: None,
             version: 0,
             shaped: None,
             rope: None,
@@ -517,6 +521,7 @@ impl Input {
     /// What shows changed: shaped anew on the next layout.
     fn changed(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.row_end = None;
     }
 
     /// `text` as this input holds it: Windows and old Mac line breaks as `\n`, and in one line
@@ -536,6 +541,7 @@ impl Input {
     /// A caret move: ends the undo step and, unless it is ↑ ↓, forgets the goal.
     fn moved(&mut self) {
         self.history.seal();
+        self.row_end = None;
         if !std::mem::take(&mut self.keep_goal) {
             self.goal = None;
         }
@@ -624,14 +630,16 @@ impl Input {
 
     /// The byte under `p` on screen; `None` until the text is laid out as it is now.
     fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
-        self.hit_at(p).map(|(at, _)| at)
+        self.hit_at(p).map(|(at, ..)| at)
     }
 
-    /// The byte under `p` on screen and the glyph there, if `p` is on one.
-    fn hit_at(&self, p: Point<Pixels>) -> Option<(usize, Option<usize>)> {
+    /// The byte under `p` on screen, the glyph there if `p` is on one, and whether `p` is past
+    /// a row broken inside a word: the byte is then the one after its last letter
+    /// ([`crate::lines::Hit::row_end`]).
+    fn hit_at(&self, p: Point<Pixels>) -> Option<(usize, Option<usize>, bool)> {
         let laid = self.laid_out()?;
         let hit = laid.lines.index_and_side_at(p - laid.origin);
-        Some((hit.index.min(self.text.len()), hit.glyph))
+        Some((hit.row_end.unwrap_or(hit.index).min(self.text.len()), hit.glyph, hit.row_end.is_some()))
     }
 
     fn step(&mut self, left: bool, select: bool, cx: &mut Context<Self>) {
@@ -873,7 +881,7 @@ impl Input {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Laid out for another text (edited since the last frame): wait for the next one.
-        let Some((at, glyph)) = self.hit_at(e.position) else { return };
+        let Some((at, glyph, past_row_end)) = self.hit_at(e.position) else { return };
         self.end_composition();
         self.selecting = true;
         let unit = match e.click_count {
@@ -883,7 +891,9 @@ impl Input {
         };
         if unit == Unit::Char {
             self.drag = (unit, at..at);
-            return self.place(at, e.modifiers.shift, cx);
+            self.place(at, e.modifiers.shift, cx);
+            self.row_end = (past_row_end && self.sel == (at..at)).then_some(at);
+            return;
         }
         let range = self.unit_at(unit, at, glyph);
         self.drag = (unit, range.clone());
@@ -894,7 +904,7 @@ impl Input {
         if !self.selecting {
             return;
         }
-        let Some((at, glyph)) = self.hit_at(e.position) else { return };
+        let Some((at, glyph, _)) = self.hit_at(e.position) else { return };
         let (unit, anchor) = self.drag.clone();
         if unit == Unit::Char {
             return self.place(at, true, cx);
@@ -1300,7 +1310,13 @@ impl Element for InputElement {
             let lines = Lines::new(shown, shaped.iter().map(|l| &***l), width, line_height);
 
             // Keep the caret's row in view after it moved; leave a wheel or a scrollbar alone.
-            let caret = if input.text.is_empty() { point(px(0.), px(0.)) } else { lines.caret(input.cursor()) };
+            let caret = if input.text.is_empty() {
+                point(px(0.), px(0.))
+            } else if input.row_end == Some(input.cursor()) && input.sel.is_empty() {
+                lines.caret_at_row_end(input.cursor())
+            } else {
+                lines.caret(input.cursor())
+            };
             // The caret's left edge: before its x in a right-to-left line.
             let caret_left = if input.rtl() { caret.x - px(2.) } else { caret.x };
             let extent = (line_height * lines.row_count() as f32 - bounds.size.height).max(px(0.));
