@@ -858,7 +858,7 @@ impl ShapeWord {
                         span_rtl,
                     );
                     // nevis: a right-to-left word's runs go right to left (see below).
-                    if span_rtl {
+                    if span_rtl && shaping == Shaping::Advanced {
                         let added = glyphs.len() - before;
                         glyphs.rotate_right(added);
                     }
@@ -878,10 +878,11 @@ impl ShapeWord {
                     word_range.end,
                     span_rtl,
                 );
-                // nevis: each run's glyphs come in visual order (left to right), so in a
-                // right-to-left word a later run goes left of the earlier ones, not after them:
-                // "مس…" with "…" in another font drew the ellipsis on the word's right.
-                if span_rtl {
+                // nevis: Advanced shaping gives each run's glyphs in visual order (left to
+                // right), so in a right-to-left word a later run goes left of the earlier ones,
+                // not after them: "مس…" with "…" in another font drew the ellipsis on the
+                // word's right. Basic shaping (`shape_skip`) keeps logical order: no move.
+                if span_rtl && shaping == Shaping::Advanced {
                     let added = glyphs.len() - before;
                     glyphs.rotate_right(added);
                 }

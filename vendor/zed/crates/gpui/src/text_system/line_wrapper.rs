@@ -39,6 +39,8 @@ pub struct LineWrapper {
 pub(crate) struct CharWidthCache {
     ascii: [Option<Pixels>; 128],
     other: HashMap<char, Pixels>,
+    /// nevis: where `truncate_line_shaped` cut each line it was asked for.
+    shaped_cuts: HashMap<ShapedCutKey, Option<usize>>,
 }
 
 impl Default for CharWidthCache {
@@ -46,6 +48,7 @@ impl Default for CharWidthCache {
         Self {
             ascii: [None; 128],
             other: HashMap::default(),
+            shaped_cuts: HashMap::default(),
         }
     }
 }
@@ -352,6 +355,9 @@ impl LineWrapper {
         runs: &'a [TextRun],
         truncate_from: TruncateFrom,
     ) -> (SharedString, Cow<'a, [TextRun]>) {
+        // nevis: shortcut: Middle truncation of right-to-left text still sums isolated
+        // character widths (cuts too early); measure it shaped as Start and End are once a
+        // host truncates Persian in the middle.
         if truncate_from == TruncateFrom::Middle {
             if let Some((front_end_ix, back_start_ix)) =
                 self.should_truncate_line_middle(&line, truncate_width, truncation_affix)
@@ -376,9 +382,15 @@ impl LineWrapper {
 
         // nevis: per-character widths (isolated glyphs in this wrapper's font) overestimate
         // joined Persian or Arabic letters drawn in a fallback font, so the cut came far too
-        // early. Right-to-left lines are measured shaped; the rest stays as it was.
-        if truncate_from == TruncateFrom::End && line.chars().any(is_right_to_left) {
-            return self.truncate_line_end_shaped(line, truncate_width, truncation_affix, runs);
+        // early. Lines with a right-to-left letter are measured shaped; the rest stays as it was.
+        if line.chars().any(is_right_to_left) {
+            return self.truncate_line_shaped(
+                line,
+                truncate_width,
+                truncation_affix,
+                runs,
+                truncate_from,
+            );
         }
 
         if let Some(truncate_ix) =
@@ -404,48 +416,106 @@ impl LineWrapper {
         }
     }
 
-    /// nevis: `line`'s longest start, cut at a grapheme boundary, that fits `truncate_width`
-    /// with the affix after it, measured as shaped (affix included); `line` itself if it fits.
-    fn truncate_line_end_shaped<'a>(
+    /// nevis: `line` truncated at its end or start (not Middle), measured as shaped, affix
+    /// included: the longest part, cut at a grapheme boundary, that fits `truncate_width`
+    /// with the affix; `line` itself if it fits; an empty line if not even the affix fits.
+    /// The cut is remembered per line, width, affix, side and font runs, so a steady frame
+    /// shapes nothing.
+    fn truncate_line_shaped<'a>(
         &mut self,
         line: SharedString,
         truncate_width: Pixels,
         truncation_affix: &str,
         runs: &'a [TextRun],
+        truncate_from: TruncateFrom,
     ) -> (SharedString, Cow<'a, [TextRun]>) {
-        let fits = |text: &str, runs: &[TextRun]| {
-            let font_runs: Vec<FontRun> = runs
+        let key = ShapedCutKey {
+            line: line.clone(),
+            width: truncate_width.as_f32().to_bits(),
+            affix: SharedString::from(truncation_affix.to_owned()),
+            from: truncate_from,
+            runs: runs
                 .iter()
                 .map(|run| FontRun {
                     len: run.len,
                     font_id: self.text_system.resolve_font(&run.font),
                 })
-                .collect();
-            let layout = self
-                .text_system
-                .platform_text_system
-                .layout_line(text, self.font_size, &font_runs);
-            layout.width <= truncate_width
+                .collect(),
         };
-        if fits(&line, runs) {
-            return (line, Cow::Borrowed(runs));
+        let cut = match self.char_widths.shaped_cuts.get(&key) {
+            Some(&cut) => cut,
+            None => {
+                let cut = self.shaped_cut(&key, runs, truncate_width);
+                let cuts = &mut self.char_widths.shaped_cuts;
+                if cuts.len() >= MAX_SHAPED_CUTS {
+                    cuts.clear();
+                }
+                cuts.insert(key, cut);
+                cut
+            }
+        };
+        let whole = if truncate_from == TruncateFrom::Start { 0 } else { line.len() };
+        match cut {
+            Some(cut) if cut == whole => (line, Cow::Borrowed(runs)),
+            Some(cut) => {
+                let mut result = String::new();
+                push_truncated(&mut result, &line, cut, truncation_affix, truncate_from);
+                let mut runs = runs.to_vec();
+                update_runs_after_truncation(&result, truncation_affix, &mut runs, truncate_from);
+                (result.into(), Cow::Owned(runs))
+            }
+            None => {
+                let empty = runs.first().map(|run| TextRun { len: 0, ..run.clone() });
+                (SharedString::default(), Cow::Owned(empty.into_iter().collect()))
+            }
         }
-        let truncated = |end: usize| {
-            let kept = line[..end]
-                .trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
-            let result = SharedString::from(format!("{kept}{truncation_affix}"));
-            let mut runs = runs.to_vec();
-            update_runs_after_truncation(&result, truncation_affix, &mut runs, TruncateFrom::End);
-            (result, runs)
+    }
+
+    /// nevis: where to cut `key.line` (see `truncate_line_shaped`): a byte index, the end of
+    /// the part kept (End) or its start (Start), or `None` when not even the affix fits.
+    fn shaped_cut(&self, key: &ShapedCutKey, runs: &[TextRun], width: Pixels) -> Option<usize> {
+        let line = &key.line;
+        let start = key.from == TruncateFrom::Start;
+        let (mut text, mut probe_runs, mut font_runs) = (String::new(), Vec::new(), Vec::new());
+        let mut fits = |cut: usize| {
+            text.clear();
+            probe_runs.clear();
+            probe_runs.extend_from_slice(runs);
+            if cut == if start { 0 } else { line.len() } {
+                text.push_str(line);
+            } else {
+                push_truncated(&mut text, line, cut, &key.affix, key.from);
+                update_runs_after_truncation(&text, &key.affix, &mut probe_runs, key.from);
+            }
+            // The runs kept are the first ones (End) or the last ones (Start).
+            let skip = if start { key.runs.len() - probe_runs.len() } else { 0 };
+            font_runs.clear();
+            font_runs.extend(key.runs[skip..].iter().zip(&probe_runs).map(|(font, run)| {
+                FontRun {
+                    len: run.len,
+                    font_id: font.font_id,
+                }
+            }));
+            let platform = &self.text_system.platform_text_system;
+            platform.layout_line(&text, self.font_size, &font_runs).width <= width
         };
-        // A longer start is wider, so the starts that fit come first.
-        let ends: Vec<usize> = line.grapheme_indices(true).map(|(ix, _)| ix).collect();
-        let fitting = ends.partition_point(|&end| {
-            let (result, runs) = truncated(end);
-            fits(&result, &runs)
-        });
-        let (result, runs) = truncated(ends[fitting.saturating_sub(1)]);
-        (result, Cow::Owned(runs))
+        // From keeping nothing (the affix alone) to keeping the whole line.
+        let mut cuts: Vec<usize> = line
+            .grapheme_indices(true)
+            .map(|(ix, _)| ix)
+            .chain([line.len()])
+            .collect();
+        if start {
+            cuts.reverse();
+        }
+        // Assumed: keeping more is wider, so the cuts that fit come first. Arabic script can
+        // break that (a joining form or a lam-alef ligature can make a longer part narrower),
+        // so step back from the cut found until one fits.
+        let mut fitting = cuts.partition_point(|&cut| fits(cut));
+        while fitting > 0 && !fits(cuts[fitting - 1]) {
+            fitting -= 1;
+        }
+        fitting.checked_sub(1).map(|ix| cuts[ix])
     }
 
     /// Truncate text to fit within a given number of wrapped lines.
@@ -479,6 +549,9 @@ impl LineWrapper {
             return self.truncate_line(text, wrap_width, truncation_affix, runs, truncate_from);
         }
 
+        // nevis: shortcut: right-to-left text clamped to more than one line still sums
+        // isolated character widths (cuts too early, the last line short); measure it shaped
+        // as `truncate_line_shaped` does once a host clamps Persian to several lines.
         let affix_width: Pixels = truncation_affix
             .chars()
             .map(|c| self.width_for_char(c))
@@ -635,9 +708,47 @@ fn width_for_char(
 }
 
 /// nevis: a letter of a right-to-left script (Hebrew, Arabic, Syriac, Thaana, N'Ko and their
-/// presentation forms and supplements).
+/// presentation forms and supplements). Digits and punctuation are not, so a date in Arabic
+/// digits or a lone "،" is truncated as before.
 fn is_right_to_left(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+    c.is_alphabetic()
+        && matches!(
+            c as u32,
+            0x0590..=0x08FF
+                | 0xFB1D..=0xFDFF
+                | 0xFE70..=0xFEFC
+                | 0x10800..=0x10FFF
+                | 0x1E800..=0x1EFFF
+        )
+}
+
+/// nevis: a shaped truncation asked for: the line, the width (its bits), the affix, the side
+/// and the line's font runs. The font size is the wrapper's.
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct ShapedCutKey {
+    line: SharedString,
+    width: u32,
+    affix: SharedString,
+    from: TruncateFrom,
+    runs: Vec<FontRun>,
+}
+
+/// nevis: how many shaped cuts a wrapper's cache keeps before it starts over.
+const MAX_SHAPED_CUTS: usize = 256;
+
+/// nevis: `line` cut at `cut` with `affix` in place of what is cut off, pushed onto `out`. At
+/// the end, spaces and punctuation (ASCII and Persian) before the affix go too.
+fn push_truncated(out: &mut String, line: &str, cut: usize, affix: &str, from: TruncateFrom) {
+    if from == TruncateFrom::Start {
+        out.push_str(affix);
+        out.push_str(&line[cut..]);
+    } else {
+        let trimmed = |c: char| {
+            c.is_whitespace() || c.is_ascii_punctuation() || matches!(c, '،' | '؛' | '؟')
+        };
+        out.push_str(line[..cut].trim_end_matches(trimmed));
+        out.push_str(affix);
+    }
 }
 
 fn update_runs_after_truncation(

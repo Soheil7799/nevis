@@ -151,17 +151,41 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   - Cut too early: `gpui/src/text_system/line_wrapper.rs` `should_truncate_line` (End) summed
     each character's width as an isolated glyph in the element's primary font. Persian letters
     join and come from a fallback font, so the sum was far too wide: a 200 px box kept 158 px.
-    `truncate_line` now measures an End truncation of a line with a right-to-left letter shaped
-    (`truncate_line_end_shaped`): it lays out the kept start plus the affix with the line's runs
-    and binary-searches grapheme boundaries for the longest that fits. Every other line (all
-    left-to-right text), and Start and Middle, are truncated as before.
+    `truncate_line` now measures End and Start truncation of a line with a right-to-left letter
+    (`is_right_to_left`: letters only, so digits or a lone "،" take the old path) shaped, in
+    `truncate_line_shaped`:
+    - it lays out the kept part plus the affix with the line's font runs and binary-searches
+      the grapheme boundaries, the whole line being the last candidate (no separate check);
+    - width is assumed to grow with the part kept; a joining form or a lam-alef ligature can
+      break that, so it steps back from the cut found until one fits;
+    - if not even the affix fits, the line becomes empty (the old path, kept for
+      left-to-right text, still gives a lone "…" that overflows);
+    - at the end, spaces, ASCII punctuation and "،", "؛", "؟" before the affix are dropped;
+    - each cut is remembered in the wrapper's cache (`CharWidthCache::shaped_cuts`, keyed by
+      line, width, affix, side and font runs, cleared at 256 entries), so a steady frame
+      shapes nothing, and the probes reuse one text and run buffer.
 
-  Tested by `libnevis` `bidi::truncation::a_persian_title_ends_in_an_ellipsis_at_its_left`
-  (four widths: the text is a grapheme-cut start of the title plus "…", drawn inside the box, the
-  ellipsis left of every kept glyph, and one more grapheme with the ellipsis does not fit); it
-  fails without either change. `an_english_title_ends_in_an_ellipsis_at_its_right` pins the
-  left-to-right results recorded with the unpatched code. Carry it to loom; upstream only with
-  the maintainer's OK.
+    Every other line (all left-to-right text) is truncated as before. Not done, marked
+    `shortcut:` in the code: Middle truncation and `truncate_wrapped_line` with more than one
+    line still sum isolated character widths for right-to-left text (they cut too early).
+
+  Tested by `libnevis` `bidi::truncation`, in a headless window of truncating boxes with the
+  bundled fonts. Each truncated box must show a grapheme-cut part of the title plus "…" on the
+  cut side, drawn inside the box, with one more grapheme not fitting. The cases:
+  - Persian titles at several widths, one with Persian and Latin digits inside: the ellipsis
+    left of every kept glyph;
+  - every width from 30 to 200 px of a title with "،", "؛" and "؟": nothing dropped is kept
+    before the ellipsis;
+  - a Persian title truncated from the start: the ellipsis at its right;
+  - "Fix: بررسی …", a left-to-right paragraph (UAX #9: its first strong letter is Latin), so
+    the ellipsis takes the paragraph's direction: at its right;
+  - a 5 px box: empty.
+
+  All but the English one fail on the unpatched code. Without the cosmic-text change
+  the Persian ones fail, and without "،؛؟" the every-width one does.
+  `an_english_title_ends_in_an_ellipsis_at_its_right` pins the left-to-right results (and the
+  5 px "…") recorded with the unpatched code. Carry it to loom; upstream only with the
+  maintainer's OK.
 
 ## cosmic-text 0.19.0, vendored with four local fixes (nevis only)
 
@@ -208,8 +232,9 @@ Runs inside a right-to-left word (asked for by loom, 2026-11-29), marked `// nev
 time, and each run's glyphs come in visual order (left to right). The runs were appended in
 logical order, so in a right-to-left word a later run landed right of the earlier ones: "مس…"
 with the "…" in another font drew the ellipsis between the word and the one before it. In a
-right-to-left word each run now goes before the glyphs already shaped (`rotate_right`).
-Left-to-right words are unchanged. Tested by `libnevis`
+right-to-left word each run now goes before the glyphs already shaped (`rotate_right`), with
+`Shaping::Advanced` only: `Shaping::Basic` (`shape_skip`) gives glyphs in logical order, which
+the line's reversal already handles. Left-to-right words are unchanged. Tested by `libnevis`
 `bidi::truncation::a_persian_title_ends_in_an_ellipsis_at_its_left` (see "Truncating
 right-to-left text" above), which fails without it. Carry it to loom; upstream only with the
 maintainer's OK.

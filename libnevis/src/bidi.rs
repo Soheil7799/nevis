@@ -1076,10 +1076,11 @@ mod clipped_paint {
 
 #[cfg(test)]
 mod truncation {
-    //! A one-line `truncate()` box keeps the text's logical start and puts the ellipsis at its
-    //! logical end: the left for a right-to-left line (vendor/PATCHES.md, "Truncating
-    //! right-to-left text"). Asked for by loom: a Persian sidebar title showed the ellipsis
-    //! between words, with a cut word at the far left.
+    //! A one-line truncating box keeps the text's logical start (or end, truncating from the
+    //! start), cut at a grapheme boundary where the shaped text with the ellipsis still fits,
+    //! and puts the ellipsis on the cut side: the left of a right-to-left line's end
+    //! (vendor/PATCHES.md, "Truncating right-to-left text"). Asked for by loom: a Persian
+    //! sidebar title showed the ellipsis between words, with a cut word at the far left.
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1089,108 +1090,221 @@ mod truncation {
     };
     use unicode_segmentation::UnicodeSegmentation;
 
-    /// A `width` px box truncating `title`, in Onest falling back to Vazirmatn (as a host's UI
-    /// font does); `layout` gets the text element's layout.
-    struct Title {
-        title: SharedString,
+    const ROW: f32 = 24.;
+
+    /// One truncating box: its title, its width and whether it truncates from the start.
+    #[derive(Clone, Copy)]
+    struct Case {
+        title: &'static str,
         width: f32,
-        layout: Rc<RefCell<Option<TextLayout>>>,
+        start: bool,
     }
 
-    impl Render for Title {
+    fn end(title: &'static str, width: f32) -> Case {
+        Case { title, width, start: false }
+    }
+
+    /// One box per case, a row each, in Onest falling back to Vazirmatn (as a host's UI font
+    /// does); `layouts` gets each text element's layout.
+    struct Titles {
+        cases: Vec<Case>,
+        layouts: Rc<RefCell<Vec<TextLayout>>>,
+    }
+
+    impl Render for Titles {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let text = StyledText::new(self.title.clone());
-            *self.layout.borrow_mut() = Some(text.layout().clone());
-            div().flex().child(
-                div()
-                    .w(px(self.width))
+            let mut layouts = self.layouts.borrow_mut();
+            layouts.clear();
+            div().flex().flex_col().children(self.cases.iter().map(|case| {
+                let text = StyledText::new(case.title);
+                layouts.push(text.layout().clone());
+                let row = div()
+                    .h(px(ROW))
+                    .w(px(case.width))
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .font(crate::fonts::font("Onest".into(), gpui::FontWeight::NORMAL))
-                    .text_size(px(14.))
-                    .child(text),
-            )
+                    .text_size(px(14.));
+                let row = if case.start { row.text_ellipsis_start() } else { row.text_ellipsis() };
+                div().flex().child(row.child(text))
+            }))
         }
     }
 
-    /// What the box shows: its text, its glyphs as (byte index, x) left to right, the left and
-    /// right edges of the glyph sprites drawn, and how wide the kept text is with one more
-    /// grapheme of the title and the ellipsis, shaped as the box shapes it.
-    type Shown = (String, Vec<(usize, f32)>, (f32, f32), f32);
+    /// What a box shows.
+    struct Shown {
+        text: String,
+        /// Its glyphs as (byte index, x), left to right.
+        glyphs: Vec<(usize, f32)>,
+        /// The left and right edges of the glyph sprites drawn in its row.
+        sprites: (f32, f32),
+        /// The kept text with one more grapheme of the title and the ellipsis, shaped as the
+        /// box shapes it: how wide it is.
+        longer: f32,
+    }
 
-    fn truncated(title: &'static str, width: f32) -> Shown {
-        let out = Rc::new(RefCell::new(None));
+    /// Truncating drops these before an ellipsis at the end.
+    fn dropped(c: char) -> bool {
+        c.is_whitespace() || c.is_ascii_punctuation() || matches!(c, '،' | '؛' | '؟')
+    }
+
+    /// The title with one more grapheme kept than in `text`, and the ellipsis.
+    fn one_more(case: Case, text: &str) -> String {
+        if case.start {
+            let kept = text.strip_prefix('…').unwrap_or(text).len();
+            let cut = case.title.len() - kept;
+            let more = case.title[..cut].graphemes(true).next_back().map_or(0, str::len);
+            format!("…{}", &case.title[cut - more..])
+        } else {
+            let kept = text.strip_suffix('…').unwrap_or(text).len();
+            let rest = case.title[kept..].trim_start_matches(dropped);
+            let next = case.title.len() - rest.len() + rest.graphemes(true).next().map_or(0, str::len);
+            format!("{}…", &case.title[..next])
+        }
+    }
+
+    fn shown(cases: Vec<Case>) -> Vec<Shown> {
+        let out = Rc::new(RefCell::new(Vec::new()));
         let into = out.clone();
         let open = move |cx: &mut gpui::App| {
             let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
             cx.text_system().add_fonts(vec![onest.into()]).unwrap();
             crate::fonts::load(cx);
-            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(600.), px(100.)) };
+            let height = ROW * cases.len() as f32 + 10.;
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(600.), px(height)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            let layout = Rc::new(RefCell::new(None));
-            let window = cx
-                .open_window(options, |_, cx| cx.new(|_| Title { title: title.into(), width, layout: layout.clone() }))
-                .unwrap();
-            (window, layout)
+            let layouts = Rc::new(RefCell::new(Vec::new()));
+            let view = Titles { cases: cases.clone(), layouts: layouts.clone() };
+            (cx.open_window(options, |_, cx| cx.new(|_| view)).unwrap(), layouts, cases)
         };
-        crate::headless(open, async move |(window, layout), cx| {
+        crate::headless(open, async move |(window, layouts, cases), cx| {
             let sprites = cx
                 .update_window(window.into(), |_, window, cx| {
                     window.draw(cx).clear(cx);
                     let scene = window.rendered_scene();
                     let scale = window.scale_factor();
-                    let all = scene.monochrome_sprites.iter().map(|s| s.bounds).chain(scene.subpixel_sprites.iter().map(|s| s.bounds));
-                    all.fold((f32::MAX, f32::MIN), |(l, r), b| (l.min(b.left().0 / scale), r.max(b.right().0 / scale)))
+                    let mut rows = vec![(f32::MAX, f32::MIN); cases.len()];
+                    for b in scene.monochrome_sprites.iter().map(|s| s.bounds).chain(scene.subpixel_sprites.iter().map(|s| s.bounds)) {
+                        let row = ((b.origin.y.0 + b.size.height.0 / 2.) / scale / ROW) as usize;
+                        let (l, r) = &mut rows[row];
+                        (*l, *r) = (l.min(b.left().0 / scale), r.max(b.right().0 / scale));
+                    }
+                    rows
                 })
                 .unwrap();
-            let layout = layout.borrow().clone().unwrap();
-            let line = &layout.line_layouts()[0];
-            let mut glyphs: Vec<(usize, f32)> =
-                line.unwrapped_layout.runs.iter().flat_map(|r| &r.glyphs).map(|g| (g.index, g.position.x.as_f32())).collect();
-            glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let text = layout.text();
-            let kept = text.strip_suffix('…').unwrap_or(&text).len();
-            // The next grapheme that is kept (truncating drops spaces before the ellipsis).
-            let rest = title[kept..].trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
-            let next = title.len() - rest.len() + rest.graphemes(true).next().map_or(0, str::len);
-            let longer = SharedString::from(format!("{}…", &title[..next]));
-            let run = gpui::TextRun {
-                len: longer.len(),
-                font: crate::fonts::font("Onest".into(), gpui::FontWeight::NORMAL),
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let longer = cx
-                .update_window(window.into(), |_, window, _| window.text_system().shape_line(longer, px(14.), &[run], None).width.as_f32())
-                .unwrap();
-            *into.borrow_mut() = Some((text, glyphs, sprites, longer));
+            let layouts = layouts.borrow().clone();
+            for ((case, layout), sprites) in cases.into_iter().zip(layouts).zip(sprites) {
+                let mut glyphs: Vec<(usize, f32)> = layout.line_layouts()[0]
+                    .unwrapped_layout
+                    .runs
+                    .iter()
+                    .flat_map(|r| &r.glyphs)
+                    .map(|g| (g.index, g.position.x.as_f32()))
+                    .collect();
+                glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let text = layout.text();
+                let longer = SharedString::from(one_more(case, &text));
+                let run = gpui::TextRun {
+                    len: longer.len(),
+                    font: crate::fonts::font("Onest".into(), gpui::FontWeight::NORMAL),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let longer = cx
+                    .update_window(window.into(), |_, window, _| window.text_system().shape_line(longer, px(14.), &[run], None).width.as_f32())
+                    .unwrap();
+                into.borrow_mut().push(Shown { text, glyphs, sprites, longer });
+            }
         });
-        out.take().unwrap()
+        out.take()
     }
 
-    /// `text` is `title`'s start, cut at a grapheme boundary, then "…", and is drawn inside the
-    /// box. Returns the kept length (the ellipsis's byte index).
-    fn assert_prefix(title: &str, text: &str, width: f32, sprites: (f32, f32)) -> usize {
-        let kept = text.strip_suffix('…').unwrap_or_else(|| panic!("{text:?} has no ellipsis"));
-        assert!(!kept.is_empty() && title.starts_with(kept), "{text:?} does not keep the start of {title:?}");
-        assert!(title.grapheme_indices(true).any(|(i, _)| i == kept.len()), "{text:?} cuts a grapheme");
-        assert!(sprites.0 >= -0.5 && sprites.1 <= width + 0.5, "{text:?}: glyphs drawn over {sprites:?}, past 0..{width}");
-        kept.len()
+    /// The box shows a grapheme-cut part of the title with the ellipsis on the cut side, drawn
+    /// inside the box, and one more grapheme would not fit. Returns the ellipsis's glyph x.
+    fn assert_truncated(case: Case, shown: &Shown) -> f32 {
+        let Shown { text, glyphs, sprites, longer } = shown;
+        let at = format!("{text:?} at {}", case.width);
+        let (kept, cut, ellipsis) = if case.start {
+            let kept = text.strip_prefix('…').unwrap_or_else(|| panic!("{at}: no ellipsis at the start"));
+            assert!(case.title.ends_with(kept), "{at}: does not keep the end of {:?}", case.title);
+            (kept, case.title.len() - kept.len(), 0)
+        } else {
+            let kept = text.strip_suffix('…').unwrap_or_else(|| panic!("{at}: no ellipsis at the end"));
+            assert!(case.title.starts_with(kept), "{at}: does not keep the start of {:?}", case.title);
+            assert!(!kept.ends_with(dropped), "{at}: a space or punctuation before the ellipsis");
+            (kept, kept.len(), kept.len())
+        };
+        assert!(!kept.is_empty(), "{at}: nothing kept");
+        assert!(case.title.grapheme_indices(true).any(|(i, _)| i == cut), "{at}: cuts a grapheme");
+        assert!(sprites.0 >= -0.5 && sprites.1 <= case.width + 0.5, "{at}: glyphs drawn over {sprites:?}");
+        assert!(*longer > case.width, "{at}: one more grapheme fits too ({longer} px)");
+        glyphs.iter().find(|g| g.0 == ellipsis).unwrap_or_else(|| panic!("{at}: no ellipsis glyph")).1
     }
 
-    /// Cut where the shaped text stops fitting: one more grapheme and the ellipsis is too wide.
+    /// Asserts each case truncated, its ellipsis left (`left`) or right of every other glyph.
+    fn assert_all(cases: Vec<Case>, left: bool) -> Vec<String> {
+        let shown = shown(cases.clone());
+        for (case, shown) in cases.into_iter().zip(&shown) {
+            let x = assert_truncated(case, shown);
+            let ellipsis = if case.start { 0 } else { shown.text.len() - '…'.len_utf8() };
+            let others = shown.glyphs.iter().filter(|g| g.0 != ellipsis);
+            let outside = others.clone().all(|g| if left { g.1 > x } else { g.1 < x });
+            assert!(outside, "{:?} at {}: the ellipsis is not at the {}: {:?}", shown.text, case.width, if left { "left" } else { "right" }, shown.glyphs);
+        }
+        shown.into_iter().map(|s| s.text).collect()
+    }
+
+    const PERSIAN: &str = "بررسی مستندات و رفع اشکال‌های نسخهٔ تازه";
+
     #[test]
     fn a_persian_title_ends_in_an_ellipsis_at_its_left() {
-        let title = "بررسی مستندات و رفع اشکال‌های نسخهٔ تازه";
-        for width in [90., 120., 150., 200.] {
-            let (text, glyphs, sprites, longer) = truncated(title, width);
-            eprintln!("{width}: {text:?} {glyphs:?}, one more: {longer}");
-            let kept = assert_prefix(title, &text, width, sprites);
-            assert!(longer > width, "{text:?} at {width}: one more grapheme fits too ({longer} px)");
-            let ellipsis = glyphs.iter().find(|g| g.0 == kept).unwrap_or_else(|| panic!("{text:?}: no ellipsis glyph"));
-            assert!(glyphs.iter().all(|g| g.0 == kept || g.1 > ellipsis.1), "{text:?} at {width}: the ellipsis is not at the left: {glyphs:?}");
+        assert_all([90., 120., 150., 200.].map(|w| end(PERSIAN, w)).to_vec(), true);
+    }
+
+    /// Digits inside a right-to-left line run left to right in it; the ellipsis still ends
+    /// the line at its left.
+    #[test]
+    fn a_persian_title_with_digits_ends_in_an_ellipsis_at_its_left() {
+        let title = "گزارش ۱۴۰۳ و 2025 برای بررسی مستندات تازه";
+        assert_all([70., 95., 120., 160., 200.].map(|w| end(title, w)).to_vec(), true);
+    }
+
+    /// Every width from 30 to 200 px (it fits whole at 208): never a cut grapheme, a space or
+    /// Persian punctuation ("،", "؛", "؟") before the ellipsis, never the ellipsis inside the
+    /// line, and always as much as fits.
+    #[test]
+    fn a_persian_title_truncates_well_at_every_width() {
+        let title = "بررسی، مستندات؛ و رفع اشکال‌ها؟ بله";
+        let cases: Vec<Case> = (30..200).step_by(2).map(|w| end(title, w as f32)).collect();
+        let texts = assert_all(cases, true);
+        assert!(texts.iter().any(|t| t.starts_with("بررسی…")), "{texts:?}");
+    }
+
+    /// Truncated from the start, a Persian title keeps its end and the ellipsis goes at its
+    /// right, where the line starts.
+    #[test]
+    fn a_persian_title_truncated_from_the_start_has_the_ellipsis_at_its_right() {
+        assert_all([90., 150.].map(|width| Case { title: PERSIAN, width, start: true }).to_vec(), false);
+    }
+
+    /// "Fix:" makes it a left-to-right paragraph (UAX #9: its first strong letter is Latin), so
+    /// the ellipsis after the cut Persian words resolves to the paragraph's direction and ends
+    /// the line at its right.
+    #[test]
+    fn a_mixed_title_in_a_left_to_right_line_ends_in_an_ellipsis_at_its_right() {
+        let title = "Fix: بررسی مستندات و رفع اشکال‌های نسخهٔ تازه";
+        assert_all([90., 130., 180.].map(|w| end(title, w)).to_vec(), false);
+    }
+
+    /// A box narrower than the ellipsis shows nothing rather than an ellipsis past its edges.
+    #[test]
+    fn a_persian_title_in_a_box_narrower_than_the_ellipsis_shows_nothing() {
+        let shown = shown(vec![end(PERSIAN, 5.), Case { title: PERSIAN, width: 5., start: true }]);
+        for s in shown {
+            assert_eq!(s.text, "");
         }
     }
 
@@ -1199,12 +1313,9 @@ mod truncation {
         let title = "Review the documents and fix the findings";
         // Recorded before right-to-left lines were measured shaped: left-to-right is unchanged.
         let expected = ["Review the…", "Review the docu…", "Review the documen…", "Review the documents and fi…"];
-        for (width, expected) in [90., 120., 150., 200.].into_iter().zip(expected) {
-            let (text, glyphs, sprites, _) = truncated(title, width);
-            assert_eq!(text, expected);
-            let kept = assert_prefix(title, &text, width, sprites);
-            let ellipsis = glyphs.iter().find(|g| g.0 == kept).unwrap();
-            assert!(glyphs.iter().all(|g| g.0 == kept || g.1 < ellipsis.1), "{text:?}: the ellipsis is not at the right");
-        }
+        let texts = assert_all([90., 120., 150., 200.].map(|w| end(title, w)).to_vec(), false);
+        assert_eq!(texts, expected);
+        // Narrower than the ellipsis: still the ellipsis alone, as before.
+        assert_eq!(shown(vec![end(title, 5.)])[0].text, "…");
     }
 }
