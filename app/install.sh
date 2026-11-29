@@ -11,7 +11,6 @@ cd "$(dirname "$0")/.."
 bindir="$HOME/.local/bin"
 apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor"
-units="$HOME/.config/systemd/user"
 source app/install-lib.sh
 check_older_nevis
 
@@ -40,7 +39,10 @@ systemctl --user daemon-reload
 # A later install of the same nevis leaves the service as it is.
 if $start; then
     systemctl --user enable nevis.service
-    systemctl --user restart nevis.service
+    # Started now only inside a desktop session; otherwise at the next login.
+    if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+        systemctl --user restart nevis.service
+    fi
 elif systemctl --user is-active --quiet nevis.service; then
     echo "nevis is running the previous build. To switch (its tabs come back next time):"
     echo "    systemctl --user restart nevis.service"

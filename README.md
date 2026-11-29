@@ -37,8 +37,8 @@ switches to it. Your tabs come back either way.
 
 Coming from an older nevis? This one takes its place: 0.4.0 (installed as `nevis-gpui`) is
 removed and its tabs come back here. GTK nevis (0.3.0 or older) had the same names, so it is
-replaced too; its open tabs and drafts stay in its own folder (`~/.local/state/nevis`), so
-save them in it before installing.
+replaced too, once you save its open tabs and drafts (they stay in `~/.local/state/nevis`)
+and install with `NEVIS_REPLACE_GTK=1 ./install.sh`.
 
 Its editor is [libnevis](https://github.com/Soheil7799/libnevis), a library of its own that
 loom uses too; cargo fetches it from a tag of that repository.

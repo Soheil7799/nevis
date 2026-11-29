@@ -72,18 +72,19 @@ cd "$(dirname "$0")"
 bindir="$HOME/.local/bin"
 apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor"
-units="$HOME/.config/systemd/user"
 source ./install-lib.sh
 
 if [[ "${1:-}" == --uninstall ]]; then
+    leave_nevis_gpui || true
     if gtk_nevis_installed; then
-        echo "This is GTK nevis's install, not this nevis's: left as it is." >&2
-        exit 1
+        systemctl --user daemon-reload 2>/dev/null || true
+        echo "nevis-gpui removed, if it was here. GTK nevis has the names nevis, nevis-app and"
+        echo "nevis.service here: they are left as they are."
+        exit 0
     fi
     systemctl --user disable --now nevis.service 2>/dev/null || true
     rm -f "$bindir/nevis-app" "$bindir/nevis" "$units/nevis.service" \
         "$apps/dev.shirvani.Nevis.desktop"
-    leave_nevis_gpui || true
     systemctl --user daemon-reload 2>/dev/null || true
     forget_defaults
     update-desktop-database -q "$apps" 2>/dev/null || true
@@ -127,6 +128,8 @@ or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch…), libxkbcommon and libxcb 
 desktop has them). Optional: Hunspell dictionaries for spell checking.
 
 Install:    ./install.sh          (NEVIS_DEFAULT=0 ./install.sh keeps your default editor)
+            Over GTK nevis (0.3.0 or older): save its open notes first, then
+            NEVIS_REPLACE_GTK=1 ./install.sh (its drafts stay in ~/.local/state/nevis).
 Open:       nevis notes.md   or   nevis ~/Notes
 Keys:       F1 lists every shortcut, Ctrl+Shift+P finds any command, Ctrl+, opens Settings.
 Uninstall:  ./install.sh --uninstall
