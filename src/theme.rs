@@ -303,7 +303,7 @@ pub fn choices() -> Vec<Palette> {
 }
 
 /// The user's own themes: `~/.config/nevis/themes/<id>.theme`, in the format of the built-in
-/// ones (`data/themes`), so that a generator (matugen) can write one.
+/// ones (nevis-core's `core/themes`), so that a generator (matugen) can write one.
 pub fn themes_dir() -> PathBuf {
     glib::user_config_dir().join("nevis").join("themes")
 }
