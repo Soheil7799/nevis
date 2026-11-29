@@ -416,7 +416,9 @@ impl Render for TooltipLayer {
             .text_color(hsla(c.text))
             .text_size(px(12.))
             .when(rtl, |d| d.flex_row_reverse().text_right())
-            .child(div().child(body))
+            // Shrinks to the box (a flex item's least width is its content's otherwise), so a long
+            // text wraps at MAX_WIDTH instead of running past it; a content tooltip too.
+            .child(div().flex_1().min_w_0().child(body))
             .children(keys.map(|keys| div().flex_none().text_color(muted(c)).child(fonts::text(keys, muted(c), None, &self.style.body))));
         let (seen, drawn, this) = (self.seen.clone(), self.drawn.clone(), cx.weak_entity());
         let (tip_hitbox, over_tip, this_for_paint) = (self.tip_hitbox.clone(), self.over_tip.clone(), this.clone());

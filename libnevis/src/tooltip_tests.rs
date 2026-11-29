@@ -160,6 +160,7 @@ impl Render for Probe {
             .size_full()
             .when(self.show_a, |d| d.child(cell("a", 100.).with_tooltip(&self.layer, Tooltip::new("Alpha"))))
             .child(cell("b", 180.).with_tooltip(&self.layer, Tooltip::new("Beta").keys("Ctrl+B")))
+            .child(cell("l", 400.).top(px(200.)).with_tooltip(&self.layer, Tooltip::new(LONG)))
             .child(cell("c", 300.).track_focus(&self.focus).with_tooltip(&self.layer, Tooltip::new("Gamma").focus(&self.focus)))
             .child(cell("h", 100.).top(px(250.)).with_tooltip(&self.layer, {
                 let built = self.built.clone();
@@ -171,6 +172,9 @@ impl Render for Probe {
             .child(self.layer.clone())
     }
 }
+
+/// A text much longer than a tooltip's widest box: it has to wrap.
+const LONG: &str = "loomd 0.7.5 runs your agents, jobs and bridges. It ran before this window (a service, or another window): closing this one leaves it running.";
 
 fn with_probe(test: impl AsyncFnOnce(WindowHandle<Probe>, &mut AsyncApp) + 'static) {
     let open = |cx: &mut gpui::App| {
@@ -563,3 +567,26 @@ fn keyboard_focus_in_a_cached_view_shows_its_tooltip_until_focus_or_the_view_goe
     assert_eq!(seen, [Some("Epsilon".into()), None, Some("Epsilon".into()), None]);
 }
 
+
+#[test]
+fn a_long_tooltip_wraps_inside_its_widest_box() {
+    with_probe(async move |window, cx| {
+        point_at(window, 440., 215., cx);
+        wait(window, 250, cx).await;
+        assert_eq!(shown(window, cx).as_deref(), Some(LONG));
+        cx.update_window(window.into(), |_, window, _| {
+            let scene = window.rendered_scene();
+            // The tooltip's box: the one bordered quad.
+            let tip = scene.quads.iter().find(|q| q.border_widths.top.0 > 0.).expect("the tooltip's box").bounds;
+            let scale = window.scale_factor();
+            assert!(tip.size.width.0 <= 360. * scale + 0.5, "box {tip:?} wider than 360 px");
+            assert!(tip.size.height.0 > 40. * scale, "box {tip:?} holds one line only: the text did not wrap");
+            let glyphs: Vec<_> = scene.monochrome_sprites.iter().map(|s| s.bounds).chain(scene.subpixel_sprites.iter().map(|s| s.bounds)).collect();
+            assert!(!glyphs.is_empty());
+            for g in glyphs {
+                assert!(g.origin.x >= tip.origin.x && g.origin.x + g.size.width <= tip.origin.x + tip.size.width, "glyph {g:?} outside {tip:?}");
+            }
+        })
+        .unwrap();
+    });
+}
