@@ -39,7 +39,7 @@ pub enum Scope {
 pub struct DefaultKey {
     /// As GPUI writes keystrokes: `"ctrl-shift-z"`.
     pub keys: &'static str,
-    /// The action's full name: `"libnevis::Undo"`.
+    /// The action's full name: `"libnevis::Undo"`, or `"zed::NoAction"` for a key taken away.
     pub action: &'static str,
     /// Where it works.
     pub scope: Scope,
@@ -336,7 +336,8 @@ mod tests {
     #[test]
     fn every_default_is_a_libnevis_action_under_the_hosts_context() {
         for row in DEFAULT_KEYS {
-            assert!(row.action.starts_with("libnevis::"), "{}", row.action);
+            // Or GPUI's `NoAction`, taking a key away from a part of the editor.
+            assert!(row.action.starts_with("libnevis::") || row.action == "zed::NoAction", "{}", row.action);
             if let Scope::Editor(_) = row.scope {
                 assert!(predicate("Host", row.scope).starts_with("Host"), "{}", row.action);
             }
