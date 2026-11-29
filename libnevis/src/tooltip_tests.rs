@@ -355,17 +355,29 @@ fn a_hoverable_tooltip_stays_while_the_pointer_is_on_it_and_a_plain_one_does_not
 struct Inner {
     layer: Entity<TooltipLayer>,
     focus: FocusHandle,
+    /// Whether `f` is drawn.
+    show_f: bool,
+    /// How often the view was rendered (not taken from its cache).
+    renders: usize,
+    /// How often `f`'s tooltip was painted.
+    painted: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 impl Render for Inner {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let cell = |id: &'static str, x: f32| div().id(id).absolute().left(px(x)).top(px(100.)).w(px(80.)).h(px(30.));
         let hovered = div().id("f").absolute().left(px(100.)).top(px(200.)).w(px(80.)).h(px(30.)).hover(|s| s.bg(gpui::red()));
+        let painted = self.painted.clone();
+        let phi = Tooltip::new("Phi").content(move |_, _| {
+            let painted = painted.clone();
+            gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(painted.get() + 1)).w(px(20.)).h(px(10.)).into_any_element()
+        });
         div()
             .size_full()
             .child(cell("d", 100.).with_tooltip(&self.layer, Tooltip::new("Delta")))
             .child(cell("e", 300.).track_focus(&self.focus).with_tooltip(&self.layer, Tooltip::new("Epsilon").focus(&self.focus)))
-            .child(hovered.with_tooltip(&self.layer, Tooltip::new("Phi")))
+            .when(self.show_f, |d| d.child(hovered.with_tooltip(&self.layer, phi)))
     }
 }
 
@@ -397,7 +409,7 @@ fn with_cached(test: impl AsyncFnOnce(WindowHandle<Outer>, &mut AsyncApp, &dyn F
                 layer.set_timing(Timing { show_delay: ms(150), hide_delay: ms(30), grace: ms(200) });
                 layer
             });
-            let inner = cx.new(|cx| Inner { layer: layer.clone(), focus: cx.focus_handle() });
+            let inner = cx.new(|cx| Inner { layer: layer.clone(), focus: cx.focus_handle(), show_f: true, renders: 0, painted: Default::default() });
             cx.new(|_| Outer { layer, inner, show: true })
         })
         .unwrap()
@@ -429,49 +441,88 @@ fn remove_inner(window: WindowHandle<Outer>, cx: &mut AsyncApp) {
     outer_draw(window, cx);
 }
 
-#[test]
-fn hovering_an_element_in_a_cached_view_shows_its_tooltip_until_the_view_goes() {
-    let seen = with_cached(async |window, cx, note| {
-        let moved = MouseMoveEvent { position: point(px(140.), px(115.)), pressed_button: None, modifiers: Modifiers::none() };
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
-        })
-        .unwrap();
-        outer_draw(window, cx);
-        cx.background_executor().timer(ms(250)).await;
-        // Shown, and kept over frames that draw "d" from the cache.
-        outer_draw(window, cx);
-        note(cx);
-        outer_draw(window, cx);
-        outer_draw(window, cx);
-        note(cx);
-        remove_inner(window, cx);
-        note(cx);
-    });
-    assert_eq!(seen, [Some("Delta".into()), Some("Delta".into()), None]);
+/// One move to (`x`, `y`), as loom sends, and nothing else.
+fn move_to(window: WindowHandle<Outer>, x: f32, y: f32, cx: &mut AsyncApp) {
+    let moved = MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::none() };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+    })
+    .unwrap();
 }
 
-/// As loom does it: one move onto an element with a hover style in a cached view, and nothing
-/// else. Its hover redraws the view (a new hitbox), then the layer's own notify draws frames
-/// that take the view from its cache.
-#[test]
-fn one_move_onto_a_hover_styled_element_in_a_cached_view_shows_its_tooltip() {
-    let seen = with_cached(async |window, cx, note| {
-        let moved = MouseMoveEvent { position: point(px(140.), px(215.)), pressed_button: None, modifiers: Modifiers::none() };
-        cx.update_window(window.into(), |_, window, cx| {
-            window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+fn inner<R>(window: WindowHandle<Outer>, cx: &mut AsyncApp, read: impl FnOnce(&Inner) -> R) -> R {
+    window.read_with(cx, |outer, cx| read(outer.inner.read(cx))).unwrap()
+}
+
+/// `f` shown or hidden, the cached view redrawn with it or without it.
+fn show_f(window: WindowHandle<Outer>, show: bool, cx: &mut AsyncApp) {
+    window
+        .update(cx, |outer, _, cx| {
+            outer.inner.update(cx, |inner, cx| {
+                inner.show_f = show;
+                cx.notify();
+            })
         })
         .unwrap();
+    outer_draw(window, cx);
+}
+
+/// One move onto an element in a cached view and nothing else, then only frames: shown, kept
+/// over frames that take the view from its cache, gone with the view. `d` has no hover style,
+/// so the view stays cached throughout. `f` has one, as loom's buttons: the move redraws the
+/// view (a new hitbox for `f`) before the layer's own notify draws frames from the cache.
+#[test]
+fn hovering_an_element_in_a_cached_view_shows_its_tooltip_until_the_view_goes() {
+    for (y, text, redrawn) in [(115., "Delta", false), (215., "Phi", true)] {
+        let seen = with_cached(async move |window, cx, note| {
+            let before = inner(window, cx, |inner| inner.renders);
+            move_to(window, 140., y, cx);
+            outer_draw(window, cx);
+            assert_eq!(inner(window, cx, |inner| inner.renders) > before, redrawn, "{text}: the move redrew the view");
+            cx.background_executor().timer(ms(250)).await;
+            outer_draw(window, cx);
+            note(cx);
+            let after = inner(window, cx, |inner| inner.renders);
+            outer_draw(window, cx);
+            outer_draw(window, cx);
+            note(cx);
+            assert_eq!(inner(window, cx, |inner| inner.renders), after, "{text}: drawn from the cache");
+            remove_inner(window, cx);
+            note(cx);
+        });
+        assert_eq!(seen, [Some(text.into()), Some(text.into()), None], "{text}");
+    }
+}
+
+/// The view stays but is redrawn without the element: its tooltip goes, shown or waiting, and a
+/// waiting one is never painted where the element was.
+#[test]
+fn an_element_gone_from_a_cached_view_takes_its_tooltip() {
+    let seen = with_cached(async |window, cx, note| {
+        // Gone while shown.
+        move_to(window, 140., 215., cx);
         outer_draw(window, cx);
         cx.background_executor().timer(ms(250)).await;
         outer_draw(window, cx);
         note(cx);
+        show_f(window, false, cx);
         outer_draw(window, cx);
         note(cx);
-        remove_inner(window, cx);
+        // Back, then gone while waiting (past the grace period): the delay runs out with it gone.
+        show_f(window, true, cx);
+        move_to(window, 500., 380., cx);
+        outer_draw(window, cx);
+        cx.background_executor().timer(ms(300)).await;
+        move_to(window, 140., 215., cx);
+        outer_draw(window, cx);
+        let painted = inner(window, cx, |inner| inner.painted.get());
+        show_f(window, false, cx);
+        cx.background_executor().timer(ms(250)).await;
+        outer_draw(window, cx);
         note(cx);
+        assert_eq!(inner(window, cx, |inner| inner.painted.get()), painted, "painted after it went");
     });
-    assert_eq!(seen, [Some("Phi".into()), Some("Phi".into()), None]);
+    assert_eq!(seen, [Some("Phi".into()), None, None]);
 }
 
 #[test]

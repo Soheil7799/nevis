@@ -224,7 +224,8 @@ pub struct TooltipLayer {
     machine: Machine<GlobalElementId>,
     /// The current element's tooltip.
     tip: Option<Tooltip>,
-    /// Set by the current element while it is drawn, taken by the overlay in the same frame.
+    /// Set by the current element while it is drawn; the overlay reads it in the same frame
+    /// only while a tooltip shows, and `render` clears it each frame.
     seen: Rc<Cell<Option<Hitbox>>>,
     /// The current element's hitbox as last drawn (set at `enter` and each frame it is
     /// drawn): where a view drawn from its cache still has it.
@@ -422,22 +423,12 @@ impl Render for TooltipLayer {
         let overlay = canvas(
             move |_, window, cx| {
                 // The overlay draws after every element, so the current one has been drawn by now.
-                let trigger = match (seen.take(), drawn.take()) {
-                    (Some(hitbox), _) => hitbox,
-                    // Not drawn this frame, but maybe drawn from a view's cache: shown where it
-                    // was, and forgotten after this frame unless it is still there.
-                    (None, Some(hitbox)) => {
-                        let this = this.clone();
-                        window.defer(cx, move |window, cx| {
-                            this.update(cx, |layer, cx| {
-                                if !layer.still_there(window) {
-                                    layer.forget(cx);
-                                }
-                            })
-                            .ok();
-                        });
-                        hitbox
-                    }
+                let (trigger, cached) = match (seen.take(), drawn.take()) {
+                    (Some(hitbox), _) => (hitbox, false),
+                    // Not drawn this frame, but maybe drawn from a view's cache: placed where it
+                    // was, and painted only if it is still there (checked once the frame's
+                    // hitboxes are all in).
+                    (None, Some(hitbox)) => (hitbox, true),
                     (None, None) => {
                         window.defer(cx, move |_, cx| {
                             this.update(cx, |layer, cx| layer.forget(cx)).ok();
@@ -453,10 +444,22 @@ impl Render for TooltipLayer {
                 let hitbox = hoverable.then(|| window.insert_hitbox(Bounds::new(origin, measured), HitboxBehavior::BlockMouse));
                 tip_hitbox.set(hitbox.as_ref().map(|hitbox| hitbox.id));
                 tip.prepaint_at(origin, window, cx);
-                Some((tip, hitbox))
+                Some((tip, hitbox, cached))
             },
             move |_, tip, window, cx| {
-                let Some((mut tip, hitbox)) = tip else { return };
+                let Some((mut tip, hitbox, cached)) = tip else { return };
+                // By paint the window hit-tests the frame just laid out, so an element gone from
+                // it never flashes its tooltip for one frame.
+                // shortcut: the focus check still reads the frame before (GPUI keeps the next
+                // frame's focus private), so a focused element whose cached view goes may show
+                // for one frame; upgrade if GPUI exposes the next frame's dispatch tree.
+                if cached && !this_for_paint.upgrade().is_some_and(|layer| layer.read(cx).still_there(window)) {
+                    let layer = this_for_paint.clone();
+                    window.defer(cx, move |_, cx| {
+                        layer.update(cx, |layer, cx| layer.forget(cx)).ok();
+                    });
+                    return;
+                }
                 tip.paint(window, cx);
                 let Some(hitbox) = hitbox else { return };
                 let layer = this_for_paint.clone();
