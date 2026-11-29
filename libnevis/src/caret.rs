@@ -100,7 +100,8 @@ impl CaretBlink {
 
     /// The desktop's setting, read with `gsettings` (blocking for up to 2 s: run it off the
     /// main thread). GNOME's defaults where `gsettings` is missing, fails or hangs.
-    // shortcut: reads it once, at start; follow `gsettings monitor` if a live change matters.
+    /// A host follows a change by reading it again (nevis: on each `cursor-blink` line of
+    /// `gsettings monitor org.gnome.desktop.interface`).
     pub fn from_desktop() -> Self {
         let mut gsettings = Command::new("gsettings");
         gsettings.args(["list-recursively", "org.gnome.desktop.interface"]);
@@ -267,7 +268,7 @@ pub struct Caret {
     state: u64,
     /// The window the view was last synced in, and the subscriptions following the view's
     /// focus and that window's activation (set up again when the view moves to another).
-    watching: Option<(WindowId, [Subscription; 3])>,
+    watching: Option<(WindowId, [Subscription; 4])>,
     _observe: Subscription,
 }
 
@@ -316,7 +317,7 @@ impl Caret {
         }
     }
 
-    fn watch<V: 'static>(&self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<V>) -> [Subscription; 3] {
+    fn watch<V: 'static>(&self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<V>) -> [Subscription; 4] {
         let blink = self.blink.downgrade();
         let on_focus = cx.on_focus(focus, window, move |_, window, cx| {
             if window.is_window_active() {
@@ -327,6 +328,15 @@ impl Caret {
         let on_blur = cx.on_blur(focus, window, move |_, _, cx| {
             blink.update(cx, Blink::stop).ok();
         });
+        // Any key pauses it, one that changes nothing too (→ at the text's end), and before
+        // the key bindings, which may take the key (gpui-kit's `intercept_keystrokes`).
+        let blink = self.blink.downgrade();
+        let pressed = focus.clone();
+        let on_key = cx.intercept_keystrokes(move |_, window, cx| {
+            if pressed.is_focused(window) {
+                blink.update(cx, Blink::pause).ok();
+            }
+        });
         // An inactive window shows no caret, and runs no timer for it.
         let blink = self.blink.downgrade();
         let focus = focus.clone();
@@ -336,7 +346,7 @@ impl Caret {
                 .update(cx, |blink, cx| if on { blink.start(cx) } else { blink.stop(cx) })
                 .ok();
         });
-        [on_focus, on_blur, activation]
+        [on_focus, on_blur, on_key, activation]
     }
 
     /// Whether to draw the caret now.
@@ -456,6 +466,71 @@ mod tests {
             .detach();
         });
         assert_eq!(*seen.borrow(), [false, false, true, false, true, true, false, true, true, false, true]);
+    }
+
+    struct Field {
+        focus: FocusHandle,
+        caret: Caret,
+    }
+
+    impl gpui::Render for Field {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::prelude::*;
+            let focus = self.focus.clone();
+            // The same state every frame: only a key can pause it.
+            self.caret.sync(&focus, 0, CaretBlink::blinking(Duration::from_millis(100)), window, cx);
+            gpui::div().track_focus(&self.focus).size_full()
+        }
+    }
+
+    /// A key that changes nothing (no text, no selection) still shows the caret, and only in
+    /// the focused view.
+    #[test]
+    fn a_key_that_changes_nothing_pauses_the_blink() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = seen.clone();
+        gpui_platform::headless().run(move |cx| {
+            let window = cx
+                .open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|cx| Field { focus: cx.focus_handle(), caret: Caret::new(cx) }))
+                .unwrap();
+            cx.spawn(async move |cx| {
+                let draw = |cx: &mut gpui::AsyncApp| cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                let key = |cx: &mut gpui::AsyncApp| {
+                    let event = gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("right").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    cx.update_window(window.into(), |_, window, cx| {
+                        window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx);
+                    })
+                    .unwrap();
+                };
+                draw(cx);
+                let blink = window.read_with(cx, |field, _| field.caret.blink.clone()).unwrap();
+                let look = |cx: &mut gpui::AsyncApp| out.borrow_mut().push(blink.read_with(cx, |b, _| b.visible));
+                // A headless window is never active: start the blink as focus in an active one does.
+                window.update(cx, |field, window, cx| window.focus(&field.focus, cx)).unwrap();
+                blink.update(cx, Blink::start);
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                look(cx);
+                key(cx);
+                look(cx);
+                cx.background_executor().timer(Duration::from_millis(350)).await;
+                look(cx);
+                // Not focused: a key leaves it hidden.
+                window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+                blink.update(cx, Blink::start);
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                key(cx);
+                look(cx);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        // Hidden in its second phase, shown by the key; after the pause (300 ms) and a phase,
+        // hidden again; with the view blurred a key does nothing.
+        assert_eq!(*seen.borrow(), [false, true, false, false]);
     }
 
     #[test]

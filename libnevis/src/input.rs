@@ -72,7 +72,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla, Image, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, ScrollEvent, SharedString, Size, TextAlign,
+    Div, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, ScrollEvent, SharedString, Size, Stateful, TextAlign,
     TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative,
     size,
 };
@@ -274,6 +274,9 @@ pub struct Input {
     text_stale: bool,
     selection_stale: bool,
     caret: Caret,
+    /// This frame's text runs for a screen reader: built in `render`, placed on screen in
+    /// `prepaint`, pushed after it, and read by the selection action.
+    a11y: Rc<RefCell<Option<a11y::TextRuns>>>,
 }
 
 impl EventEmitter<InputEvent> for Input {}
@@ -324,6 +327,7 @@ impl Input {
             text_stale: false,
             selection_stale: false,
             caret: Caret::new(cx),
+            a11y: Rc::default(),
         }
     }
 
@@ -1030,6 +1034,46 @@ fn shape(text: SharedString, runs: &[TextRun], font_size: Pixels, wrap: Option<P
         .unwrap_or_default()
 }
 
+impl Input {
+    /// Its node's text for a screen reader: this frame's runs, the text as its value, and the
+    /// focus, value and selection actions (only while one listens).
+    fn with_a11y_text(&self, d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let (entity, focus, version) = (cx.entity(), self.focus.clone(), self.version);
+        let (pushed, runs) = (self.a11y.clone(), self.a11y.clone());
+        d.a11y_synthetic_children(move |b| {
+            if let Some(runs) = pushed.borrow().as_ref() {
+                runs.push(b);
+            }
+        })
+        .when(self.text.len() <= a11y::FULL_TEXT_LIMIT, |d| d.aria_value(SharedString::from(self.text.clone())))
+        .on_a11y_action(gpui::AccessibleAction::Focus, move |_, window, cx| window.focus(&focus, cx))
+        .on_a11y_action(gpui::AccessibleAction::SetValue, {
+            let entity = entity.clone();
+            move |data, _, cx| {
+                let Some(gpui::accesskit::ActionData::Value(text)) = data else { return };
+                entity.update(cx, |input, cx| {
+                    // Asked of the text as it was told; an edit since would be undone by it.
+                    if input.version == version {
+                        let text = input.clean(text);
+                        input.replace_range(0..input.text.len(), &text, cx);
+                    }
+                });
+            }
+        })
+        .on_a11y_action(gpui::AccessibleAction::SetTextSelection, move |data, _, cx| {
+            let Some(gpui::accesskit::ActionData::SetTextSelection(selection)) = data else { return };
+            let ends = runs.borrow().as_ref().map(|r| (r.byte_offset(selection.anchor), r.byte_offset(selection.focus)));
+            let Some((Some(anchor), Some(focus))) = ends else { return };
+            entity.update(cx, |input, cx| {
+                if input.version == version && anchor.max(focus) <= input.text.len() {
+                    input.reveal = true;
+                    input.set_selection(anchor.min(focus)..anchor.max(focus), focus < anchor, cx);
+                }
+            });
+        })
+    }
+}
+
 impl Focusable for Input {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1043,7 +1087,8 @@ impl Render for Input {
         let (anchor, caret) = if self.reversed { (self.sel.end, self.sel.start) } else { (self.sel.start, self.sel.end) };
         // Its text as runs under its node, so a screen reader reads it by character, word and
         // line (only while one is listening).
-        let runs = window.is_a11y_active().then(|| a11y::TextRuns::new(&self.text, Some((anchor, caret))));
+        let listening = window.is_a11y_active();
+        *self.a11y.borrow_mut() = listening.then(|| a11y::TextRuns::new(&self.text, Some((anchor, caret))));
         let c = &self.style.colors;
         let role = if self.multi_line { gpui::Role::MultilineTextInput } else { gpui::Role::TextInput };
         let text = InputElement { input: cx.entity() };
@@ -1053,7 +1098,7 @@ impl Render for Input {
             .role(role)
             .aria_label(self.label.clone())
             .aria_placeholder(self.placeholder.clone())
-            .when_some(runs, |d, runs| d.a11y_synthetic_children(move |b| runs.push(b)))
+            .when(listening, |d| self.with_a11y_text(d, cx))
             .key_context("Input")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -1297,6 +1342,14 @@ impl Element for InputElement {
                 lines
             };
             input.laid = Some(Laid { version: input.version, len: input.text.len(), lines, origin });
+            // The runs `render` built, placed where the text was just laid out.
+            if let (Some(runs), Some(laid)) = (input.a11y.borrow_mut().as_mut(), input.laid.as_ref()) {
+                let bounds = laid.lines.character_bounds();
+                *runs = runs.with_bounds(window.scale_factor(), |range| {
+                    let b = bounds(range);
+                    Some(Bounds::new(laid.origin + b.origin, b.size))
+                });
+            }
             Painted { left: origin.x, lines: shaped, tops, line_height, selection, cursor }
         })
     }

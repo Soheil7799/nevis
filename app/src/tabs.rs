@@ -883,9 +883,8 @@ impl Tabs {
                     div()
                         .id(("close", id.as_u64()))
                         .role(Role::Button)
-                        .aria_label("Close tab")
                         // Ctrl+W closes the front tab only, so only its button names it.
-                        .with_tooltip(&self.tooltips, match front {
+                        .with_tooltip_label(&self.tooltips, match front {
                             true => Tooltip::new("Close tab").keys(close_keys.0.clone()),
                             false => Tooltip::new("Close tab"),
                         })
@@ -913,8 +912,7 @@ impl Tabs {
         let new_tab = div()
             .id("new-tab")
             .role(Role::Button)
-            .aria_label("New tab")
-            .with_tooltip(&self.tooltips, Tooltip::new("New tab").keys(new_keys.0))
+            .with_tooltip_label(&self.tooltips, Tooltip::new("New tab").keys(new_keys.0))
             // After the tooltip's, which reads its text: chords left out.
             .aria_keyshortcuts(new_keys.1)
             .flex_none()
@@ -965,8 +963,7 @@ fn gear(tooltips: &Entity<TooltipLayer>, (keys, aria): (gpui::SharedString, gpui
     div()
         .id("settings")
         .role(Role::Button)
-        .aria_label("Settings")
-        .with_tooltip(tooltips, Tooltip::new("Settings").keys(keys))
+        .with_tooltip_label(tooltips, Tooltip::new("Settings").keys(keys))
         .aria_keyshortcuts(aria)
         .cursor_pointer()
         .on_click(|_, _, cx| cx.defer(|cx| crate::prefs::open(None, cx)))

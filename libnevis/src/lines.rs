@@ -207,6 +207,35 @@ impl Lines {
         }
     }
 
+    /// A byte range's box as drawn, from the text's top-left corner, for a screen reader's
+    /// character places ([`crate::a11y::TextRuns::with_bounds`]): around the glyphs that start
+    /// in it, right-to-left ones where they are drawn; where none does (a line break, a
+    /// character inside a ligature, an empty range), a zero-width box at its caret. The glyphs
+    /// are gathered once, so ask the returned function for every character.
+    pub fn character_bounds(&self) -> impl Fn(std::ops::Range<usize>) -> Bounds<Pixels> + '_ {
+        let mut glyphs = Vec::new();
+        let mut y = px(0.);
+        for para in &self.paras {
+            for row in &para.rows {
+                let left = self.row_left(para, row);
+                glyphs.extend(row.cells.iter().map(|c| {
+                    (para.start + c.index, Bounds::from_corners(point(left + c.left, y), point(left + c.right, y + self.line_height)))
+                }));
+                y += self.line_height;
+            }
+        }
+        glyphs.sort_by_key(|(index, _)| *index);
+        move |range| {
+            let first = glyphs.partition_point(|(index, _)| *index < range.start);
+            glyphs[first..]
+                .iter()
+                .take_while(|(index, _)| *index < range.end)
+                .map(|(_, b)| *b)
+                .reduce(|all, b| all.union(&b))
+                .unwrap_or_else(|| Bounds::new(self.caret(range.start), gpui::size(px(0.), self.line_height)))
+        }
+    }
+
     /// Selection rectangles for bytes `lo..hi`: one per visual piece of each row.
     pub fn spans(&self, lo: usize, hi: usize) -> Vec<Bounds<Pixels>> {
         let mut out = Vec::new();
@@ -354,6 +383,30 @@ mod tests {
         assert_eq!(l.index_at(point(px(1.), LH * 1.5)), 6);
         assert!(l.vertical(8, -1, 11) < 6, "up from row 2 lands on row 1");
         assert_eq!(l.spans(0, 11).len(), 2);
+        // The first glyph of row 2 is boxed on row 2, at its left.
+        let w = l.character_bounds()(6..7);
+        assert_eq!((w.left(), w.top()), (px(0.), LH));
+    }
+
+    #[test]
+    fn character_boxes_sit_where_drawn() {
+        let (_, l) = lines(MIXED);
+        let bounds = l.character_bounds();
+        let h = bounds(0..1);
+        assert_eq!((h.left(), h.top(), h.size.height), (px(0.), px(0.), LH));
+        assert!(h.size.width > px(0.));
+        // Each English letter is right of the one before.
+        assert!(bounds(1..2).left() >= h.right() - px(0.5));
+        // The line break: no glyph, a zero-width box at the line's end.
+        let end = bounds(11..12);
+        assert_eq!((end.size.width, end.left()), (px(0.), l.caret(11).x));
+        // The Persian line's first letter is drawn at the right edge, its second left of it.
+        let first = bounds(12..14);
+        assert!((first.right() - W).abs() < px(0.5), "{first:?}");
+        assert_eq!(first.top(), LH);
+        assert!(bounds(14..16).right() <= first.left() + px(0.5));
+        // An empty line: its caret.
+        assert_eq!(bounds(30..30), Bounds::new(l.caret(30), gpui::size(px(0.), LH)));
     }
 
     #[test]

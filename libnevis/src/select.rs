@@ -509,6 +509,8 @@ pub struct SelectableText<K> {
     /// Inline code: its bytes and background, drawn as rounded chips (as gpui-kit's text view
     /// does) rather than the run's flat, edge-to-edge background.
     chips: Vec<(Range<usize>, Hsla)>,
+    /// This frame's layout, from `prepaint` on, and the window's scale factor then.
+    painted: Option<(Rc<Painted>, f32)>,
 }
 
 impl<K: std::fmt::Debug> std::fmt::Debug for SelectableText<K> {
@@ -540,8 +542,25 @@ impl<K: Copy + Ord + Hash + 'static> SelectableText<K> {
                 run
             })
             .collect::<Vec<_>>();
-        SelectableText { text: StyledText::new(string.clone()).with_runs(runs), string, links, key, shared, highlight, chips }
+        SelectableText { text: StyledText::new(string.clone()).with_runs(runs), string, links, key, shared, highlight, chips, painted: None }
     }
+
+    /// The selection's part in this segment as a screen reader takes it: (anchor, focus) bytes,
+    /// pointing the way the selection was made; `None` where none of its text is selected
+    /// (read-only text has no caret).
+    fn a11y_selection(&self) -> Option<(usize, usize)> {
+        a11y_part(self.shared.borrow().selection?, &self.key, &self.string)
+    }
+}
+
+/// `selection`'s part in segment `key` (text `text`) as (anchor, focus) bytes, or `None` where
+/// it selects none of its text.
+fn a11y_part<K: Copy + Ord>(selection: Selection<K>, key: &K, text: &str) -> Option<(usize, usize)> {
+    let range = selection.range_in(key, text).filter(|r| !r.is_empty())?;
+    Some(if selection.head < selection.anchor { (range.end, range.start) } else { (range.start, range.end) })
+}
+
+impl<K: Copy + Ord + Hash + 'static> SelectableText<K> {
 }
 
 impl<K: Copy + Ord + Hash + 'static> Element for SelectableText<K> {
@@ -561,7 +580,18 @@ impl<K: Copy + Ord + Hash + 'static> Element for SelectableText<K> {
     }
 
     fn a11y_synthetic_children(&mut self, _: &mut Hitbox, builder: &mut gpui::A11ySubtreeBuilder) {
-        crate::a11y::TextRuns::new(&self.string, None).push(builder);
+        let runs = crate::a11y::TextRuns::new(&self.string, self.a11y_selection());
+        match &self.painted {
+            Some((painted, scale)) => {
+                let (bounds, origin) = (painted.lines().character_bounds(), painted.bounds().origin);
+                runs.with_bounds(*scale, |range| {
+                    let b = bounds(range);
+                    Some(Bounds::new(origin + b.origin, b.size))
+                })
+                .push(builder);
+            }
+            None => runs.push(builder),
+        }
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -588,6 +618,14 @@ impl<K: Copy + Ord + Hash + 'static> Element for SelectableText<K> {
         cx: &mut App,
     ) -> Hitbox {
         self.text.prepaint(id, inspector_id, bounds, state, window, cx);
+        let painted = Rc::new(Painted {
+            layout: self.text.layout().clone(),
+            align: window.text_style().text_align,
+            text: self.string.clone(),
+            links: self.links.clone(),
+            lines: OnceCell::new(),
+        });
+        self.painted = Some((painted, window.scale_factor()));
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
@@ -601,13 +639,7 @@ impl<K: Copy + Ord + Hash + 'static> Element for SelectableText<K> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let painted = Rc::new(Painted {
-            layout: self.text.layout().clone(),
-            align: window.text_style().text_align,
-            text: self.string.clone(),
-            links: self.links.clone(),
-            lines: OnceCell::new(),
-        });
+        let Some((painted, _)) = self.painted.take() else { return };
         for (range, bg) in &self.chips {
             for quad in painted.highlight(range.clone()) {
                 let chip = Bounds::from_corners(
@@ -814,5 +846,20 @@ mod tests {
         sel.set_selection(None);
         sel.press(pos(0, 0, 1), "one two", 1, true);
         assert!(sel.selection().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_screen_reader_gets_each_segments_part_of_the_selection_its_way() {
+        let part = |selection: Selection<Key>, key: Key| a11y_part(selection, &key, text_of(key));
+        // Dragged up from "سلام|" to "one |two": the focus at each part's start.
+        let up = Selection { anchor: pos(1, 0, "سلام".len()), head: pos(0, 0, 4) };
+        assert_eq!(part(up, (0, 0)), Some((7, 4)));
+        assert_eq!(part(up, (0, 1)), Some((5, 0)));
+        assert_eq!(part(up, (1, 0)), Some(("سلام".len(), 0)));
+        assert_eq!(part(up, (2, 0)), None);
+        // Dragged down: the focus at each part's end.
+        assert_eq!(part(Selection { anchor: up.head, head: up.anchor }, (0, 0)), Some((4, 7)));
+        // A caret selects nothing a reader could take.
+        assert_eq!(part(Selection::caret(pos(0, 0, 2)), (0, 0)), None);
     }
 }

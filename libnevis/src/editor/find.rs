@@ -514,7 +514,7 @@ impl Editor {
                 .id(id)
                 .role(gpui::Role::Button)
                 .aria_label(name)
-                .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip(layer, tooltip))
+                .when_some(tooltips.as_ref(), |b, layer| b.with_tooltip_label(layer, tooltip))
                 // After the tooltip's, which reads its text: chords left out.
                 .when_some(keys, |b, (_, aria)| b.aria_keyshortcuts(aria))
                 .px_2()

@@ -46,7 +46,8 @@
 //!   puts the shortcut on its left.
 //! - Colours, font and size come from the layer's [`Style`] (`set_style`).
 //! - Assistive technology reads the text as the element's description, and the shortcut as
-//!   its keyboard shortcut. The element's name stays its `aria_label`.
+//!   its keyboard shortcut. The element's name stays its `aria_label`; for an element named
+//!   by its tooltip, `with_tooltip_label` makes the text its name only, said once.
 //!
 //! Modelled on gpui-base's `TooltipOverlay` (Longbridge gpui-kit, Apache-2.0, commit 1c59d66,
 //! `crates/base/src/tooltip.rs` and `crates/component/src/tooltip.rs`): one overlay per
@@ -141,21 +142,33 @@ pub trait WithTooltip: StatefulInteractiveElement + ParentElement + Sized {
     /// tooltip; its hover listener and children stay its own.
     #[must_use]
     fn with_tooltip(self, layer: &Entity<TooltipLayer>, tooltip: Tooltip) -> Self {
-        let this = self.aria_description(tooltip.text.clone());
-        let this = match &tooltip.keys {
-            Some(keys) => this.aria_keyshortcuts(keys.clone()),
-            None => this,
-        };
-        let layer = layer.clone();
-        // Over the whole element, out of its layout: it reads the bounds and the pointer.
-        this.child(
-            canvas(move |bounds, window, cx| arm(layer, tooltip, bounds, window, cx), |_, armed, window, cx| listen(armed, window, cx))
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        )
+        attach(self.aria_description(tooltip.text.clone()), layer, tooltip)
     }
+
+    /// [`with_tooltip`](Self::with_tooltip) for an element named by its tooltip (an icon
+    /// button): the text becomes its `aria_label` and not its description too, so a screen
+    /// reader says it once.
+    #[must_use]
+    fn with_tooltip_label(self, layer: &Entity<TooltipLayer>, tooltip: Tooltip) -> Self {
+        attach(self.aria_label(tooltip.text.clone()), layer, tooltip)
+    }
+}
+
+/// The tooltip and its shortcut on `this`, which has its text for assistive technology already.
+fn attach<E: WithTooltip>(this: E, layer: &Entity<TooltipLayer>, tooltip: Tooltip) -> E {
+    let this = match &tooltip.keys {
+        Some(keys) => this.aria_keyshortcuts(keys.clone()),
+        None => this,
+    };
+    let layer = layer.clone();
+    // Over the whole element, out of its layout: it reads the bounds and the pointer.
+    this.child(
+        canvas(move |bounds, window, cx| arm(layer, tooltip, bounds, window, cx), |_, armed, window, cx| listen(armed, window, cx))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+    )
 }
 
 impl<E: StatefulInteractiveElement + ParentElement> WithTooltip for E {}
