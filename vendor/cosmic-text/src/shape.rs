@@ -1805,7 +1805,10 @@ impl ShapeLine {
             };
             for word_idx in word_indices {
                 let word = &span.words[word_idx];
-                let word_width = if span_index == start.span && word_idx == start.word {
+                // nevis: without a start (an unwrapped line) there is no partial first word: an
+                // incongruent first span's first word (the digits opening "۲۸۶ سلام") measured
+                // 0, so the line came out that much too narrow, its glyphs from a negative x.
+                let word_width = if start_opt.is_some() && span_index == start.span && word_idx == start.word {
                     let (start_glyph_pos, end_glyph_pos) = Self::get_glyph_start_end(
                         word, start, span_index, word_idx, direction, congruent,
                     );

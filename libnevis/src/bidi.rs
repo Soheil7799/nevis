@@ -387,6 +387,20 @@ mod leading_digits {
         assert_digits_drawn("1. یک\u{a0}۲. دو");
     }
 
+    /// The digits opening a right-to-left line count in its width: the glyphs start at 0 and
+    /// end inside it. cosmic-text measured their first word as 0 wide, so "۴۵؛۳" (a go-to-line
+    /// entry) drew from -17 px and the one-line input showed half of it (vendor/PATCHES.md).
+    #[test]
+    fn digits_opening_a_right_to_left_line_are_measured() {
+        for t in ["۴۵؛۳", "45؛3", "۲۸۶ سلام", "286. سلام", "۴۵ ؛ ۳", "سلام ۴۵"] {
+            let l = super::tests::shape(t);
+            let xs: Vec<f32> = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.position.x.as_f32()).collect();
+            let (min, max) = xs.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(min > -0.01, "{t:?}: a glyph at {min}");
+            assert!(max < l.width.as_f32(), "{t:?}: a glyph at {max}, past the width {:?}", l.width);
+        }
+    }
+
     #[test]
     fn digits_in_the_middle_of_lines_are_drawn() {
         // Right-to-left paragraph, digits mid-line; left-to-right paragraph with Persian and
@@ -622,8 +636,36 @@ mod wrapping {
             }
             got.push(digest(&shape(&ts, text, Some(150.), Some(2))));
         }
-        // Recorded with the unpatched wrap.
+        // Recorded with the unpatched wrap. The Persian and mixed paragraphs at 900 px fit on
+        // one row (no wrap): those two were recorded again once a line's glyphs came left to
+        // right (vendor/PATCHES.md, "Glyphs left to right"); the rest are as recorded first.
         assert_eq!(got, EXPECTED);
+    }
+
+    /// Every row's glyphs come left to right, as GPUI's painting and `index_for_x` read them,
+    /// in a line that fits as in one that wraps (cosmic-text listed a right-to-left line from
+    /// its right end).
+    #[test]
+    fn glyphs_come_left_to_right() {
+        let ts = text_system();
+        for text in [ENGLISH, PERSIAN, MIXED] {
+            for wrap in [None, Some(150.)] {
+                let line = shape(&ts, text, wrap, None);
+                let mut rows = vec![Vec::new()];
+                let mut wraps = line.wrap_boundaries().iter().peekable();
+                for (run_ix, run) in line.runs().iter().enumerate() {
+                    for (glyph_ix, g) in run.glyphs.iter().enumerate() {
+                        if wraps.next_if(|w| w.run_ix == run_ix && w.glyph_ix == glyph_ix).is_some() {
+                            rows.push(Vec::new());
+                        }
+                        rows.last_mut().unwrap().push(g.position.x);
+                    }
+                }
+                for row in rows {
+                    assert!(row.is_sorted(), "{text:?} at {wrap:?}: {row:?}");
+                }
+            }
+        }
     }
     const EXPECTED: [u64; 15] = [
         13_521_635_816_429_792_155,
@@ -634,12 +676,12 @@ mod wrapping {
         303_513_613_791_211_807,
         12_046_611_926_559_612_520,
         327_426_396_911_018_652,
-        921_568_260_517_105_913,
+        5_238_669_171_113_172_339,
         16_760_688_936_828_324_521,
         14_964_674_213_689_099_727,
         10_767_506_181_530_397_490,
         8_469_420_102_733_958_614,
-        6_611_882_357_363_087_482,
+        9_309_070_721_500_530_974,
         10_889_943_010_905_338_053,
     ];
 
@@ -832,6 +874,64 @@ mod clipped_paint {
         11_307_909_220_004_755_242,
         17_331_581_310_225_606_988,
     ];
+
+    /// A link (red, underlined) inside a Persian line, English or Persian, on one row and
+    /// wrapped: every underline lies under red glyphs only, and every red glyph has one under it.
+    #[test]
+    fn a_link_in_a_persian_line_is_underlined_alone() {
+        with_canvas(async |window, paint, cx| {
+            let lines: [(&'static str, &'static str, f32); 4] = [
+                ("امروز https://example.org را خواندم و بعد رفتم.", "https://example.org", 600.),
+                ("سلام پیوند فارسی دنیا و باز هم متن.", "پیوند فارسی", 600.),
+                ("امروز صبح زود از خانه https://example.org/a/long/path را خواندم و بعد رفتم.", "https://example.org/a/long/path", 260.),
+                ("امروز صبح زود از خانه بیرون رفتم و پیوند فارسی بلند در کوچه را دیدم.", "پیوند فارسی بلند در کوچه", 220.),
+            ];
+            for (text, link, wrap) in lines {
+                let at = text.find(link).unwrap();
+                let mut runs = Vec::new();
+                for (start, len) in [(0, at), (at, link.len()), (at + link.len(), text.len() - at - link.len())] {
+                    for (piece, persian) in crate::fonts::by_script(&text[start..start + len]) {
+                        let is_link = start == at;
+                        runs.push(TextRun {
+                            len: piece,
+                            font: crate::fonts::font(if persian { "Vazirmatn" } else { "Onest" }.into(), gpui::FontWeight::NORMAL),
+                            color: if is_link { gpui::red() } else { gpui::black() },
+                            background_color: None,
+                            underline: is_link.then_some(UnderlineStyle { thickness: px(1.), color: None, wavy: false }),
+                            strikethrough: None,
+                        });
+                    }
+                }
+                *paint.borrow_mut() = Box::new(move |window, cx| {
+                    let shaped = window.text_system().shape_text(text.into(), px(14.67), &runs, Some(px(wrap)), None).unwrap().remove(0);
+                    shaped.paint(point(px(10.), px(10.)), px(22.), TextAlign::Right, Some(Bounds::new(point(px(10.), px(10.)), size(px(wrap), px(500.)))), window, cx).unwrap();
+                });
+                let (glyphs, underlines) = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        let scene = window.rendered_scene();
+                        let red: gpui::Hsla = gpui::red();
+                        let glyphs: Vec<(bool, Bounds<gpui::ScaledPixels>)> = scene.monochrome_sprites.iter().map(|s| (s.color == red, s.bounds)).chain(scene.subpixel_sprites.iter().map(|s| (s.color == red, s.bounds))).collect();
+                        (glyphs, scene.underlines.iter().map(|u| u.bounds).collect::<Vec<_>>())
+                    })
+                    .unwrap();
+                assert!(!underlines.is_empty(), "{text}: no underline");
+                let rows = |a: &Bounds<gpui::ScaledPixels>, u: &Bounds<gpui::ScaledPixels>| a.top() < u.bottom() && u.top() < a.bottom() + gpui::ScaledPixels(12.);
+                for u in &underlines {
+                    assert!(u.size.width.0 > 0., "{text}: an empty underline {u:?}");
+                    for (is_red, g) in &glyphs {
+                        let centre = g.origin.x.0 + g.size.width.0 / 2.;
+                        let under = rows(g, u) && u.left().0 < centre && centre < u.right().0;
+                        assert!(!under || *is_red, "{text}: the underline {u:?} runs under a black glyph {g:?}");
+                    }
+                }
+                for (_, g) in glyphs.iter().filter(|g| g.0) {
+                    let centre = g.origin.x.0 + g.size.width.0 / 2.;
+                    assert!(underlines.iter().any(|u| rows(g, u) && u.left().0 <= centre && centre <= u.right().0), "{text}: the link's glyph {g:?} has no underline: {underlines:?}");
+                }
+            }
+        });
+    }
 
     /// Painting the same three rows, the fastest of fifteen: from a paragraph four times as long
     /// it takes under twice as long (the unpatched paint walked every glyph: four times as
