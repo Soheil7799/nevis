@@ -99,7 +99,7 @@ EOF
 chmod 755 "$out/install.sh"
 
 cat > "$out/README.txt" <<EOF
-nevis (gpui) $version, a test build
+nevis (gpui) $version
 
 A fast text and Markdown editor (Live Preview, Persian and right-to-left text, themes).
 

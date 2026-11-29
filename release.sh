@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Gets a release ready: `./release.sh 0.2.0` sets that version (Cargo.toml, Cargo.lock,
-# packaging/arch/PKGBUILD), commits it and tags v0.2.0. Pushing the tag
+# Gets a release ready: `./release.sh 0.4.0` sets that version (app/Cargo.toml and the GTK
+# app's Cargo.toml, Cargo.lock, packaging/arch/PKGBUILD), commits it and tags v0.4.0. Pushing the tag
 # (`git push origin main v0.2.0`) has GitHub build and publish the release
 # (.github/workflows/release.yml).
 set -euo pipefail
@@ -20,7 +20,7 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
     exit 1
 fi
 
-sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
+sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml app/Cargo.toml
 sed -i "s/^pkgver=.*/pkgver=$version/" packaging/arch/PKGBUILD
 cargo update --workspace --offline --quiet # Cargo.lock follows
 if [[ -n $(git status --porcelain) ]]; then
