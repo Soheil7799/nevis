@@ -10,9 +10,9 @@
 //!   and the file is deleted (loom's `LOOM_CONTROL` protocol). Lines: `quit`, `snap:<file.png>`,
 //!   and in debug and timing (`--features bench`) builds input as if from the user:
 //!   `keys:ctrl-z shift-left …` (GPUI keystrokes),
-//!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2[,1 held]`
-//!   (held: no release until `release:x,y`),
-//!   `middle:x,y`, `right:x,y` and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
+//!   `type:<text>` (a key per character), `click:x,y[,count[,1 shift or 2 ctrl]]`, `drag:x1,y1,x2,y2[,1 held[,count]]`
+//!   (held: no release until `release:x,y`; count 2 or 3: a double- or triple-click drag),
+//!   `middle:x,y`, `right:x,y`, `move:x,y` (the pointer moved there, no button held: hover) and `scroll:x,y,dy` (window coordinates; dy in pixels, down is
 //!   negative), `action:<namespace::Name>` (any action, as a key bound to it would),
 //!   `drag-file:x,y,<file>` then `drop-file:x,y` (a file dragged in from a file manager and
 //!   dropped there; a frame apart, so the drop finds what is under it) and `clip-image:<file.png>`
@@ -237,6 +237,13 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             let count = numbers.get(2).map_or(1, |&n| n as usize);
             events.extend(click(at(0), button, count, numbers.get(3)));
         }
+        "move" if numbers.len() >= 2 => {
+            events.push(PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(0),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        }
         "scroll" if numbers.len() >= 3 => {
             events.push(PlatformInput::Scroll(gpui::ScrollEvent {
                 position: at(0),
@@ -245,7 +252,8 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
             }));
         }
         "drag" if numbers.len() >= 4 => {
-            let [down, up] = click(at(0), MouseButton::Left, 1, None);
+            let count = numbers.get(5).map_or(1, |&n| n as usize);
+            let [down, up] = click(at(0), MouseButton::Left, count, None);
             events.push(down);
             for step in 1..=10 {
                 let t = step as f32 / 10.;
@@ -286,7 +294,7 @@ fn input(command: &str, args: &str, cx: &mut App) -> Result<(), String> {
                 .update(cx, |_, window, cx| window.dispatch_action(action, cx))
                 .map_err(|e| e.to_string());
         }
-        _ => return Err("not a command (quit, snap, keys, type, click, drag, release, middle, right, scroll, drag-file, drop-file, clip-image, action, window)".to_owned()),
+        _ => return Err("not a command (quit, snap, keys, type, click, drag, release, move, middle, right, scroll, drag-file, drop-file, clip-image, action, window)".to_owned()),
     }
     window
         .update(cx, move |_, window, cx| {

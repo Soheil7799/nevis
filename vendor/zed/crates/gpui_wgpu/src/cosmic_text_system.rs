@@ -928,8 +928,14 @@ impl CosmicTextSystemState {
             )
         });
 
+        // nevis: glyphs left to right, as `LineLayout::wrap` gives a wrapped line's rows.
+        // cosmic-text lists a right-to-left line's glyphs from its right end, and painting
+        // (decorations), `index_for_x` and `closest_index_for_x` read them left to right: a
+        // link in a Persian line had its underline drawn backwards.
+        let mut glyphs: Vec<_> = layout.glyphs.iter().collect();
+        glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
         let mut runs: Vec<ShapedRun> = Vec::new();
-        for glyph in &layout.glyphs {
+        for glyph in glyphs {
             let mut font_id = FontId(glyph.metadata);
             let mut loaded_font = self.loaded_font(font_id);
             if loaded_font.font.id() != glyph.font_id

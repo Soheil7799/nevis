@@ -101,8 +101,20 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   Numbers: painting three rows of a 14 KB paragraph took 3.6 ms and of a 56 KB one 8.2 ms
   (debug build, fastest of five), and now 0.49 ms and 0.30 ms. Carry it to loom; upstream it
   only with Soheil's OK.
+- Glyphs left to right (kit-gaps-gui, 2026-11-29). `gpui_wgpu/src/cosmic_text_system.rs`
+  `layout_line` kept cosmic-text's glyph order, which lists a right-to-left line from its right
+  end; a wrapped line's rows were already left to right (`LineLayout::wrap` sorts them), and
+  `paint_line`'s decorations, `index_for_x` and `closest_index_for_x` read glyphs left to
+  right. So in a Persian line that fits on one row, a link's underline was measured backwards:
+  a 1 px stub, or under the wrong words. `layout_line` now sorts the glyphs by x (a stable
+  sort, so glyphs on one x keep their order). Tested by `libnevis`
+  `bidi::clipped_paint::a_link_in_a_persian_line_is_underlined_alone` (English and Persian
+  links in Persian lines, one row and wrapped: every underline lies under the link's glyphs
+  only, and each of them has one) and `bidi::wrapping::glyphs_come_left_to_right`; both fail
+  without it. Of `bidi::wrapping`'s digests only the two lines that fit (Persian and mixed at
+  900 px) changed. Carry it to loom; upstream it only with Soheil's OK.
 
-## cosmic-text 0.19.0, vendored with two local fixes (nevis only)
+## cosmic-text 0.19.0, vendored with three local fixes (nevis only)
 
 `cosmic-text/` is cosmic-text 0.19.0 (MIT OR Apache-2.0, both license files kept) as published on
 crates.io, copied from the cargo registry with only `src/`, the licenses, README and CHANGELOG;
@@ -114,7 +126,14 @@ start position (GPUI always uses `Wrap::None`, so every line) still treated span
 the line resumes in", at word 0. When span 0 runs against the paragraph direction (the digits of
 "286. سلام" or "۲۸۶ سلام", an LTR span opening an RTL line), its range became the empty
 `ZERO..ZERO`, so those glyphs were never drawn. Both places now require `start_opt.is_some()`.
-Tested by `app/src/bidi.rs` `leading_digits`. Not reported upstream (local patch by decision);
+Tested by `app/src/bidi.rs` `leading_digits`. A third place, same cause (kit-gaps-gui,
+2026-11-29), marked `// nevis:` in `layout_spans`: the walk measured the word at `start` (word
+0 of span 0 without a start) as the part of it after the start glyph, which for an incongruent
+span is none, so the opening digits counted 0 wide. The line came out that much too narrow,
+its glyphs from a negative x: "۴۵؛۳" typed in the go-to-line bar showed as half a digit. It
+now measures that word whole when there is no start. Tested by `libnevis`
+`bidi::leading_digits::digits_opening_a_right_to_left_line_are_measured` (glyphs from 0 and
+inside the width), which fails without it. Not reported upstream (local patch by decision);
 drop this folder and the `[patch.crates-io]` line once a cosmic-text release lays out "286 سلام"
 with all its glyphs (run those tests against it first). If loom re-vendors GPUI, carry it there too.
 

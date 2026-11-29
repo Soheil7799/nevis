@@ -46,7 +46,7 @@ type Key = (usize, usize);
 /// Messages, each a few lines; repeated (numbered) so the list scrolls.
 const MESSAGES: &[&[&str]] = &[
     &["Hello! Every line here can be selected.", "Drag across messages, or double-click a word."],
-    &["سلام! این متن هم انتخاب می‌شود.", "کلمه‌ای با نیم‌فاصله: می‌خواهم، یک کلمه است.", "A link in English: https://example.org"],
+    &["سلام! این متن هم انتخاب می‌شود.", "کلمه‌ای با نیم‌فاصله: می‌خواهم، یک کلمه است.", "A link in English: https://example.org", "پیوند https://example.org را ببینید."],
     &["The docs are at https://zed.dev; a click on the link prints it.", "Mixed: loom در حالت dark."],
     &["Triple-click takes this whole line.", "", "A blank line above is copied as one."],
 ];
