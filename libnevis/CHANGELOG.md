@@ -73,6 +73,8 @@ The first version: nevis's GPUI editor as a library.
 - Editing: brackets and quotes close themselves, Enter between a pair opens an indented
   line, Tab renumbers ordered lists; find and replace takes whole words (Unicode),
   `$1`-style groups and Find in Selection (Alt+L).
+- Truncated right-to-left text (`.truncate()`) keeps as much as fits, cut between graphemes,
+  with the ellipsis at its left (vendored patches, vendor/PATCHES.md).
 - Live Preview tables fill the text column; a right-to-left table runs right to left, and
   long cells wrap within their column.
 
