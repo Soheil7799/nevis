@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, PaintQuad, PathBuilder,
-    Pixels, Point, RenderImage, ShapedLine, Size, TextAlign, TextRun, Window, WrappedLine, fill, outline,
+    Pixels, Point, RenderImage, ShapedLine, SharedString, Size, TextAlign, TextRun, Window, WrappedLine, fill, outline,
     point, px, size,
 };
 
@@ -25,7 +25,6 @@ use crate::markdown::{Styling, View};
 use crate::theme::{Style, hsla};
 use crate::{bidi, editor};
 use nevis_core::color::Rgb;
-use nevis_core::markdown::display_width;
 #[cfg(feature = "preview")]
 use nevis_core::markdown::{caption_and_size, events};
 use nevis_core::style::{Block, Mark};
@@ -41,10 +40,11 @@ pub const PANEL_OUT: Pixels = px(8.);
 pub const ABOVE: Pixels = px(4.);
 /// Room below a drawn block.
 pub const BELOW: Pixels = px(10.);
-const CELL_SIDE: Pixels = px(10.);
 const CELL_TOP: Pixels = px(6.);
 const COLUMN_GAP: Pixels = px(18.);
 const ROW_GAP: Pixels = px(6.);
+/// How far past a table's sides its glyphs may still be drawn.
+const OVERHANG: Pixels = px(4.);
 /// An embedded note's text, in from its bar, and below its name.
 const EMBED_INSET: Pixels = px(16.);
 const NAME_GAP: Pixels = px(6.);
@@ -215,12 +215,14 @@ impl Formula {
 }
 
 /// A table laid out: each cell's text, size and where in its column it goes; the columns'
-/// widths and the rows' heights.
+/// widths and the rows' heights. It fills its column of text, and its columns run right to left
+/// when its text reads right to left (its first letter is Persian, say).
 pub struct Table {
     cells: Vec<Vec<Cell>>,
     columns: Vec<Pixels>,
     rows: Vec<Pixels>,
     row_height: Pixels,
+    rtl: bool,
 }
 
 struct Cell {
@@ -231,9 +233,8 @@ struct Cell {
 }
 
 /// A table's columns' widths, rows' heights and each cell's place in its column (0 left, 0.5
-/// centred, 1 right), from its cells' sizes and directions (right to left?), as GTK nevis: a
-/// column's alignment if it has one, else a right-to-left cell to the right. The columns run
-/// left to right in a right-to-left table too, as there.
+/// centred, 1 right), from its cells' sizes and directions (right to left?): a column's alignment
+/// if it has one, else a right-to-left cell to the right.
 pub fn place(aligns: &[tables::Align], cells: &[Vec<(Size<Pixels>, bool)>]) -> (Vec<Pixels>, Vec<Pixels>, Vec<Vec<f32>>) {
     let mut columns: Vec<Pixels> = Vec::new();
     let mut rows = Vec::new();
@@ -261,73 +262,148 @@ pub fn place(aligns: &[tables::Align], cells: &[Vec<(Size<Pixels>, bool)>]) -> (
     (columns, rows, xaligns)
 }
 
+/// Each column's left edge from the table's, in a table drawn `shown` wide: left to right, or
+/// mirrored right to left (the first column at the right; a table wider than `shown` loses its
+/// last columns, not its first).
+pub fn column_lefts(columns: &[Pixels], rtl: bool, shown: Pixels) -> Vec<Pixels> {
+    let mut at = px(0.);
+    columns
+        .iter()
+        .map(|&column| {
+            let left = if rtl { shown - at - column } else { at };
+            at += column + COLUMN_GAP;
+            left
+        })
+        .collect()
+}
+
+/// Columns `natural` wide (their widest cell unwrapped) made to fill `room` exactly, as a
+/// browser fills a table 100% wide: the room left over shared out by their widths; when they
+/// don't fit, the columns narrower than a fair share keep their width and the others share the
+/// rest alike (their cells wrap).
+pub fn fit(natural: &[Pixels], room: Pixels) -> Vec<Pixels> {
+    let room = room.max(px(0.));
+    let total: Pixels = natural.iter().copied().sum();
+    if total <= room {
+        if total <= px(0.) {
+            return vec![room / natural.len().max(1) as f32; natural.len()];
+        }
+        return natural.iter().map(|&w| w * (room / total)).collect();
+    }
+    let mut kept = vec![false; natural.len()];
+    loop {
+        let narrow: Pixels = natural.iter().zip(&kept).filter(|(_, k)| **k).map(|(n, _)| *n).sum();
+        let open = kept.iter().filter(|k| !**k).count().max(1);
+        let share = ((room - narrow) / open as f32).max(px(0.));
+        let mut more = false;
+        for (k, &n) in kept.iter_mut().zip(natural) {
+            if !*k && n <= share {
+                *k = true;
+                more = true;
+            }
+        }
+        if !more {
+            return natural.iter().zip(&kept).map(|(&n, &k)| if k { n } else { share }).collect();
+        }
+    }
+}
+
 impl Table {
     /// The table `source` is, its cells' Markdown styled as Live Preview styles it (markup
-    /// hidden), the header bold; long cells wrap, as in the rendered view.
+    /// hidden), the header bold, filling `room`; long cells wrap to their column.
     /// shortcut: cells show formulas and pictures as written; draw them with the rendered view
     /// (ticket 11).
-    fn new(source: &str, font_size: Pixels, theme: &Style, window: &Window) -> Option<Table> {
+    fn new(source: &str, room: Pixels, font_size: Pixels, theme: &Style, window: &Window) -> Option<Table> {
         let lines: Vec<&str> = source.lines().collect();
         let table = tables::Table::parse(&lines)?;
-        let digit = window
-            .text_system()
-            .shape_line("0".into(), font_size, &[run(1, body(theme, FontWeight::NORMAL), hsla(theme.colors.text))], None)
-            .width;
         let row_height = row_height(font_size);
+        let shape = |text: &SharedString, runs: &[TextRun], wrap: Option<Pixels>| {
+            window
+                .text_system()
+                .shape_text(text.clone(), font_size, runs, wrap, None)
+                .ok()
+                .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
+                .unwrap_or_default()
+        };
+        // Each cell shaped on one line first, for its column's natural width.
         let mut cells = Vec::new();
+        let mut texts = Vec::new();
         for (r, row) in table.rows().iter().enumerate() {
             let mut laid = Vec::new();
+            let mut styled = Vec::new();
             for cell in row {
-                let cell = cell.replace("\\|", "|");
-                let view = styled_view(&cell);
+                let view = styled_view(&cell.replace("\\|", "|"));
                 let mut runs = editor::runs_for(&view, None, theme, true);
                 if r == 0 {
                     for run in &mut runs {
                         run.font.weight = FontWeight::BOLD;
                     }
                 }
-                let wrap = (display_width(&cell) > 30).then_some(digit * 30.);
-                let line = window
-                    .text_system()
-                    .shape_text(view.text.clone().into(), font_size, &runs, wrap, None)
-                    .ok()
-                    .and_then(|mut lines| (!lines.is_empty()).then(|| lines.remove(0)))
-                    .unwrap_or_default();
-                let mut size = line.size(row_height);
-                if let Some(wrap) = wrap {
-                    size.width = size.width.min(wrap);
-                }
+                let text: SharedString = view.text.clone().into();
+                let line = shape(&text, &runs, None);
                 laid.push(Cell {
+                    size: line.size(row_height),
                     line,
-                    size,
                     xalign: 0.,
-                    align: line_align(&view.text),
+                    align: TextAlign::Left,
                 });
+                styled.push((text, runs));
             }
             cells.push(laid);
+            texts.push(styled);
         }
+        let rtl = texts.iter().flatten().find_map(|(text, _)| text.chars().find_map(bidi::strong_dir)).unwrap_or(false);
+        // A cell of digits or symbols reads as the table does.
         let sizes: Vec<Vec<_>> = cells
             .iter()
-            .map(|row| row.iter().map(|c| (c.size, c.align == TextAlign::Right)).collect())
+            .zip(&texts)
+            .map(|(row, styled)| {
+                row.iter().zip(styled).map(|(c, (text, _))| (c.size, text.chars().find_map(bidi::strong_dir).unwrap_or(rtl))).collect()
+            })
             .collect();
-        let (columns, rows, xaligns) = place(table.aligns(), &sizes);
-        for (row, places) in cells.iter_mut().zip(xaligns) {
-            for (cell, xalign) in row.iter_mut().zip(places) {
+        let (natural, _, xaligns) = place(table.aligns(), &sizes);
+        // No column narrower than a few letters: below that the table runs past `room`, clipped.
+        // shortcut: a long word still breaks inside a column; keep each column's widest word
+        // whole (a browser's minimum width) if that is missed.
+        let least = font_size * 4.;
+        let columns: Vec<Pixels> = fit(&natural, room - COLUMN_GAP * natural.len().saturating_sub(1))
+            .into_iter()
+            .zip(&natural)
+            .map(|(fitted, &n)| fitted.max(n.min(least)))
+            .collect();
+        // Then the cells too wide for their column wrapped to it.
+        let mut rows = Vec::new();
+        for ((row, places), styled) in cells.iter_mut().zip(xaligns).zip(texts) {
+            let mut tallest = px(0.);
+            for (((cell, xalign), (text, runs)), &column) in row.iter_mut().zip(places).zip(styled).zip(&columns) {
+                if cell.size.width > column {
+                    cell.line = shape(&text, &runs, Some(column));
+                    cell.size = cell.line.size(row_height);
+                }
                 cell.xalign = xalign;
+                // A wrapped cell's lines line up in its column as the cell does.
+                cell.align = match xalign {
+                    0.5 => TextAlign::Center,
+                    1. => TextAlign::Right,
+                    _ => TextAlign::Left,
+                };
+                tallest = tallest.max(cell.size.height);
             }
+            rows.push(tallest);
         }
         Some(Table {
             cells,
             columns,
             rows,
             row_height,
+            rtl,
         })
     }
 
     fn size(&self) -> Size<Pixels> {
         let gaps = |n: usize, gap: Pixels| gap * n.saturating_sub(1);
         size(
-            px(2.) + CELL_SIDE * 2. + self.columns.iter().copied().sum::<Pixels>() + gaps(self.columns.len(), COLUMN_GAP),
+            self.columns.iter().copied().sum::<Pixels>() + gaps(self.columns.len(), COLUMN_GAP),
             px(2.) + CELL_TOP * 2. + self.rows.iter().copied().sum::<Pixels>() + gaps(self.rows.len(), ROW_GAP),
         )
     }
@@ -336,27 +412,27 @@ impl Table {
     /// box; the header dim.
     fn paint(&self, origin: Point<Pixels>, room: Pixels, theme: &Style, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         let c = &theme.colors;
-        let frame = Bounds::new(origin, size(self.size().width.min(room), self.size().height));
+        let shown = self.size().width.min(room);
+        // A few pixels either side, for glyphs that reach past their cell (italics, harakat).
+        let frame = Bounds::new(origin - point(OVERHANG, px(0.)), size(shown + OVERHANG * 2., self.size().height));
+        let lefts = column_lefts(&self.columns, self.rtl, shown);
         let mut result = Ok(());
         window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
             let mut row_top = origin.y + px(1.) + CELL_TOP;
             for (r, row) in self.cells.iter().enumerate() {
-                let mut column_left = origin.x;
-                for (cell, &column) in row.iter().zip(&self.columns) {
-                    let x = (column_left + (column - cell.size.width) * cell.xalign).round();
+                for ((cell, &column), &left) in row.iter().zip(&self.columns).zip(&lefts) {
+                    let x = (origin.x + left + (column - cell.size.width) * cell.xalign).round();
                     let at = point(x, row_top.round());
                     let bounds = Bounds::new(at, cell.size);
                     if let Err(err) = cell.line.paint(at, self.row_height, cell.align, Some(bounds), window, cx) {
                         result = Err(err);
                     }
-                    column_left += column + COLUMN_GAP;
                 }
                 row_top += self.rows[r] + ROW_GAP;
                 if r + 1 < self.cells.len() {
                     let rule = (row_top - ROW_GAP / 2.).round();
                     let color = if r == 0 { Rgb { a: 0.5, ..c.dim } } else { c.border };
-                    let width = column_left - COLUMN_GAP - origin.x;
-                    window.paint_quad(fill(Bounds::new(point(origin.x, rule), size(width, px(1.))), hsla(color)));
+                    window.paint_quad(fill(Bounds::new(point(origin.x, rule), size(shown, px(1.))), hsla(color)));
                 }
             }
         });
@@ -599,7 +675,7 @@ pub fn row(pictures: &[Size<Pixels>], room: Pixels) -> Vec<Size<Pixels>> {
 #[allow(clippy::too_many_arguments, reason = "all of it needed, at two call sites")]
 pub fn make(block: Block, source: &str, finder: &Finder, room: Pixels, font_size: Pixels, depth: u8, theme: &Style, window: &Window) -> Option<Drawing> {
     match block {
-        Block::Table => Table::new(source, font_size, theme, window).map(|t| Drawing::Table(t, theme.clone())),
+        Block::Table => Table::new(source, room, font_size, theme, window).map(|t| Drawing::Table(t, theme.clone())),
         Block::Math => {
             let latex = source.trim().strip_prefix("$$")?.strip_suffix("$$")?.trim();
             Some(Drawing::Math(Formula::new(latex, false, font_size * 1.15, hsla(theme.colors.text), window)))
@@ -877,6 +953,28 @@ mod tests {
         assert_eq!(places, [vec![0., 1., 0.5], vec![0., 1., 0.5]]);
         let right = [tables::Align::Left, tables::Align::Left, tables::Align::Right];
         assert_eq!(place(&right, &cells).2[0], [0., 0., 1.]);
+    }
+
+    #[test]
+    fn table_columns_fill_the_room_and_wide_ones_share_what_is_left() {
+        let px_all = |v: &[f32]| v.iter().map(|&w| px(w)).collect::<Vec<_>>();
+        // Room to spare: shared out by width.
+        assert_eq!(fit(&px_all(&[20., 60.]), px(400.)), px_all(&[100., 300.]));
+        // Too wide: the narrow column keeps its width, the two wide ones share the rest.
+        assert_eq!(fit(&px_all(&[20., 500., 900.]), px(420.)), px_all(&[20., 200., 200.]));
+        // A wide column whose share is more than a narrower one's width leaves that one whole.
+        assert_eq!(fit(&px_all(&[150., 500.]), px(400.)), px_all(&[150., 250.]));
+        assert_eq!(fit(&px_all(&[0., 0.]), px(100.)), px_all(&[50., 50.]));
+        assert_eq!(fit(&px_all(&[30., 30.]), px(-5.)), px_all(&[0., 0.]));
+    }
+
+    #[test]
+    fn right_to_left_tables_mirror_their_columns_and_keep_the_first_when_clipped() {
+        let columns = [px(100.), px(50.)];
+        assert_eq!(column_lefts(&columns, false, px(168.)), [px(0.), px(118.)]);
+        assert_eq!(column_lefts(&columns, true, px(168.)), [px(68.), px(0.)]);
+        // Shown 120 of 168: the first column stays whole at the right.
+        assert_eq!(column_lefts(&columns, true, px(120.)), [px(20.), px(-48.)]);
     }
 
     #[test]
