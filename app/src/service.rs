@@ -32,7 +32,8 @@ enum Asked {
 
 /// Blocks SIGTERM, SIGINT and SIGHUP in this thread and every thread started after it, so
 /// `listen`'s thread takes them (`sigwait`) and nevis stops on its own loop. Call first in
-/// `main`, before any thread starts. (Programs nevis starts get a clear mask: std's `Command` resets it.)
+/// `main`, before any thread starts. A program nevis starts inherits the mask, so it must clear
+/// it before it runs (`theme::blink_monitor` does): std's `Command` keeps it.
 pub fn hold_stop_signals() -> libc::sigset_t {
     // SAFETY: a zeroed sigset_t is valid storage; the calls only fill and apply it.
     unsafe {

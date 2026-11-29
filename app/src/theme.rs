@@ -253,10 +253,18 @@ fn blink_monitor(program: &OsStr) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // SAFETY: between fork and exec the child calls only prctl and getppid, which are
-    // async-signal-safe, and reads errno.
+    // SAFETY: between fork and exec the child calls only sigemptyset, pthread_sigmask, prctl
+    // and getppid, which are async-signal-safe, and reads errno.
     unsafe {
         command.pre_exec(move || {
+            // The stop signals nevis blocks (`service::hold_stop_signals`) are blocked in the
+            // child too: unblocked, SIGTERM from systemd or the death signal below stops it.
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            let failed = libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            if failed != 0 {
+                return Err(std::io::Error::from_raw_os_error(failed));
+            }
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -400,6 +408,32 @@ esac
         let phase = Some(Duration::from_millis(400));
         assert_eq!(sent, [phase, phase], "the monitor started first, and outlived the odd line");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// With the stop signals blocked, as the service blocks them, the monitor gets none of
+    /// them blocked: SIGTERM stops it (it used to outlive nevis and hold up a stop for 10 s).
+    #[test]
+    fn the_monitor_can_be_stopped_while_nevis_holds_the_stop_signals() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = config(&[]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("gsettings");
+        std::fs::write(&script, "#!/bin/sh
+exec sleep 30
+").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::thread::spawn(move || {
+            crate::service::hold_stop_signals();
+            blink_monitor(script.as_os_str()).unwrap()
+        })
+        .join()
+        .unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+        let blocked = status.lines().find_map(|l| l.strip_prefix("SigBlk:")).unwrap().trim().to_owned();
+        child.kill().ok();
+        child.wait().ok();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(u64::from_str_radix(&blocked, 16).unwrap(), 0, "signals blocked in the monitor");
     }
 
     #[test]
