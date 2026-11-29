@@ -32,8 +32,10 @@ pub fn prev_start(text: &str, at: usize) -> usize {
 /// A caret at a word's end (the click was on its last letter's far half) takes the word when a
 /// blank or closing punctuation follows ("foo.", "loom،", "one  two"); past the end, the last
 /// word. Opening brackets, dashes and symbols after a word keep their own segment.
-// shortcut: the caret loses which glyph was hit, so the near half of a "." or "،" right after
-// a word takes the word too; upgrade by hit-testing the glyph (`Lines::index_at` with a side).
+///
+/// A caret alone cannot tell the near half of a "." after a word from the word's last letter,
+/// so this takes the word for both: where the glyph under the pointer is known
+/// ([`crate::lines::Lines::index_and_side_at`]), [`around_glyph`] is exact.
 pub fn around(text: &str, at: usize) -> Range<usize> {
     let closes = |w: &str| {
         w.trim().is_empty() || w.chars().all(|c| ".,;:!?)]}»\"'…،؛؟".contains(c))
@@ -51,6 +53,22 @@ pub fn around(text: &str, at: usize) -> Range<usize> {
     }
     // Past the end: the last word, else the last segment.
     words(text).next_back().or(before.map(|(r, _)| r)).unwrap_or(at..at)
+}
+
+/// The word a double click on the glyph starting at byte `glyph` takes, or the run of other
+/// characters it is in: a "." after a word takes the "." whichever half was hit. Past the
+/// text's end, [`around`].
+pub fn around_glyph(text: &str, glyph: usize) -> Range<usize> {
+    text.split_word_bound_indices()
+        .map(|(i, w)| i..i + w.len())
+        .find(|r| r.contains(&glyph))
+        .unwrap_or_else(|| around(text, glyph))
+}
+
+/// The word a double click selects in `text`: on the glyph at `glyph` when the pointer was on
+/// one, else around the caret position `at`.
+pub fn around_hit(text: &str, at: usize, glyph: Option<usize>) -> Range<usize> {
+    glyph.map_or_else(|| around(text, at), |g| around_glyph(text, g))
 }
 
 #[cfg(test)]
@@ -112,5 +130,19 @@ mod tests {
         assert_eq!(around("", 0), 0..0);
         // A blank after punctuation, at the punctuation's end: the punctuation's own run.
         assert_eq!(&"foo. bar"[around("foo. bar", 4)], " ");
+    }
+
+    #[test]
+    fn a_glyph_takes_its_own_segment() {
+        let t = "see foo.";
+        assert_eq!(&t[around_glyph(t, 7)], ".", "either half of the dot");
+        assert_eq!(&t[around_glyph(t, 6)], "foo", "the last letter");
+        let fa = "سلام loom، دنیا";
+        assert_eq!(&fa[around_glyph(fa, fa.find('،').unwrap())], "،");
+        assert_eq!(&fa[around_glyph(fa, fa.find('ل').unwrap())], "سلام");
+        assert_eq!(&"one  two"[around_glyph("one  two", 3)], "  ");
+        assert_eq!(&t[around_glyph(t, t.len())], "foo", "past the end: as around");
+        assert_eq!(around_hit(t, 7, None), 4..7, "no glyph: the caret's rule");
+        assert_eq!(around_hit(t, 7, Some(7)), 7..8);
     }
 }

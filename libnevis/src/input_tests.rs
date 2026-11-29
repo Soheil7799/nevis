@@ -382,3 +382,47 @@ fn a_long_line_scrolls_sideways_to_keep_the_caret_in_view() {
         assert_eq!(read(window, cx, |i| i.scroll.0.borrow().shifted), px(0.));
     });
 }
+
+#[test]
+fn the_scrollbar_keeps_its_strip_clear_of_text() {
+    with_input(|i| i.auto_grow(1, 3), async |window, cx| {
+        let persian = "امروز صبح زود از خانه بیرون رفتم و در کوچه‌ها قدم زدم ".repeat(3);
+        update(window, cx, |i, cx| {
+            i.set_text(&persian, cx);
+            i.select(0..0, cx);
+        });
+        draw(window, cx);
+        let (x, _, right) = caret_on_screen(window, cx);
+        // The host is 300 wide, the input has a 1 px border and pads 8; the bar takes WIDTH.
+        assert_eq!(right, px(300. - 1. - 8.) - crate::scrollbar::WIDTH, "the text stops at the bar");
+        assert!(x <= right, "the Persian line's start is left of the bar: {x:?}");
+    });
+}
+
+#[test]
+fn a_double_click_on_a_dot_after_a_word_takes_the_dot() {
+    with_input(|i| i, async |window, cx| {
+        type_in(window, "see foo. bar", cx);
+        draw(window, cx);
+        let (origin, dot) = read(window, cx, |i| {
+            let laid = i.laid.as_ref().unwrap();
+            (laid.origin, (laid.lines.caret(7).x, laid.lines.caret(8).x))
+        });
+        let click = |x: gpui::Pixels| MouseDownEvent {
+            button: MouseButton::Left,
+            position: origin + point(x, px(2.)),
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        };
+        let quarter = (dot.1 - dot.0) / 4.;
+        // Either half of the "." takes the "."; the far half of the "o" before it, the word.
+        for (x, want) in [(dot.0 + quarter, 7..8), (dot.1 - quarter, 7..8), (dot.0 - px(0.5), 4..7)] {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(PlatformInput::MouseDown(click(x)), cx);
+            })
+            .unwrap();
+            assert_eq!(read(window, cx, |i| i.selection()), want, "at {x:?}");
+        }
+    });
+}

@@ -197,7 +197,7 @@ struct Shown {
     top: Pixels,
     height: Pixels,
     line_height: Pixels,
-    view: View,
+    view: Rc<View>,
     lines: Rc<Lines>,
     /// In a block drawn whole: no text shows.
     drawn: bool,
@@ -205,7 +205,7 @@ struct Shown {
 
 /// A paragraph shaped for drawing.
 struct Shaped {
-    view: View,
+    view: Rc<View>,
     line: WrappedLine,
     line_height: Pixels,
     /// Room under its text: for the pictures under it, or (with no text) its block's drawing.
@@ -377,11 +377,11 @@ pub struct Editor {
     view_height: Pixels,
     /// The view's bottom on screen, at the last layout.
     view_bottom: Pixels,
-    /// Wrapped height of each paragraph with its markup hidden, at `heights_width`.
-    heights: Vec<Option<Pixels>>,
+    /// Each paragraph's wrapped height with its markup hidden, at `heights_width`, as last
+    /// measured, and the shaping of those in view (`scroll.rs`).
+    heights: scroll::Heights,
     heights_width: Pixels,
-    /// The note's height and scroll for its scrollbar, and the bar's handle on them.
-    estimate: scroll::Estimate,
+    /// The scrollbar's handle on the note's height and scroll.
     bar: scroll::NoteScroll,
     /// Long paragraphs' rows, kept while their shaping is (`kept.rs`).
     kept: kept::KeptLines,
@@ -468,6 +468,17 @@ pub struct Editor {
     _events: [Subscription; 3],
 }
 
+/// The characters of lines `lines` of `rope`, without their line breaks.
+fn line_chars(rope: &Rope, lines: Range<usize>) -> Vec<usize> {
+    lines
+        .map(|ix| {
+            let line = rope.line(ix);
+            let n = line.len_chars();
+            n - usize::from(n > 0 && line.char(n - 1) == '\n')
+        })
+        .collect()
+}
+
 fn is_markdown(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -488,6 +499,7 @@ impl Editor {
     ) -> Self {
         let rope = Rope::from_str(text);
         let lines = rope.len_lines();
+        let heights = scroll::Heights::new(line_chars(&rope, 0..lines));
         let focus = cx.focus_handle();
         let mut editor = Editor {
             focus: focus.clone(),
@@ -508,9 +520,8 @@ impl Editor {
             reveal_padded: false,
             view_height: px(0.),
             view_bottom: px(0.),
-            heights: vec![None; lines],
+            heights,
             heights_width: px(0.),
-            estimate: scroll::Estimate::new(lines),
             bar: scroll::NoteScroll::default(),
             kept: kept::KeptLines::default(),
             auto_closed: aids::AutoClosed::default(),
@@ -572,6 +583,8 @@ impl Editor {
                     if !window.is_window_active() {
                         editor.end_drag(cx);
                     }
+                    // The current-line highlight shows in the active window only.
+                    cx.notify();
                 }),
             ],
             path,
@@ -739,9 +752,7 @@ impl Editor {
             self.edits.push(edit);
         }
         let added = text.bytes().filter(|&b| b == b'\n').count();
-        self.heights
-            .splice(first..=last, std::iter::repeat_n(None, added + 1));
-        self.estimate.splice(first, last, added);
+        self.heights.splice(first, last, line_chars(&self.rope, first..first + added + 1));
         self.syntax.edited(first, last, added);
         if self.top_line > last {
             self.top_line = self.top_line - (last - first) + added;
@@ -947,27 +958,39 @@ impl Editor {
     /// The buffer offset under screen point `p`, from what was last laid out; `None` while
     /// that is stale (the pointer waits for the next frame rather than act somewhere else).
     fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
+        self.hit_at(p).map(|(at, _)| at)
+    }
+
+    /// As `index_at`, with the buffer offset of the glyph under `p` if it is on one.
+    fn hit_at(&self, p: Point<Pixels>) -> Option<(usize, Option<usize>)> {
         let shown = self.laid_out();
         let (first, last) = (shown.first()?, shown.last()?);
         if p.y < first.top {
-            return Some(first.start);
+            return Some((first.start, None));
         }
         if p.y >= last.top + last.height {
-            return Some(last.start + last.len);
+            return Some((last.start + last.len, None));
         }
         let s = shown
             .iter()
             .find(|s| p.y < s.top + s.height)
             .unwrap_or(last);
         let local = point(p.x - self.text_left, p.y - s.top);
-        Some(s.start + s.view.to_source(s.lines.index_at(local)).min(s.len))
+        let hit = s.lines.index_and_side_at(local);
+        let source = |i: usize| s.start + s.view.to_source(i).min(s.len);
+        Some((source(hit.index), hit.glyph.map(source)))
     }
 
-    /// Shapes paragraph `ix` at `width`, styled as Live Preview shows it now.
-    fn shape(&self, ix: usize, width: Pixels, window: &Window) -> Shaped {
+    /// Paragraph `ix` shaped at `width`, styled as Live Preview shows it now: shaped again
+    /// only once its height was dropped (`heights` drops both whenever either changes).
+    fn shape(&mut self, ix: usize, width: Pixels, window: &Window) -> Rc<Shaped> {
+        if let Some(shaped) = self.heights.shaped(ix) {
+            return shaped;
+        }
         let started = std::time::Instant::now();
-        let shaped = self.shape_inner(ix, width, window);
+        let shaped = Rc::new(self.shape_inner(ix, width, window));
         crate::bench::part(0, started);
+        self.heights.set(ix, shaped.clone());
         shaped
     }
 
@@ -1044,7 +1067,7 @@ impl Editor {
             px(0.)
         };
         Shaped {
-            view,
+            view: Rc::new(view),
             line,
             line_height,
             extra,
@@ -1197,12 +1220,20 @@ impl Editor {
 
     /// Paragraph `ix`'s height (cached until its text or styling changes).
     fn height(&mut self, ix: usize, width: Pixels, window: &Window) -> Pixels {
-        if let Some(h) = self.heights[ix] {
-            return h;
+        match self.heights.get(ix) {
+            Some(h) => h,
+            None => self.shape(ix, width, window).height(),
         }
-        let h = self.shape(ix, width, window).height();
-        self.heights[ix] = Some(h);
-        h
+    }
+
+    /// The paragraph the current-line highlight is on (GTK nevis's, gpui-kit's active line):
+    /// the caret's, all its rows, across the editor, unless the selection spans lines, as
+    /// GtkSourceView (`gtk_source_view_paint_current_line_highlight`). Focus does not matter
+    /// there, the window being active does: `EditorElement::paint` checks that.
+    fn current_line(&self) -> Option<usize> {
+        let lines = self.editing_lines();
+        (self.options.highlight_current_line() && !self.reading.on && lines.start() == lines.end())
+            .then(|| *lines.start())
     }
 
     /// The first and last lines of the selection (or the caret's line): those being edited.
@@ -1232,7 +1263,7 @@ impl Editor {
             let (live, version) = (self.hides(), self.version);
             if text.len() <= STYLED_AT_ONCE {
                 self.styled = Some(Styling::parse(text, editing, live, version));
-                self.heights.fill(None);
+                self.heights.forget_all();
                 return;
             }
             self.edits.clear();
@@ -1248,7 +1279,7 @@ impl Editor {
                     }
                     editor.styled = Some(styled);
                     editor.parsing = None;
-                    editor.heights.fill(None);
+                    editor.heights.forget_all();
                     cx.notify();
                 })
                 .ok();
@@ -1262,7 +1293,7 @@ impl Editor {
             && styled.editing != editing
         {
             styled.rehide(editing);
-            self.heights.fill(None);
+            self.heights.forget_all();
         }
     }
 
@@ -1315,7 +1346,7 @@ impl Editor {
         };
         let width = (bounds.size.width - side * 2. - numbers_width).max(px(80.));
         if width != self.heights_width {
-            self.heights.iter_mut().for_each(|h| *h = None);
+            self.heights.forget_all();
             self.heights_width = width;
             self.forget_drawings();
         }
@@ -1329,7 +1360,7 @@ impl Editor {
         self.top_offset += std::mem::take(&mut self.pending_scroll);
         // The scrollbar's drag or page, from the note's top as it estimated it.
         if let Some(y) = self.bar.take_wanted() {
-            (self.top_line, self.top_offset) = self.estimate.anchor_at(y);
+            (self.top_line, self.top_offset) = self.heights.anchor_at(y);
         }
         self.normalize(width, window);
 
@@ -1395,7 +1426,6 @@ impl Editor {
         while ix < n && below < 2 {
             let shaped = self.shape(ix, width, window);
             let height = shaped.height();
-            self.heights[ix] = Some(height);
             if let Some(drawing) = &shaped.drawing {
                 let tall = drawing.size(width).height;
                 let top = (y + (height - tall) / 2.).round();
@@ -1430,7 +1460,7 @@ impl Editor {
             let align = lines.paras.first().map_or(TextAlign::Left, |p| p.align);
             let start = self.line_start(ix);
             paint.push((
-                shaped.line,
+                shaped.clone(),
                 point(self.text_left, y),
                 align,
                 shaped.line_height,
@@ -1442,7 +1472,7 @@ impl Editor {
                 top: y,
                 height,
                 line_height: shaped.line_height,
-                view: shaped.view,
+                view: shaped.view.clone(),
                 lines,
                 drawn: shaped.drawn,
             });
@@ -1453,11 +1483,14 @@ impl Editor {
             ix += 1;
         }
         self.kept.frame_done();
+        self.heights.frame_done(shown.first().map_or(0..0, |s: &Shown| s.line..s.line + shown.len()));
         self.shown = shown;
         self.shown_version = self.version;
         self.place_runs(window);
         let row = px((self.font_size * self.theme.line_height).round());
-        let (scrolled, height) = self.estimate.measure(&self.heights, self.top_line, self.top_offset, row);
+        // Text runs about half an em a character.
+        let per_row = f32::from(width) / (self.font_size * 0.5);
+        let (scrolled, height) = self.heights.measure(self.top_line, self.top_offset, row, per_row);
         let viewport = Bounds::new(point(bounds.left(), view_top), size(bounds.size.width, view_height));
         self.bar.laid_out(viewport, scrolled, height);
         self.check_spelling(cx);
@@ -1466,7 +1499,7 @@ impl Editor {
         if self.poll_pictures(window, cx) {
             // Embedded notes with pictures in them are drawn again with them.
             self.drawings.get_mut().retain(|(block, _), _| *block != Block::Embed);
-            self.heights.fill(None);
+            self.heights.forget_all();
             cx.notify();
         }
         self.wait_for_pictures(cx);
@@ -1545,14 +1578,9 @@ impl Editor {
                 let x = if self.caret_rtl() { at.x - px(2.) } else { at.x };
                 fill(Bounds::new(point(x, at.y), size(px(2.), h)), hsla(self.theme.colors.accent))
             });
-        // GTK nevis's current-line highlight (gpui-kit's active line): the caret's paragraph,
-        // all its rows, across the editor, while nothing is selected.
-        let current_line = (self.options.highlight_current_line() && self.sel.is_empty() && !self.reading.on)
-            .then(|| {
-                let line = self.rope.byte_to_line(caret);
-                self.shown.iter().find(|s| s.line == line && !s.drawn && s.height > px(0.))
-            })
-            .flatten()
+        let current_line = self
+            .current_line()
+            .and_then(|line| self.shown.iter().find(|s| s.line == line && !s.drawn && s.height > px(0.)))
             .map(|s| {
                 let at = Bounds::new(point(bounds.left(), s.top), size(bounds.size.width, s.height));
                 fill(at, hsla(self.theme.colors.current_line))
@@ -1651,9 +1679,7 @@ impl Editor {
             return;
         }
         // Bold or italic may wrap differently.
-        if let Some(heights) = self.heights.get_mut(changed.clone()) {
-            heights.fill(None);
-        }
+        self.heights.forget(changed.clone());
         let in_view = self.shown.first().zip(self.shown.last()).is_some_and(|(first, last)| {
             changed.start <= last.line && changed.end > first.line
         });
@@ -1690,7 +1716,7 @@ impl Editor {
         self.font_size = style.text_size.into();
         self.theme = style;
         // The fonts and sizes may have changed with it, and the drawings' colours.
-        self.heights.fill(None);
+        self.heights.forget_all();
         self.forget_drawings();
         cx.notify();
     }
@@ -1705,7 +1731,7 @@ impl Editor {
         let now = &options;
         if now.centered() != self.centered {
             self.centered = now.centered();
-            self.heights.fill(None);
+            self.heights.forget_all();
         }
         let live = now.live_preview() && cfg!(feature = "preview");
         if live != self.live {
@@ -1714,12 +1740,12 @@ impl Editor {
             self.styled = None;
             self.parsing = None;
             self.edits.clear();
-            self.heights.fill(None);
+            self.heights.forget_all();
         }
         if now.line_numbers() != self.line_numbers {
             self.line_numbers = now.line_numbers();
             // Fence lines keep their height beside numbers, and lose it without.
-            self.heights.fill(None);
+            self.heights.forget_all();
         }
         if now.spell_check() != self.spell.on {
             self.spell.follow(now.spell_check());
@@ -1972,7 +1998,7 @@ impl Editor {
     /// changes kept.
     pub fn moved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.markdown = is_markdown(&path);
-        self.heights.fill(None);
+        self.heights.forget_all();
         self.syntax = Highlights::new(&path, self.rope.len_lines(), self.markdown);
         self.path = path;
         self.disk = file::stamp(&self.path);
@@ -2189,8 +2215,7 @@ impl Editor {
         self.styled = None;
         self.parsing = None;
         let lines = self.rope.len_lines();
-        self.heights = vec![None; lines];
-        self.estimate = scroll::Estimate::new(lines);
+        self.heights = scroll::Heights::new(line_chars(&self.rope, 0..lines));
         self.goal = None;
         self.auto_closed = aids::AutoClosed::default();
         self.syntax = Highlights::new(&self.path, lines, self.markdown);
@@ -2600,12 +2625,14 @@ impl Editor {
         recorded
     }
 
-    /// The word or paragraph (with its line break) under `at`, for double and triple clicks.
-    fn unit_at(&self, at: usize, unit: usize) -> Range<usize> {
+    /// The word (on the glyph at `glyph`, if known) or paragraph (with its line break) under
+    /// `at`, for double and triple clicks.
+    fn unit_at(&self, at: usize, glyph: Option<usize>, unit: usize) -> Range<usize> {
         let (start, end) = self.line_bounds(at);
         match unit {
             2 => {
-                let r = words::around(&self.line_text(self.rope.byte_to_line(at)), at - start);
+                let glyph = glyph.filter(|g| (start..end).contains(g)).map(|g| g - start);
+                let r = words::around_hit(&self.line_text(self.rope.byte_to_line(at)), at - start, glyph);
                 start + r.start..start + r.end
             }
             _ => start..(end + 1).min(self.rope.len_bytes()),
@@ -2635,14 +2662,14 @@ impl Editor {
         {
             return self.follow(at, e.modifiers.control, cx);
         }
-        let Some(at) = self.index_at(e.position) else { return };
+        let Some((at, glyph)) = self.hit_at(e.position) else { return };
         self.selecting = true;
         let unit = e.click_count.clamp(1, 3);
         if unit == 1 {
             self.drag = (1, at..at);
             self.move_or_select(at, e.modifiers.shift, cx);
         } else {
-            let range = self.unit_at(at, unit);
+            let range = self.unit_at(at, glyph, unit);
             self.drag = (unit, range.clone());
             self.sel = range;
             self.reversed = false;
@@ -2736,12 +2763,12 @@ impl Editor {
         // The last paragraph's bottom stops at the view's: what is left below the view is
         // the last one laid out plus the known heights after it (a drawn block's lines are 0).
         let mut left = s.top + s.height - self.view_bottom;
-        for h in self.heights.get(s.line + 1..).unwrap_or_default() {
+        for h in self.heights.heights_from(s.line + 1) {
             if left >= delta {
                 break;
             }
             match h {
-                Some(h) => left += *h,
+                Some(h) => left += h,
                 // Not measured yet: at least a paragraph's worth more, so a full step.
                 None => return delta,
             }
@@ -2753,12 +2780,12 @@ impl Editor {
     /// Redrawn only when it changed, so a drag held still costs no frames.
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let before = (self.sel.clone(), self.reversed);
-        let Some(at) = self.index_at(at) else { return };
+        let Some((at, glyph)) = self.hit_at(at) else { return };
         match &self.drag {
             (1, _) => self.place(at, true),
             (unit, first) => {
                 // By whole words or paragraphs, from the first one clicked.
-                let r = self.unit_at(at, *unit);
+                let r = self.unit_at(at, glyph, *unit);
                 self.reversed = r.start < first.start;
                 self.sel = first.start.min(r.start)..first.end.max(r.end);
                 self.moved();
@@ -2803,6 +2830,11 @@ impl Editor {
 
     /// The composition stops as it is (or was cancelled): what it left is one undo step.
     fn end_composition(&mut self) {
+        // The composed text's underline goes with it.
+        if let Some(m) = &self.marked {
+            let lines = self.rope.byte_to_line(m.start)..self.rope.byte_to_line(m.end) + 1;
+            self.heights.forget(lines);
+        }
         if let Some((start, old, sel_before)) = self.compose.take() {
             let now = self.marked.take().map_or(String::new(), |m| {
                 self.rope.byte_slice(m).to_string()
@@ -3110,7 +3142,7 @@ impl EntityInputHandler for Editor {
 /// What a frame paints: each paragraph's shaped text with its origin, alignment and row
 /// height; the chips behind code and tags; the selection; the caret.
 struct Painted {
-    lines: Vec<(WrappedLine, Point<Pixels>, TextAlign, Pixels)>,
+    lines: Vec<(Rc<Shaped>, Point<Pixels>, TextAlign, Pixels)>,
     /// The caret's paragraph's background, under everything.
     current_line: Option<PaintQuad>,
     /// Panels behind blocks, under everything; marks and drawings over the text.
@@ -3201,7 +3233,10 @@ impl Element for EditorElement {
             }
         });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            if let Some(quad) = painted.current_line.take() {
+            // As GtkSourceView: only in the active window (focused or not).
+            if let Some(quad) = painted.current_line.take()
+                && window.is_window_active()
+            {
                 window.paint_quad(quad);
             }
             for item in &painted.behind {
@@ -3211,7 +3246,8 @@ impl Element for EditorElement {
                 window.paint_quad(quad);
             }
             let width = self.editor.read(cx).heights_width;
-            for (line, origin, align, line_height) in &painted.lines {
+            for (shaped, origin, align, line_height) in &painted.lines {
+                let line = &shaped.line;
                 let line_bounds = Bounds::new(*origin, size(width, line.size(*line_height).height));
                 if let Err(err) =
                     line.paint(*origin, *line_height, *align, Some(line_bounds), window, cx)

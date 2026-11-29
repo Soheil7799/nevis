@@ -97,7 +97,7 @@ impl Editor {
         self.reading.linked = Rc::default();
         *self.reading.drawn.get_mut() = None;
         self.drawings.get_mut().clear();
-        self.heights.fill(None);
+        self.heights.forget_all();
         self.forget_listing();
         cx.notify();
     }
@@ -152,7 +152,7 @@ impl Editor {
             // Parsed with its markup shown: parsed again to hide it, or to show it again.
             (self.styled, self.parsing) = (None, None);
         }
-        self.heights.fill(None);
+        self.heights.forget_all();
         self.hand = false;
         cx.notify();
     }
@@ -241,7 +241,7 @@ impl Editor {
                 }
                 if found.iter().any(|(_, path)| path.is_some()) {
                     editor.drawings.get_mut().clear();
-                    editor.heights.fill(None);
+                    editor.heights.forget_all();
                 }
                 editor.reading.found.get_mut().extend(found);
                 cx.notify();
@@ -283,9 +283,8 @@ impl Editor {
                 }
                 editor.reading.linked = Rc::new(found);
                 *editor.reading.drawn.get_mut() = None;
-                if let Some(last) = editor.heights.last_mut() {
-                    *last = None;
-                }
+                let last = editor.heights.len().saturating_sub(1);
+                editor.heights.forget(last..last + 1);
                 cx.notify();
             })
             .ok();

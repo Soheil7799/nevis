@@ -693,3 +693,176 @@ mod wrapping {
         assert!(large < small * 8, "40 KB: {small:?}, 160 KB: {large:?}");
     }
 }
+
+#[cfg(test)]
+mod clipped_paint {
+    //! nevis paints only the rows of a wrapped line inside the content mask (vendor/PATCHES.md,
+    //! "Painting the rows in view"); before, GPUI's `paint_line` walked every glyph of the
+    //! paragraph each frame, however little of it showed.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use gpui::{
+        App, AppContext, AsyncApp, Bounds, ContentMask, Context, IntoElement, Render, Scene, SharedString,
+        StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, WindowBounds, WindowHandle, WindowOptions,
+        WrappedLine, canvas, point, prelude::*, px, size,
+    };
+
+    type Paint = Rc<RefCell<Box<dyn Fn(&mut Window, &mut App)>>>;
+
+    /// The window's root: a canvas painting whatever the test put in `Paint`.
+    struct Canvas(Paint);
+
+    impl Render for Canvas {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let paint = self.0.clone();
+            canvas(|_, _, _| {}, move |_, _, window, cx| (paint.borrow())(window, cx)).size_full()
+        }
+    }
+
+    /// Opens a headless 800 by 3000 window with the bundled fonts and runs `test` on it.
+    fn with_canvas(test: impl AsyncFnOnce(WindowHandle<Canvas>, Paint, &mut AsyncApp) + 'static) {
+        gpui_platform::headless().run(move |cx| {
+            let onest: &[u8] = include_bytes!("../fonts/onest.ttf");
+            let vazirmatn: &[u8] = include_bytes!("../fonts/Vazirmatn-Regular.ttf");
+            cx.text_system().add_fonts(vec![onest.into(), vazirmatn.into()]).unwrap();
+            let paint: Paint = Rc::new(RefCell::new(Box::new(|_, _| {})));
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(3000.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            let shared = paint.clone();
+            let window = cx.open_window(options, |_, cx| cx.new(|_| Canvas(shared))).unwrap();
+            cx.spawn(async move |cx| {
+                test(window, paint, cx).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    /// Script runs (Onest or Vazirmatn), every second one red, every third underlined and
+    /// every fifth struck through, so decorations run across rows and start inside them.
+    fn runs(text: &str) -> Vec<TextRun> {
+        crate::fonts::by_script(text)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (len, persian))| TextRun {
+                len,
+                font: crate::fonts::font(if persian { "Vazirmatn" } else { "Onest" }.into(), gpui::FontWeight::NORMAL),
+                color: if ix % 2 == 0 { gpui::black() } else { gpui::red() },
+                background_color: None,
+                underline: (ix % 3 == 0).then_some(UnderlineStyle { thickness: px(1.), color: None, wavy: ix % 2 == 0 }),
+                strikethrough: (ix % 5 == 0).then_some(StrikethroughStyle { thickness: px(1.), color: None }),
+            })
+            .collect()
+    }
+
+    fn shape(window: &Window, text: &str, wrap: f32) -> WrappedLine {
+        let text = SharedString::from(text.to_owned());
+        window.text_system().shape_text(text.clone(), px(14.67), &runs(&text), Some(px(wrap)), None).unwrap().remove(0)
+    }
+
+    /// A stable digest (FNV-1a) of what shows: every glyph sprite and underline whose bounds
+    /// meet its content mask, with its colour (sorted: the draw order is not compared).
+    fn digest(scene: &Scene) -> u64 {
+        let shows = |b: &Bounds<gpui::ScaledPixels>, m: &ContentMask<gpui::ScaledPixels>| b.intersects(&m.bounds);
+        let mut seen: Vec<String> = Vec::new();
+        seen.extend(scene.monochrome_sprites.iter().filter(|s| shows(&s.bounds, &s.content_mask)).map(|s| format!("m{:?}{:?}", s.bounds, s.color)));
+        seen.extend(scene.subpixel_sprites.iter().filter(|s| shows(&s.bounds, &s.content_mask)).map(|s| format!("s{:?}{:?}", s.bounds, s.color)));
+        seen.extend(scene.polychrome_sprites.iter().filter(|s| shows(&s.bounds, &s.content_mask)).map(|s| format!("p{:?}", s.bounds)));
+        seen.extend(scene.underlines.iter().filter(|u| shows(&u.bounds, &u.content_mask)).map(|u| format!("u{:?}{:?}{:?}", u.bounds, u.color, u.wavy)));
+        seen.sort();
+        seen.concat().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Paints `text` wrapped at `wrap`, aligned `align`, from `top`, inside `clip`; returns
+    /// the scene's digest and how many glyph sprites show.
+    fn painted(window: WindowHandle<Canvas>, paint: &Paint, text: &'static str, align: TextAlign, clip: Bounds<gpui::Pixels>, cx: &mut AsyncApp) -> (u64, usize) {
+        *paint.borrow_mut() = Box::new(move |window, cx| {
+            let line = shape(window, text, 150.);
+            let origin = point(px(20.3), px(13.7));
+            let height = line.size(px(22.)).height;
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                line.paint(origin, px(22.), align, Some(Bounds::new(origin, size(px(150.), height))), window, cx).unwrap();
+            });
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let scene = window.rendered_scene();
+            (digest(scene), scene.monochrome_sprites.len() + scene.subpixel_sprites.len())
+        })
+        .unwrap()
+    }
+
+    const TEXT: &str = "The quick brown fox jumps over the lazy dog, then naps in the warm sun. \
+        امروز صبح زود از خانه بیرون رفتم و در کوچه‌های قدیمی شهر قدم زدم. \
+        در سال ۱۴۰۳ نسخه 2.5 از Nevis را با فونت Vazirmatn نوشتم، و بعد page 42 of the manual را خواندم. \
+        The quick brown fox jumps over the lazy dog, then naps in the warm sun.";
+
+    /// English, Persian and mixed-direction rows with colours, underlines and strikes, left and
+    /// right aligned, under masks showing all of it, none, a few middle rows, from inside a
+    /// row, and the last rows: what shows is glyph for glyph what the unpatched paint showed.
+    #[test]
+    fn what_shows_is_unchanged() {
+        with_canvas(async |window, paint, cx| {
+            let clips = [
+                Bounds::new(point(px(0.), px(0.)), size(px(800.), px(3000.))),
+                Bounds::new(point(px(0.), px(2000.)), size(px(800.), px(100.))),
+                Bounds::new(point(px(0.), px(100.)), size(px(800.), px(80.))),
+                Bounds::new(point(px(60.), px(111.)), size(px(70.), px(37.))),
+                Bounds::new(point(px(0.), px(300.)), size(px(800.), px(400.))),
+            ];
+            let mut got = Vec::new();
+            for align in [TextAlign::Left, TextAlign::Right] {
+                for clip in clips {
+                    got.push(painted(window, &paint, TEXT, align, clip, cx));
+                }
+            }
+            eprintln!("{got:?}");
+            assert!(got[0].1 > 200 && got[1].1 == 0 && got[2].1 > 0, "{got:?}");
+            // Recorded with the unpatched paint.
+            assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), EXPECTED);
+        });
+    }
+    const EXPECTED: [u64; 10] = [
+        2_855_630_584_697_276_172,
+        14_695_981_039_346_656_037,
+        5_683_552_636_274_327_542,
+        11_772_990_953_240_076_025,
+        6_827_747_742_648_824_298,
+        16_553_361_928_205_692_884,
+        14_695_981_039_346_656_037,
+        6_235_741_550_206_323_482,
+        11_307_909_220_004_755_242,
+        17_331_581_310_225_606_988,
+    ];
+
+    /// Painting the same three rows, the fastest of five: from a paragraph four times as long
+    /// it takes about as long (the unpatched paint walked every glyph: four times as long).
+    #[test]
+    fn three_rows_paint_in_the_same_time_from_any_paragraph() {
+        with_canvas(async |window, paint, cx| {
+            let time = |text: String, cx: &mut AsyncApp| -> Duration {
+                let took = Rc::new(RefCell::new(Vec::new()));
+                let into = took.clone();
+                *paint.borrow_mut() = Box::new(move |window, cx| {
+                    let line = shape(window, &text, 300.);
+                    let clip = Bounds::new(point(px(0.), px(600.)), size(px(800.), px(66.)));
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        let started = Instant::now();
+                        line.paint(point(px(0.), px(0.)), px(22.), TextAlign::Left, None, window, cx).unwrap();
+                        into.borrow_mut().push(started.elapsed());
+                    });
+                });
+                for _ in 0..5 {
+                    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                }
+                took.borrow().iter().copied().min().unwrap_or_default()
+            };
+            let small = time(TEXT.repeat(40), cx);
+            let large = time(TEXT.repeat(160), cx);
+            eprintln!("40 paragraphs' worth: {small:?}, 160: {large:?}");
+            assert!(large < small * 3 / 2, "40: {small:?}, 160: {large:?}");
+        });
+    }
+}
