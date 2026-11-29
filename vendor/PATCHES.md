@@ -70,8 +70,8 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
 
   Italic is unchanged: a face with no italic is still drawn upright. Tested by `libnevis`
   `bidi::leading_digits::a_variable_font_draws_bold`, which fails without the change. Carry it
-  to loom; worth an upstream PR, only with Soheil's OK.
-- Wrapping in linear time (approved by Soheil, 2026-11-28). `gpui/src/text_system/line_layout.rs`
+  to loom; worth an upstream PR, only with the maintainer's OK.
+- Wrapping in linear time (approved 2026-11-28). `gpui/src/text_system/line_layout.rs`
   `LineLayout::wrap` (from #67098) filtered every glyph of the line once per row, so wrapping
   was quadratic in a paragraph's length: a 1 MB one-paragraph note took 9 to 11 s to open,
   almost all of it in `shape_text` with a wrap width. Each glyph now gets its row once (a
@@ -84,8 +84,8 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   English, Persian and mixed-direction paragraphs at four widths and clamped to two rows give
   the digests recorded with the unpatched code; a wrapped Persian paragraph reads from its first
   row; and 160 KB wraps in under 8 times the time of 40 KB (14 times before, 4 after). Carry it
-  to loom; fold it into #67098 or upstream it only with Soheil's OK.
-- Painting the rows in view (wave 4 of the gpui-kit pass, 2026-11-29: Soheil's "fix everything").
+  to loom; fold it into #67098 or upstream it only with the maintainer's OK.
+- Painting the rows in view (wave 4 of the gpui-kit pass, 2026-11-29: "fix everything").
   `gpui/src/text_system/line.rs` `paint_line` walked every glyph of a wrapped paragraph each
   frame, culling each one against the content mask only when it came to paint it: scrolling a
   one-paragraph 1 MB note walked the whole megabyte every frame. It now starts at the wrap
@@ -100,7 +100,7 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   turns on `Window::rendered_scene` as `bench-support` does; only `libnevis`'s tests use it.
   Numbers: painting three rows of a 14 KB paragraph took 3.6 ms and of a 56 KB one 8.2 ms
   (debug build, fastest of five), and now 0.49 ms and 0.30 ms. Carry it to loom; upstream it
-  only with Soheil's OK.
+  only with the maintainer's OK.
 - Glyphs left to right (kit-gaps-gui, 2026-11-29). `gpui_wgpu/src/cosmic_text_system.rs`
   `layout_line` kept cosmic-text's glyph order, which lists a right-to-left line from its right
   end; a wrapped line's rows were already left to right (`LineLayout::wrap` sorts them), and
@@ -112,7 +112,7 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
   links in Persian lines, one row and wrapped: every underline lies under the link's glyphs
   only, and each of them has one) and `bidi::wrapping::glyphs_come_left_to_right`; both fail
   without it. Of `bidi::wrapping`'s digests only the two lines that fit (Persian and mixed at
-  900 px) changed. Carry it to loom; upstream it only with Soheil's OK.
+  900 px) changed. Carry it to loom; upstream it only with the maintainer's OK.
 
 - Glyphs left to right, the rest (code review of kit-wave4, 2026-11-29).
   - `gpui_wgpu/src/cosmic_text_system.rs` `layout_line` sorts by where each glyph is drawn
@@ -140,7 +140,7 @@ nevis-only local edits, marked `// nevis:` (or `# nevis:`), not in loom's copy y
     both). Tested by `bidi::wrapping::helpers_find_the_glyph_at_an_index_out_of_byte_order` and
     `split_at_splits_by_index_out_of_byte_order`; both fail without it.
 
-  Carry it to loom; upstream it only with Soheil's OK.
+  Carry it to loom; upstream it only with the maintainer's OK.
 
 ## cosmic-text 0.19.0, vendored with three local fixes (nevis only)
 
@@ -165,7 +165,7 @@ inside the width), which fails without it. Not reported upstream (local patch by
 drop this folder and the `[patch.crates-io]` line once a cosmic-text release lays out "286 سلام"
 with all its glyphs (run those tests against it first). If loom re-vendors GPUI, carry it there too.
 
-Long paragraphs with many spans (asked for by Soheil, 2026-11-28), marked `// nevis:` in
+Long paragraphs with many spans (asked for 2026-11-28), marked `// nevis:` in
 `src/shape.rs`: `ShapeWord::build` (is a plain ASCII word's attrs compatible?) and
 `ShapeSpan::build` (any decoration? which decoration spans?) walked every attribute span of the
 paragraph, once per word and once per shape span. GPUI gives each font run its own span, so a
@@ -180,7 +180,7 @@ runs each): 1 MB from 15.0 to 17.1 s down to 7.7 to 7.8 s, 300 KB from 1.2 s dow
 0.70 s. The rest of the 1 MB time is GPUI's wrapping (`gpui/src/text_system/line_layout.rs`
 `LineLayout::wrap` walks every glyph once per row), not cosmic-text: laying the same 1 MB out
 unwrapped takes 0.34 s. Drop it once a cosmic-text release does the same; worth an upstream PR, only with
-Soheil's OK.
+the maintainer's OK.
 
 ## Not applied (kept in `prs/` for reference)
 

@@ -4,6 +4,12 @@ version = "0.3.0"
 edition = "2024"
 description = "nevis's toolkit-free core: Markdown parsing and styling spans, diagram layout, themes, settings and session data"
 license = "MIT"
+authors = ["Mostafa Shirvani"]
+repository = "https://github.com/Soheil7799/nevis"
+readme = "README.md"
+keywords = ["markdown", "notes", "editor", "rtl"]
+categories = ["parser-implementations", "text-editors"]
+rust-version = "1.99"
 
 [dependencies]
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }

@@ -57,6 +57,25 @@ The first version: nevis's GPUI editor as a library.
   attribute spans each word overlaps, and GPUI wraps a paragraph in linear time (a 1 MB
   one-paragraph note opened in 9 to 11 s before).
 - `lines::Lines::vertical` stays public (it was briefly test-only on this branch).
+- `history::History`: undo and redo grouped by `Intent` (typing, Backspace, Delete, or one step each),
+  bounded by `MAX_STEPS` (1000) and `MAX_BYTES` (64 MB); `mark_saved` and `is_modified`.
+- `autoscroll::Autoscroll`: scrolling while a drag selection is held past the view's edge.
+- `caret`: `Caret` (blinking, paused while typing) and `CaretBlink` (`from_desktop`,
+  `try_from_desktop`: the desktop's blink settings, clamped to 100 to 2500 ms).
+- `scrollbar`: `vertical`, `Scrollbar::color`, `ScrollbarHandle`, `WIDTH`.
+- `a11y::TextRuns`: the text a screen reader reads (`new`, `from_rope`, `push`,
+  `with_bounds`, `byte_offset`), up to `FULL_TEXT_LIMIT`.
+- `words`: `next_end`, `prev_start`, and double-click words with `around`, `around_glyph`
+  and `around_hit` (Unicode word bounds; a Persian word with a zero-width non-joiner is one
+  word).
+- `bidi`: `Row`, `wrapped_rows`, `cluster_starts`, `index_for_x_in`, `selected_spans`,
+  `align_offset`, `first_strong_rtl`, `strong_dir`.
+- `keys::shortcut_aria`; `theme::focus_ring` and `theme::focus_button`.
+- Editing: brackets and quotes close themselves, Enter between a pair opens an indented
+  line, Tab renumbers ordered lists; find and replace takes whole words (Unicode),
+  `$1`-style groups and Find in Selection (Alt+L).
+- Live Preview tables fill the text column; a right-to-left table runs right to left, and
+  long cells wrap within their column.
 
 Known: the editor's inner modules (`blocks`, `lines`, `markdown`, …) are still public from
 the extraction; they are not part of the stable API and may become private.

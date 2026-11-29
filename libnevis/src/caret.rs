@@ -6,7 +6,7 @@
 //! reads GNOME's `cursor-blink`, `cursor-blink-time` and `cursor-blink-timeout`, which GTK
 //! nevis follows through GTK. GPUI's `App::reduce_motion` keeps it steady.
 //!
-//! Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
+//! Adapted from gpui-kit (Longbridge, <https://github.com/longbridge/gpui-component>), commit
 //! 1c59d66, crates/base/src/input/base/blink_cursor.rs. Licensed under the Apache License,
 //! Version 2.0.
 //!

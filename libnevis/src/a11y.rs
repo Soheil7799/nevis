@@ -32,7 +32,7 @@
 //! (in `prepaint`; [`crate::lines::Lines::character_bounds`] gives them from libnevis's rows).
 //! A run then holds one drawn row, so a wrapped line is several runs.
 //!
-//! Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
+//! Adapted from gpui-kit (Longbridge, <https://github.com/longbridge/gpui-component>), commit
 //! 1c59d66, crates/base/src/input/base/a11y_text.rs. Licensed under the Apache License,
 //! Version 2.0.
 

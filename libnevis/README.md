@@ -10,6 +10,28 @@ The host supplies everything the editor does not own: colours and fonts (`Style`
 editor (`Event`). The library has no globals, reads no settings file, no XDG folder and no
 environment variable, and never opens a URL or another file itself.
 
+## Install
+
+libnevis is not on crates.io yet: it builds on a patched GPUI (`vendor/PATCHES.md`), and
+crates.io takes no git or path dependencies. Until those patches are in Zed's and
+cosmic-text's releases, depend on a tag of this repository. The host takes `gpui` from the
+same tag (see [Sharing GPUI with the host](#sharing-gpui-with-the-host)):
+
+```toml
+[dependencies]
+libnevis = { git = "https://github.com/Soheil7799/nevis", tag = "libnevis-v0.1.0" }
+gpui = { git = "https://github.com/Soheil7799/nevis", tag = "libnevis-v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/Soheil7799/nevis", tag = "libnevis-v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+[patch.crates-io]
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+cosmic-text = { git = "https://github.com/Soheil7799/nevis", tag = "libnevis-v0.1.0" }
+```
+
+Rust 1.99 or later. Linux (Wayland and X11) is what it is built and tested on.
+
 `examples/embed.rs` is the smallest host (about 100 lines):
 
 ```sh
@@ -188,7 +210,9 @@ against libnevis with `cargo build`, no change to this repo.
 
 ## Licences
 
-libnevis is MIT. The vendored GPUI crates (`vendor/zed/crates/*`) are Apache-2.0;
-cosmic-text is MIT OR Apache-2.0. libnevis uses none of Zed's GPL crates (`editor`,
+libnevis is MIT (`LICENSE-MIT`), with parts adapted from Zed's GPUI and Longbridge's
+gpui-component under Apache-2.0 (`LICENSE-APACHE`; each such file says so at its top). The
+vendored GPUI crates (`vendor/zed/crates/*`) are Apache-2.0; cosmic-text is MIT OR
+Apache-2.0. libnevis uses none of Zed's GPL crates (`editor`,
 `workspace`, `ui`, …), and must not. The bundled fonts are under the SIL Open Font License
 (`fonts/OFL-*.txt`).

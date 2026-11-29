@@ -2,8 +2,15 @@
 name = "libnevis"
 version = "0.1.0"
 edition = "2024"
-description = "nevis's GPUI editor, as a library (nevis-editor hosts it)"
-license = "MIT AND Apache-2.0"
+description = "A Markdown and text editor for GPUI apps, with right-to-left (Persian, Arabic) text, Live Preview, find and spell checking"
+license = "MIT AND Apache-2.0 AND OFL-1.1"
+authors = ["Mostafa Shirvani"]
+repository = "https://github.com/Soheil7799/nevis"
+readme = "README.md"
+keywords = ["gpui", "editor", "markdown", "rtl", "bidi"]
+categories = ["gui", "text-editors"]
+# The toolchain it is built and tested with (the vendored GPUI needs 1.99 with its local edits).
+rust-version = "1.99"
 
 [features]
 # Additive, all on by default. With any one off the editor still edits text, plainer, and

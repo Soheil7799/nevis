@@ -4,6 +4,8 @@ version = "0.3.0"
 edition = "2024"
 description = "A fast, minimal text and Markdown editor (GTK4 + GtkSourceView)"
 license = "MIT"
+# An app, not a library: never published to crates.io.
+publish = false
 # Two programs: `nevis` (the quick launcher you run) and `nevis-app` (the GTK app).
 autobins = false
 

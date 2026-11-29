@@ -43,7 +43,7 @@ use gpui::{
     UniformListScrollHandle, Window, accesskit, fill, point, px, size,
 };
 
-/// The bar's width; the thumb sits at its right edge, [`INSET`] in.
+/// The bar's width; the thumb sits at its right edge, a few pixels in.
 pub const WIDTH: Pixels = px(12.);
 /// The thumb's width at rest, and while hovered or dragged.
 const THUMB: Pixels = px(4.);

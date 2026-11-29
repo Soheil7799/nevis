@@ -443,7 +443,7 @@ fn escaped(rope: &Rope, at: usize) -> bool {
     (0..at).rev().take_while(|&i| rope.char(i) == '\\').count() % 2 == 1
 }
 
-// Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
+// Adapted from gpui-kit (Longbridge, <https://github.com/longbridge/gpui-component>), commit
 // 1c59d66, crates/base/src/input/editor/auto_close.rs. Licensed under the Apache License,
 // Version 2.0.
 /// The pairs auto-close typed (opener and closer, bytes), followed through edits: only their

@@ -1,4 +1,4 @@
-// Adapted from gpui-kit (Longbridge, https://github.com/longbridge/gpui-component), commit
+// Adapted from gpui-kit (Longbridge, <https://github.com/longbridge/gpui-component>), commit
 // 1c59d66, crates/base/src/auto_scroll.rs. Licensed under the Apache License, Version 2.0.
 
 //! How fast a drag selection scrolls a view when the pointer is near or past its top or

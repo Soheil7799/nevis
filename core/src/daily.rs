@@ -28,7 +28,7 @@ const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-/// The date written in a moment.js-style `format` ("YYYY-MM-DD", "DD.MM.YY", "[Day] D",
+/// The date written in a moment.js-style `format` ("YYYY-MM-DD", "DD.MM.YY", "\[Day\] D",
 /// "dddd D MMMM": English names, as moment.js writes them by default), or `None` when it has
 /// something else nevis doesn't write.
 pub fn written(format: &str, (year, month, day): (i32, u32, u32)) -> Option<String> {
