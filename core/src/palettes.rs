@@ -17,7 +17,7 @@ pub struct Palette {
     pub foreground: Rgb,
     /// Sidebars, cards, code blocks.
     pub surface: Rgb,
-    /// Selections, focus and other state.
+    /// Focus, tags, tasks and other marks of state (selections are tinted blue, not with this).
     pub accent: Rgb,
     /// Comments and other quiet text.
     pub comment: Rgb,
@@ -147,7 +147,7 @@ pub struct Colors {
     pub text: Rgb,
     /// Sidebars and cards: the palette's surface.
     pub surface: Rgb,
-    /// Selections, focus and other state.
+    /// Focus, tags, tasks and other marks of state (selections are tinted blue, not with this).
     pub accent: Rgb,
     /// Headings: the text, tinted a little with the accent.
     pub heading: Rgb,
@@ -200,7 +200,8 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// Every colour worked out from `palette`, each kept readable on what it is painted on.
+    /// Every colour worked out from `palette`; the ones drawn as text or marks kept readable on
+    /// what they are painted on.
     pub fn from(palette: &Palette) -> Colors {
         let p = palette;
         let background = Rgb { a: 1.0, ..p.background };

@@ -40,7 +40,7 @@ pub enum Shape {
     Slanted,
     /// `>text]`
     Flag,
-    /// A state diagram's start (a dot), end (a ring round a dot), and fork or join (a bar).
+    /// A state diagram's start: a dot.
     Start,
     /// A state diagram's end: a ring round a dot.
     End,
@@ -83,8 +83,7 @@ pub enum End {
     Circle,
     /// A cross (`x`).
     Cross,
-    /// A class diagram's: a hollow triangle (inheritance), a diamond (composition), a hollow
-    /// one (aggregation).
+    /// A class diagram's hollow triangle (inheritance).
     Triangle,
     /// A diamond (composition).
     Diamond,
@@ -103,7 +102,7 @@ pub struct Edge {
     pub label: String,
     /// What its line looks like.
     pub line: Line,
-    /// The ends at `from` and at `to`.
+    /// The end at `from`.
     pub tail: End,
     /// The end at `to`.
     pub head: End,

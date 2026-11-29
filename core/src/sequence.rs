@@ -79,7 +79,7 @@ pub enum Step {
     Start {
         /// `loop`, `alt` and the like.
         kind: String,
-        /// The words after it.
+        /// The words after it; empty for `rect`, whose words are its colour.
         label: String,
     },
     /// Its next part (`else`, `and`, `option`), with its label.
@@ -234,14 +234,13 @@ pub struct Layout {
     pub width: f64,
     /// The diagram's height.
     pub height: f64,
-    /// Each participant's lifeline (where it runs across), and its box at the top and the bottom.
+    /// Where each participant's lifeline runs, across.
     pub columns: Vec<f64>,
     /// Each participant's box at the top.
     pub tops: Vec<Rect>,
     /// Each participant's box at the bottom.
     pub bottoms: Vec<Rect>,
-    /// Each step's place, and the row it takes (its top and bottom: what the tests check the
-    /// order of; drawing needs only the places).
+    /// Each step's place.
     pub spots: Vec<Spot>,
     /// Each step's row: its top and its bottom.
     #[allow(dead_code)]
@@ -288,7 +287,7 @@ const MARGIN: f64 = 8.0;
 const GAP: f64 = 36.0;
 /// Room each side of a message's words, between its participants' lifelines.
 const WORDS_PAD: f64 = 16.0;
-/// How far a message to oneself loops out to the right, and how far down it comes back.
+/// How far a message to oneself loops out to the right.
 pub const LOOP: f64 = 28.0;
 /// How far down a message to oneself comes back.
 pub const LOOP_DOWN: f64 = 20.0;

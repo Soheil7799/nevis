@@ -31,9 +31,9 @@ pub struct TabState {
     pub path: Option<PathBuf>,
     /// The draft holding unsaved text, if any: its name in the drafts folder.
     pub draft: Option<String>,
-    /// The cursor's line.
+    /// The cursor's line, counting from 0.
     pub line: u32,
-    /// The cursor's column.
+    /// The cursor's column: characters into its line, counting from 0.
     pub column: u32,
     /// Showing the rendered view rather than the source.
     pub reading: bool,

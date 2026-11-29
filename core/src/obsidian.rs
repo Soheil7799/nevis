@@ -47,7 +47,8 @@ fn tags_outside(text: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
 pub struct Callout {
     /// Which of Obsidian's kinds it looks like (an unknown kind looks like a note).
     pub kind: &'static str,
-    /// Its title: the text after the brackets, or the kind capitalised when there is none.
+    /// Its title: the text after the brackets (and the fold mark), or, when there is none,
+    /// the kind as written, capitalised (`[!hint]` is "Hint").
     pub title: String,
     /// Foldable: open (`+`) or closed (`-`); `None` when it doesn't fold.
     pub fold: Option<bool>,

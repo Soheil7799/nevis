@@ -12,7 +12,8 @@ use crate::flowchart::Rect;
 pub struct Task {
     /// What it is called.
     pub name: String,
-    /// The section (index) it is in.
+    /// The section (index) it is in; 0 for a task before any section, even when there are no
+    /// sections.
     pub section: usize,
     /// When it starts: seconds since 1970, UTC.
     pub start: f64,
@@ -216,7 +217,7 @@ pub struct Layout {
     pub axis: f64,
 }
 
-/// A row, a bar in it, the space round the chart, under the title, and least between ticks.
+/// The height of a task's row.
 pub const ROW: f64 = 28.0;
 const BAR: f64 = 20.0;
 /// The space round the chart.

@@ -94,7 +94,7 @@ impl Positions {
         self.0.iter().map(|e| format!("{}\t{}\t{}\n", e.line, e.column, e.path)).collect()
     }
 
-    /// Where the cursor was in `path`: (line, column).
+    /// Where the cursor was in `path`: (line, column), both from 0, the column in characters.
     pub fn get(&self, path: &str) -> Option<(u32, u32)> {
         self.0.iter().find(|e| e.path == path).map(|e| (e.line, e.column))
     }

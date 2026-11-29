@@ -22,20 +22,20 @@ pub struct Class {
 /// A relation between two classes: its line, what each end has, its label and counts.
 #[derive(Debug, PartialEq)]
 pub struct Relation {
-    /// The classes (indices) at its two ends, as written left to right.
+    /// The class (index) at the left end, as written.
     pub from: usize,
     /// The class (index) at the right end.
     pub to: usize,
     /// Solid (`--`), or dotted (`..`).
     pub line: Line,
-    /// What each end has: an arrow, a triangle (inheritance), a diamond (composition) or a
-    /// hollow one (aggregation).
+    /// What the left end has: an arrow, a triangle (inheritance), a diamond (composition), a
+    /// hollow one (aggregation) or nothing.
     pub tail: End,
     /// What the right end has.
     pub head: End,
     /// Its text, after the `:`; empty when it has none.
     pub label: String,
-    /// How many at each end: `"1"`, `"many"`.
+    /// How many at the left end (`"1"`, `"many"`); empty when not given.
     pub tail_count: String,
     /// How many at the right end; empty when not given.
     pub head_count: String,

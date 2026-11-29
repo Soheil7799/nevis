@@ -106,8 +106,8 @@ pub fn cell_at(line: &str, column: usize) -> usize {
 }
 
 impl Table {
-    /// Reads a table from its lines: the header, the divider, then the rows; `None` when the
-    /// second line isn't a divider. Short rows get empty cells, so all are as wide as the widest.
+    /// Reads a table from its lines: the header, the divider, then the rows; `None` without a
+    /// header and a divider under it. Short rows get empty cells, so all are as wide as the widest.
     pub fn parse(lines: &[&str]) -> Option<Table> {
         let (header, rest) = lines.split_first()?;
         let (divider, body) = rest.split_first()?;

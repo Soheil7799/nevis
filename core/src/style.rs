@@ -22,7 +22,7 @@ pub enum Kind {
     Html,
     /// A table as written: in the code font, so that its columns line up.
     Table,
-    /// `#` headings, by level.
+    /// `#`.
     H1,
     /// `##`
     H2,
@@ -42,7 +42,7 @@ pub enum Kind {
     Strike,
     /// `==highlighted==`.
     Highlight,
-    /// `` `inline code` ``.
+    /// `` `inline code` ``, and inline math (`$x$`).
     Code,
     /// A link's text.
     LinkText,
@@ -196,7 +196,8 @@ pub struct Spans {
 /// per line inside a quote or a list (their markers aren't code).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fence {
-    /// Its info string, as written (`rust`); empty when it has none.
+    /// Its language: the info string's first word, without `{`, `.` or `}` (`rust,ignore` is
+    /// `rust`, `{.python}` is `python`); never empty, as a fence without one isn't listed.
     pub language: String,
     /// The character ranges its code is in.
     pub pieces: Vec<Range<usize>>,
