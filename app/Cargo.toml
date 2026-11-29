@@ -1,6 +1,6 @@
 [package]
 name = "nevis"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "nevis, a fast text and Markdown editor, on GPUI"
 license = "MIT"
